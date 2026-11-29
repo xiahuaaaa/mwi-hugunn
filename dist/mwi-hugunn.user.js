@@ -2,7 +2,7 @@
 // @name         MWI · Hugunn
 // @name:zh-CN   MWI · Hugunn
 // @namespace    https://milkywayidle.com/mwi-hugunn
-// @version      1.6.3
+// @version      1.7.0
 // @description  Tired of reinstalling a pile of laggy, mismatched scripts on every device? Fast! Lightweight! One script is all you need—come fight me if it's not! 15-in-1 MWI suite, zero deps & 100% read-only.
 // @description:zh-CN 受够了换设备就重装一堆卡顿又杂乱的脚本？快速！轻量！一个就够！不好用你来打我！15合1 MWI 聚合插件（市场/规划/迷宫/战斗），零依赖纯只读。
 // @author       adudu
@@ -1884,7 +1884,7 @@
   }
 
   // src/core/version.ts
-  var HUGUNN_VERSION = true ? "1.6.3" : "dev";
+  var HUGUNN_VERSION = true ? "1.7.0" : "dev";
 
   // src/core/settings-ui.ts
   var SETTINGS_BTN_ID = "mwi-lite-settings-btn";
@@ -26255,8 +26255,13 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
   var TASK_LIST_SEL = '[class*="TasksPanel_taskList"]';
   var UNREAD_TASKS_SEL = '[class*="TasksPanel_unreadTasks"]';
   var TASK_CARD_SEL = '[class*="RandomTask_randomTask"]';
+  var TASK_INFO_SEL = '[class*="RandomTask_taskInfo"]';
   var TASK_ACTION_SEL = '[class*="RandomTask_action"]';
   var TASK_NAME_SEL = '[class*="RandomTask_name"]';
+  var TASK_REWARDS_SEL = '[class*="RandomTask_rewards"]';
+  var TASK_PROGRESS_BAR_SEL = '[class*="RandomTask_progressBar"]';
+  var TASK_COMPLETED_BAR_SEL = '[class*="RandomTask_completed"]';
+  var TASK_BUTTONS_SEL = '[class*="RandomTask_buttonsContainer"]';
   var SLOT_COUNT_SEL = '[class*="TasksPanel_taskSlotCount"]';
   var SKILL_DETAIL_SEL = '[class*="SkillActionDetail_skillActionDetail"]';
   var MAIN_PANEL_SEL = '[class*="MainPanel_mainPanel"]';
@@ -26266,7 +26271,9 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
   var NAV_LINK_SEL = '[class*="NavigationBar_navigationLink__"]';
   var TASK_N1_ID = "mwi-lite-task-n1";
   var TASK_QUEUE_BTN_CLASS = "mwi-lite-task-queue-btn";
+  var TASK_PROGRESS_CLASS = "mwi-lite-task-progress";
   var FREEZE_OVERLAY_ID = "mwi-lite-task-freeze-overlay";
+  var TASK_PROGRESS_TEXT_RE = /(\d[\d,]*)\s*\/\s*(\d[\d,]*)/;
   var CLAIM_REWARD_BTN_RE = /领取奖励|Claim\s*Reward/i;
   var REROLL_ENTRY_BTN_RE = /^(重置|Reroll)$/i;
   var REROLL_BACK_BTN_RE = /^(返回|Back)$/i;
@@ -26311,6 +26318,67 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
     }
     const n = Number(numStr);
     return Number.isFinite(n) ? Math.floor(n * mul) : null;
+  }
+  function computeTaskProgress(currentCount, goalCount, isCompleted = false) {
+    if (!Number.isFinite(goalCount) || !Number.isFinite(currentCount)) return null;
+    const goal = Math.floor(goalCount);
+    if (goal <= 0) return null;
+    const rawCurrent = Math.max(0, Math.floor(currentCount));
+    const completed = Boolean(isCompleted) || rawCurrent >= goal;
+    const current = completed ? Math.max(rawCurrent, goal) : rawCurrent;
+    const remaining = completed ? 0 : Math.max(0, goal - current);
+    const rawPct = completed ? 100 : Math.max(0, Math.min(100, current / goal * 100));
+    let displayPct;
+    let fillPct;
+    if (completed) {
+      displayPct = 100;
+      fillPct = 100;
+    } else if (current <= 0) {
+      displayPct = 0;
+      fillPct = 0;
+    } else {
+      displayPct = Math.min(99, Math.max(1, Math.floor(rawPct)));
+      fillPct = Number(Math.max(2, Math.min(99.5, rawPct)).toFixed(2));
+    }
+    const tone = completed ? "done" : displayPct === 0 ? "zero" : displayPct >= 80 ? "near" : "mid";
+    return {
+      current,
+      goal,
+      remaining,
+      rawPct,
+      displayPct,
+      fillPct,
+      tone,
+      exact: true
+    };
+  }
+  function computeTaskProgressFromPct(rawPctInput, isCompleted = false) {
+    if (!Number.isFinite(rawPctInput)) return null;
+    const clamped = isCompleted ? 100 : Math.max(0, Math.min(100, rawPctInput));
+    const completed = isCompleted || clamped >= 100;
+    let displayPct;
+    let fillPct;
+    if (completed) {
+      displayPct = 100;
+      fillPct = 100;
+    } else if (clamped <= 0) {
+      displayPct = 0;
+      fillPct = 0;
+    } else {
+      displayPct = Math.min(99, Math.max(1, Math.floor(clamped)));
+      fillPct = Number(Math.max(2, Math.min(99.5, clamped)).toFixed(2));
+    }
+    const tone = completed ? "done" : displayPct === 0 ? "zero" : displayPct >= 80 ? "near" : "mid";
+    return {
+      current: 0,
+      goal: 0,
+      remaining: 0,
+      rawPct: clamped,
+      displayPct,
+      fillPct,
+      tone,
+      exact: false
+    };
   }
   function computeMergedQuickQueueCount(input) {
     const step = input.isBossMonster ? 10 : 1;
@@ -26897,6 +26965,117 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
           host.appendChild(group);
         }
         card.setAttribute("data-mwi-task-stock", sig);
+      }
+    };
+    const readCardProgressMetrics = (card, questById) => {
+      const claimReady = Boolean(findReadyClaimButton(card));
+      const fiberQuest = readQuestFromCardFiber(card);
+      if (fiberQuest) {
+        const storeQuest = fiberQuest.id != null ? questById.get(String(fiberQuest.id)) : void 0;
+        const sameQuestSnapshot = storeQuest && storeQuest.actionHrid === fiberQuest.actionHrid && storeQuest.monsterHrid === fiberQuest.monsterHrid && Number(storeQuest.goalCount) === Number(fiberQuest.goalCount);
+        const latestQuest = storeQuest || fiberQuest;
+        const goal = Number(latestQuest.goalCount);
+        const current = sameQuestSnapshot ? Math.max(Number(storeQuest.currentCount ?? 0), Number(fiberQuest.currentCount ?? 0)) : Number(latestQuest.currentCount ?? 0);
+        const isCompleted = claimReady || latestQuest.status === "/quest_status/completed" || latestQuest.status === "/quest_status/claimed" || Boolean(sameQuestSnapshot) && (fiberQuest.status === "/quest_status/completed" || fiberQuest.status === "/quest_status/claimed");
+        const fromFiber = computeTaskProgress(current, goal, isCompleted);
+        if (fromFiber) return fromFiber;
+      }
+      const infoRoot = card.querySelector(TASK_INFO_SEL) || card;
+      const textNodes = infoRoot.querySelectorAll("div, span");
+      for (const el of textNodes) {
+        if (el.closest("[data-mwi-lite]") || el.closest(TASK_REWARDS_SEL) || el.closest(TASK_ACTION_SEL) || el.querySelector(TASK_REWARDS_SEL) || el.querySelector(TASK_ACTION_SEL)) {
+          continue;
+        }
+        const match = (el.textContent || "").match(TASK_PROGRESS_TEXT_RE);
+        if (!match) continue;
+        const current = Number(match[1].replace(/,/g, ""));
+        const goal = Number(match[2].replace(/,/g, ""));
+        const fromText = computeTaskProgress(current, goal, claimReady);
+        if (fromText) return fromText;
+      }
+      const nativeFill = card.querySelector(TASK_COMPLETED_BAR_SEL);
+      if (nativeFill) {
+        const widthMatch = (nativeFill.style.width || "").match(/([\d.]+)\s*%/);
+        if (widthMatch) {
+          return computeTaskProgressFromPct(Number(widthMatch[1]), claimReady);
+        }
+      }
+      return null;
+    };
+    const renderTaskProgressBars = (cards) => {
+      if (!ctx) return;
+      const lang = ctx.i18n.getLang();
+      const questById = /* @__PURE__ */ new Map();
+      const quests = ctx.gameData.getCharacterQuests();
+      if (Array.isArray(quests)) {
+        for (const q of quests) {
+          if (q && typeof q === "object" && q.id != null) {
+            questById.set(String(q.id), q);
+          }
+        }
+      }
+      for (const card of cards) {
+        const metrics = readCardProgressMetrics(card, questById);
+        const existing = card.querySelector(`.${TASK_PROGRESS_CLASS}`);
+        if (!metrics) {
+          existing?.remove();
+          card.removeAttribute("data-mwi-task-progress");
+          continue;
+        }
+        const sig = `${metrics.exact ? 1 : 0}:${metrics.current}/${metrics.goal}:${metrics.displayPct}:${metrics.fillPct}:${metrics.tone}:${lang}`;
+        if (existing && card.getAttribute("data-mwi-task-progress") === sig) {
+          continue;
+        }
+        const tooltip = metrics.exact ? metrics.tone === "done" ? ctx.i18n.t(
+          `进度: ${metrics.current.toLocaleString()} / ${metrics.goal.toLocaleString()}（已完成）`,
+          `Progress: ${metrics.current.toLocaleString()} / ${metrics.goal.toLocaleString()} (Completed)`
+        ) : ctx.i18n.t(
+          `进度: ${metrics.current.toLocaleString()} / ${metrics.goal.toLocaleString()}（剩余 ${metrics.remaining.toLocaleString()}）`,
+          `Progress: ${metrics.current.toLocaleString()} / ${metrics.goal.toLocaleString()} (${metrics.remaining.toLocaleString()} left)`
+        ) : ctx.i18n.t(`进度: ${metrics.displayPct}%`, `Progress: ${metrics.displayPct}%`);
+        let wrap = existing;
+        let fillEl = wrap?.querySelector(".mwi-lite-task-progress-fill") || null;
+        let pctEl = wrap?.querySelector(".mwi-lite-task-progress-pct") || null;
+        if (!wrap || !fillEl || !pctEl) {
+          wrap?.remove();
+          wrap = document.createElement("div");
+          wrap.className = TASK_PROGRESS_CLASS;
+          wrap.setAttribute("data-mwi-lite", "1");
+          const trackEl2 = document.createElement("div");
+          trackEl2.className = "mwi-lite-task-progress-track";
+          trackEl2.setAttribute("role", "progressbar");
+          trackEl2.setAttribute("aria-valuemin", "0");
+          trackEl2.setAttribute("aria-valuemax", "100");
+          fillEl = document.createElement("div");
+          fillEl.className = "mwi-lite-task-progress-fill";
+          trackEl2.appendChild(fillEl);
+          pctEl = document.createElement("span");
+          pctEl.className = "mwi-lite-task-progress-pct";
+          wrap.append(trackEl2, pctEl);
+          const taskInfo = card.querySelector(TASK_INFO_SEL);
+          const rewardsEl = taskInfo?.querySelector(TASK_REWARDS_SEL) || card.querySelector(TASK_REWARDS_SEL);
+          if (rewardsEl) {
+            rewardsEl.insertAdjacentElement("beforebegin", wrap);
+          } else if (taskInfo) {
+            taskInfo.appendChild(wrap);
+          } else {
+            const buttonsEl = card.querySelector(TASK_BUTTONS_SEL);
+            if (buttonsEl) {
+              buttonsEl.insertAdjacentElement("beforebegin", wrap);
+            } else {
+              card.appendChild(wrap);
+            }
+          }
+        }
+        wrap.dataset.tone = metrics.tone;
+        wrap.title = tooltip;
+        const trackEl = wrap.querySelector(".mwi-lite-task-progress-track");
+        if (trackEl) {
+          trackEl.setAttribute("aria-valuenow", String(metrics.displayPct));
+        }
+        fillEl.style.width = `${metrics.fillPct}%`;
+        pctEl.textContent = `${metrics.displayPct}%`;
+        card.setAttribute("data-mwi-task-progress", sig);
       }
     };
     const buildCardSortKey = (card, idx) => {
@@ -27773,6 +27952,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
       if (!cards.length) return;
       renderTaskIcons(cards);
       renderTaskStockBadges(cards);
+      renderTaskProgressBars(cards);
       sortTaskCards(forceSort);
       renderTaskQueueButtons(cards);
     };
@@ -27780,8 +27960,8 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
       id: "planner-task-board",
       nameZh: "任务图标、排序与快速入队",
       nameEn: "Task Icons, Sorter & Quick-Queue",
-      descriptionZh: "显示任务图标、库存与自动排序，支持原地「领取下一个」（1:1 点击）、「前往」旁「添加到队列」（自动合并同类进行中任务）及 (N-1) 按钮",
-      descriptionEn: "Task icons, stock badges, sorter, 1:1 Claim Next button, Quick-Queue beside Go (auto-merges same-target active tasks), and (N-1) action helper",
+      descriptionZh: "显示任务图标、像素进度条、库存与自动排序，支持原地「领取下一个」（1:1 点击）、「前往」旁「添加到队列」（自动合并同类进行中任务）及 (N-1) 按钮",
+      descriptionEn: "Task icons, pixel progress bars, stock badges, sorter, 1:1 Claim Next button, Quick-Queue beside Go (auto-merges same-target active tasks), and (N-1) action helper",
       category: "planner",
       defaultEnabled: true,
       init(context) {
@@ -27896,6 +28076,99 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
           border-color: var(--mwi-px-gold, #fde047);
           color: var(--mwi-px-gold, #fde047);
         }
+        ${TASK_CARD_SEL}:has(.${TASK_PROGRESS_CLASS}) ${TASK_PROGRESS_BAR_SEL} {
+          display: none !important;
+        }
+        .${TASK_PROGRESS_CLASS} {
+          display: flex;
+          align-items: center;
+          gap: 6px;
+          width: 100%;
+          max-width: 280px;
+          margin: 4px 0 3px;
+          box-sizing: border-box;
+        }
+        .mwi-lite-task-progress-track {
+          position: relative;
+          flex: 1 1 auto;
+          min-width: 72px;
+          height: 11px;
+          border-radius: 0;
+          overflow: hidden;
+          background: #080d1e;
+          border: 1px solid var(--mwi-px-border-inner, #4f6fc4);
+          box-shadow:
+            0 0 0 1px var(--mwi-px-border-dark, #070b16),
+            inset 0 1px 0 rgba(0, 0, 0, 0.72),
+            inset 0 -1px 0 rgba(147, 197, 253, 0.12);
+          box-sizing: border-box;
+        }
+        .mwi-lite-task-progress-track::after {
+          content: "";
+          position: absolute;
+          inset: 0;
+          pointer-events: none;
+          background: repeating-linear-gradient(
+            90deg,
+            transparent 0 5px,
+            rgba(7, 11, 22, 0.42) 5px 6px
+          );
+        }
+        .mwi-lite-task-progress-fill {
+          position: relative;
+          height: 100%;
+          width: 0%;
+          border-radius: 0;
+          transition: width 140ms steps(8, end);
+          box-shadow:
+            inset 0 2px 0 rgba(255, 255, 255, 0.28),
+            inset 0 -2px 0 rgba(0, 0, 0, 0.3);
+        }
+        .mwi-lite-task-progress-pct {
+          flex: 0 0 auto;
+          min-width: 34px;
+          text-align: right;
+          font-family: var(--mwi-px-mono, monospace);
+          font-size: 11px;
+          font-weight: 800;
+          line-height: 1;
+          font-variant-numeric: tabular-nums;
+          letter-spacing: 0.02em;
+          white-space: nowrap;
+        }
+        .${TASK_PROGRESS_CLASS}[data-tone="zero"] .mwi-lite-task-progress-track {
+          border-color: #36497a;
+        }
+        .${TASK_PROGRESS_CLASS}[data-tone="zero"] .mwi-lite-task-progress-fill {
+          background: #1e293b;
+        }
+        .${TASK_PROGRESS_CLASS}[data-tone="zero"] .mwi-lite-task-progress-pct {
+          color: var(--mwi-px-muted, #7f95cc);
+        }
+        .${TASK_PROGRESS_CLASS}[data-tone="mid"] .mwi-lite-task-progress-fill {
+          background: linear-gradient(180deg, #60a5fa 0%, #3b82f6 55%, #1d4ed8 100%);
+        }
+        .${TASK_PROGRESS_CLASS}[data-tone="mid"] .mwi-lite-task-progress-pct {
+          color: var(--mwi-px-accent, #93c5fd);
+        }
+        .${TASK_PROGRESS_CLASS}[data-tone="near"] .mwi-lite-task-progress-track {
+          border-color: #d4a62a;
+        }
+        .${TASK_PROGRESS_CLASS}[data-tone="near"] .mwi-lite-task-progress-fill {
+          background: linear-gradient(180deg, #fef08a 0%, #eab308 55%, #a16207 100%);
+        }
+        .${TASK_PROGRESS_CLASS}[data-tone="near"] .mwi-lite-task-progress-pct {
+          color: var(--mwi-px-gold, #fde047);
+        }
+        .${TASK_PROGRESS_CLASS}[data-tone="done"] .mwi-lite-task-progress-track {
+          border-color: var(--mwi-px-green-soft, #86efac);
+        }
+        .${TASK_PROGRESS_CLASS}[data-tone="done"] .mwi-lite-task-progress-fill {
+          background: linear-gradient(180deg, #86efac 0%, #22c55e 55%, #15803d 100%);
+        }
+        .${TASK_PROGRESS_CLASS}[data-tone="done"] .mwi-lite-task-progress-pct {
+          color: var(--mwi-px-green, #4ade80);
+        }
         #${TASK_N1_ID} {
           display: inline-flex;
           align-items: center;
@@ -28008,10 +28281,11 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
           timers = [];
           lastTaskListRef = null;
           document.querySelectorAll(
-            `.mwi-lite-task-toolbar, .mwi-lite-task-icon, .mwi-lite-task-stock-group, .mwi-lite-task-stock, .${TASK_QUEUE_BTN_CLASS}, #${TASK_N1_ID}, #${FREEZE_OVERLAY_ID}`
+            `.mwi-lite-task-toolbar, .mwi-lite-task-icon, .mwi-lite-task-stock-group, .mwi-lite-task-stock, .${TASK_PROGRESS_CLASS}, .${TASK_QUEUE_BTN_CLASS}, #${TASK_N1_ID}, #${FREEZE_OVERLAY_ID}`
           ).forEach((el) => el.remove());
           document.querySelectorAll("[data-mwi-task-icon]").forEach((el) => el.removeAttribute("data-mwi-task-icon"));
           document.querySelectorAll("[data-mwi-task-stock]").forEach((el) => el.removeAttribute("data-mwi-task-stock"));
+          document.querySelectorAll("[data-mwi-task-progress]").forEach((el) => el.removeAttribute("data-mwi-task-progress"));
         };
       },
       onDom(_doc, route) {
@@ -28469,7 +28743,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
   var TASK_CARD_SEL2 = '[class*="RandomTask_randomTask"]';
   var TASK_ACTION_SEL2 = '[class*="RandomTask_action"]';
   var TASK_NAME_SEL2 = '[class*="RandomTask_name"]';
-  var TASK_REWARDS_SEL = '[class*="RandomTask_rewards"]';
+  var TASK_REWARDS_SEL2 = '[class*="RandomTask_rewards"]';
   var FREEZE_OVERLAY_ID2 = "mwi-lite-task-freeze-overlay";
   var HEADER_BAR_CLASS = "mwi-lite-reroll-lock-bar";
   var HEADER_BTN_CLASS = "mwi-lite-reroll-lock-btn";
@@ -28543,7 +28817,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
     return null;
   }
   function readDomCardTokenCount(card) {
-    const rewards = card.querySelector(TASK_REWARDS_SEL);
+    const rewards = card.querySelector(TASK_REWARDS_SEL2);
     if (!rewards) return null;
     const uses = rewards.querySelectorAll("use");
     for (const u of uses) {
