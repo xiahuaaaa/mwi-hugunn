@@ -9,12 +9,16 @@ import {
   enterConfirmPhase,
   evaluateQuestLock,
   extractTaskTokenReward,
+  IRONCOW_SHARED_SCOPE,
   normalizeLockConfig,
+  resolveLockStorageScope,
+  selectInitialSharedConfig,
   type CardLockPhase,
   type GuardedActionKind,
   type LockCatalog,
   type LockCatalogSkill,
   type LockMatchReason,
+  type LockStorageScope,
   type TaskQuestSnapshot,
   type TaskRerollLockConfig,
 } from "./task-reroll-lock-engine";
@@ -22,6 +26,7 @@ import {
 export const TASK_REROLL_LOCK_MODULE_ID = "planner-task-reroll-lock";
 
 const STORAGE_PREFIX = "task_reroll_lock_v1_";
+const IRONCOW_SHARE_KEY = "task_reroll_lock_ironcow_share_v1";
 const SLOT_COUNT_SEL = '[class*="TasksPanel_taskSlotCount"]';
 const TASK_LIST_SEL = '[class*="TasksPanel_taskList"]';
 const TASK_CARD_SEL = '[class*="RandomTask_randomTask"]';
@@ -207,6 +212,22 @@ export function createTaskRerollLockModule(): FeatureModule {
     return str.length > 0 ? str : null;
   };
 
+  const resolveCharacterGameMode = (): unknown => {
+    return ctx?.gameData.getCharacterData()?.character?.gameMode ?? null;
+  };
+
+  const readIroncowShareEnabled = (): boolean => {
+    return Boolean(ctx?.storage.get<boolean>(IRONCOW_SHARE_KEY, false));
+  };
+
+  const resolveActiveScope = (): LockStorageScope | null => {
+    return resolveLockStorageScope(
+      resolveCharacterId(),
+      resolveCharacterGameMode(),
+      readIroncowShareEnabled()
+    );
+  };
+
   const getCatalog = (): LockCatalog => {
     const clientData = ctx?.gameData.getClientData() ?? null;
     if (!cachedCatalog || cachedClientRef !== clientData) {
@@ -265,33 +286,67 @@ export function createTaskRerollLockModule(): FeatureModule {
     cardStates.clear();
   };
 
-  const syncCharacterConfig = (): boolean => {
+  const syncCharacterConfig = (forceReload = false): boolean => {
     if (!ctx) return false;
-    const charId = resolveCharacterId();
-    if (charId === null) {
-      if (loadedCharScope !== null) return false;
+    const scope = resolveActiveScope();
+    if (scope === null) {
       return false;
     }
-    if (loadedCharScope === charId) return false;
+    const scopeChanged = loadedCharScope !== scope.scopeKey;
+    if (!forceReload && !scopeChanged) return false;
 
-    loadedCharScope = charId;
-    clearAllCardStates();
-    const raw = ctx.storage.get<unknown>(`${STORAGE_PREFIX}${charId}`, null);
-    config = normalizeLockConfig(raw);
-    return true;
+    const raw = ctx.storage.get<unknown>(`${STORAGE_PREFIX}${scope.scopeKey}`, null);
+    const nextConfig = normalizeLockConfig(raw);
+    const prevSig = JSON.stringify(config);
+    const nextSig = JSON.stringify(nextConfig);
+
+    loadedCharScope = scope.scopeKey;
+    if (scopeChanged || prevSig !== nextSig) {
+      clearAllCardStates();
+      config = nextConfig;
+      return true;
+    }
+    return false;
   };
 
   const saveConfig = (next: TaskRerollLockConfig, opts?: { skipListRender?: boolean }) => {
     config = normalizeLockConfig(next);
     if (!ctx) return;
-    const charId = resolveCharacterId();
-    if (charId !== null) {
-      loadedCharScope = charId;
-      ctx.storage.set(`${STORAGE_PREFIX}${charId}`, config);
+    const scope = resolveActiveScope();
+    if (scope !== null) {
+      loadedCharScope = scope.scopeKey;
+      ctx.storage.set(`${STORAGE_PREFIX}${scope.scopeKey}`, config);
     }
     syncHeaderButton();
     syncCards();
     if (modalOpen) renderModalContent(Boolean(opts?.skipListRender));
+  };
+
+  const toggleIroncowShare = (enabled: boolean) => {
+    if (!ctx) return;
+    const charId = resolveCharacterId();
+    const curScope = resolveActiveScope();
+    if (charId === null || !curScope?.isIroncow) return;
+
+    ctx.storage.set(IRONCOW_SHARE_KEY, enabled);
+    if (enabled) {
+      const sharedRaw = ctx.storage.get<unknown>(`${STORAGE_PREFIX}${IRONCOW_SHARED_SCOPE}`, null);
+      const { config: nextConfig, migrated } = selectInitialSharedConfig(sharedRaw, config);
+      if (migrated) {
+        ctx.storage.set(`${STORAGE_PREFIX}${IRONCOW_SHARED_SCOPE}`, nextConfig);
+      }
+      config = nextConfig;
+      loadedCharScope = IRONCOW_SHARED_SCOPE;
+    } else {
+      const charRaw = ctx.storage.get<unknown>(`${STORAGE_PREFIX}${charId}`, null);
+      config = normalizeLockConfig(charRaw);
+      loadedCharScope = charId;
+    }
+
+    clearAllCardStates();
+    syncHeaderButton();
+    syncCards();
+    if (modalOpen) renderModalContent();
   };
 
   const readQuestFromCard = (card: Element): TaskQuestSnapshot | null => {
@@ -469,10 +524,16 @@ export function createTaskRerollLockModule(): FeatureModule {
         ? ctx.i18n.t(`刷新锁 (${ruleCount})`, `Reroll Lock (${ruleCount})`)
         : ctx.i18n.t("刷新锁", "Reroll Lock");
     const active = ruleCount > 0 ? "1" : "0";
-    const title = ctx.i18n.t(
-      "配置目标任务刷新锁（按角色独立保存）",
-      "Configure Task Reroll Lock rules (saved per character)"
-    );
+    const activeScope = resolveActiveScope();
+    const title = activeScope?.isSharedIroncow
+      ? ctx.i18n.t(
+          "配置目标任务刷新锁（当前：铁牛角色共享配置）",
+          "Configure Task Reroll Lock rules (active: Ironcow shared)"
+        )
+      : ctx.i18n.t(
+          "配置目标任务刷新锁（按角色独立保存）",
+          "Configure Task Reroll Lock rules (saved per character)"
+        );
 
     if (btn.textContent !== label) btn.textContent = label;
     if (btn.dataset.active !== active) btn.dataset.active = active;
@@ -936,12 +997,16 @@ export function createTaskRerollLockModule(): FeatureModule {
     const ruleCount = countActiveRules(config);
     const charId = resolveCharacterId();
     const charName = ctx.gameData.getCharacterName();
-    const scopeLabel =
+    const activeScope = resolveActiveScope();
+    const charIdentity =
       charId === null
         ? ctx.i18n.t("未识别角色（初始化后自动保存）", "Character pending (saves after init)")
         : charName
           ? `${charName} (#${charId})`
           : `#${charId}`;
+    const scopeLabel = activeScope?.isSharedIroncow
+      ? ctx.i18n.t(`铁牛共享 (${charIdentity})`, `Ironcow Shared (${charIdentity})`)
+      : charIdentity;
 
     const statusEl = modalEl.querySelector<HTMLElement>(".mwi-rl-status");
     if (statusEl) {
@@ -949,7 +1014,27 @@ export function createTaskRerollLockModule(): FeatureModule {
         ruleCount > 0
           ? ctx.i18n.t(`已启用 ${ruleCount} 条规则`, `${ruleCount} active rules`)
           : ctx.i18n.t("未启用规则", "No active rules");
-      statusEl.textContent = `${ctx.i18n.t("角色", "Char")}: ${scopeLabel} · ${countTxt}`;
+      statusEl.textContent = `${ctx.i18n.t("作用域", "Scope")}: ${scopeLabel} · ${countTxt}`;
+    }
+
+    const ironcowRow = modalEl.querySelector<HTMLElement>(".mwi-rl-ironcow-row");
+    if (ironcowRow) {
+      const showIroncow = Boolean(activeScope?.isIroncow);
+      ironcowRow.style.display = showIroncow ? "" : "none";
+      if (showIroncow) {
+        const shared = Boolean(activeScope?.isSharedIroncow);
+        ironcowRow.dataset.active = shared ? "1" : "0";
+        const toggleEl = ironcowRow.querySelector<HTMLInputElement>(".mwi-rl-ironcow-toggle");
+        if (toggleEl && toggleEl.checked !== shared) {
+          toggleEl.checked = shared;
+        }
+        const hintEl = ironcowRow.querySelector<HTMLElement>(".mwi-rl-ironcow-hint");
+        if (hintEl) {
+          hintEl.textContent = shared
+            ? ctx.i18n.t("已开启 · 全部铁牛角色共用", "ON · Shared across all Ironcow chars")
+            : ctx.i18n.t("关闭 · 仅当前角色生效", "OFF · Per-character only");
+        }
+      }
     }
 
     const clearBtn = modalEl.querySelector<HTMLButtonElement>(".mwi-rl-clear-btn");
@@ -1034,6 +1119,13 @@ export function createTaskRerollLockModule(): FeatureModule {
           </div>
         </div>
         <div class="mwi-rl-controls">
+          <div class="mwi-rl-ironcow-row" style="display:none">
+            <label class="mwi-rl-ironcow-label">
+              <input type="checkbox" class="mwi-rl-ironcow-toggle" />
+              <span>${escapeHtml(ctx!.i18n.t("铁牛角色共享配置", "Share across Ironcow characters"))}</span>
+            </label>
+            <span class="mwi-rl-ironcow-hint"></span>
+          </div>
           <div class="mwi-rl-token-row">
             <label class="mwi-rl-token-label">
               <span>${escapeHtml(ctx!.i18n.t("最低任务代币", "Min Task Tokens"))}</span>
@@ -1107,6 +1199,11 @@ export function createTaskRerollLockModule(): FeatureModule {
       }
     });
 
+    const ironcowToggle = modal.querySelector<HTMLInputElement>(".mwi-rl-ironcow-toggle");
+    ironcowToggle?.addEventListener("change", () => {
+      toggleIroncowShare(ironcowToggle.checked);
+    });
+
     const tokenInput = modal.querySelector<HTMLInputElement>(".mwi-rl-token-input");
     tokenInput?.addEventListener("input", () => {
       const raw = tokenInput.value.trim();
@@ -1130,7 +1227,7 @@ export function createTaskRerollLockModule(): FeatureModule {
 
   const openModal = () => {
     if (!ctx || destroyed) return;
-    syncCharacterConfig();
+    syncCharacterConfig(true);
     modalQuery = "";
     lastRenderedTab = null;
     lastRenderedQuery = "";
@@ -1156,9 +1253,9 @@ export function createTaskRerollLockModule(): FeatureModule {
     nameZh: "目标任务刷新锁",
     nameEn: "Task Reroll Lock",
     descriptionZh:
-      "按技能、区域/地下城、具体动作/怪物与代币阈值高亮锁定目标任务，3 秒防连点冷却 + 3 秒确认窗口拦截误点重置与放弃（按角色独立保存）",
+      "按技能、区域/地下城、具体动作/怪物与代币阈值高亮锁定目标任务，3 秒防连点冷却 + 3 秒确认窗口拦截误点重置与放弃（按角色独立保存，铁牛角色可开启共享）",
     descriptionEn:
-      "Highlight matching tasks by skill, zone/dungeon, action/monster, or token threshold and guard reroll/discard confirms with a 3s cooldown + 3s confirm window (per character)",
+      "Highlight matching tasks by skill, zone/dungeon, action/monster, or token threshold and guard reroll/discard confirms with a 3s cooldown + 3s confirm window (per character, optional Ironcow share)",
     category: "planner",
     defaultEnabled: true,
     routes: ["tasks"],
@@ -1335,6 +1432,45 @@ export function createTaskRerollLockModule(): FeatureModule {
           border-bottom: 1px solid var(--mwi-px-border-inner, #4f6fc4);
           background: #0d1530;
         }
+        #${MODAL_ID} .mwi-rl-ironcow-row {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          flex-wrap: wrap;
+          gap: 8px;
+          padding: 6px 10px;
+          background: var(--mwi-px-card-bg, linear-gradient(180deg, #17244d 0%, #0e1634 100%));
+          border: 1px solid var(--mwi-px-border-inner, #4f6fc4);
+        }
+        #${MODAL_ID} .mwi-rl-ironcow-row[data-active="1"] {
+          border-color: var(--mwi-px-green-soft, #86efac);
+          background: linear-gradient(180deg, #16482f 0%, #0e2d1e 100%);
+        }
+        #${MODAL_ID} .mwi-rl-ironcow-label {
+          display: inline-flex;
+          align-items: center;
+          gap: 7px;
+          font-size: 12px;
+          font-weight: 700;
+          color: #f1f5f9;
+          cursor: pointer;
+          user-select: none;
+        }
+        #${MODAL_ID} .mwi-rl-ironcow-toggle {
+          width: 15px;
+          height: 15px;
+          margin: 0;
+          accent-color: #4ade80;
+          cursor: pointer;
+        }
+        #${MODAL_ID} .mwi-rl-ironcow-hint {
+          font-size: 11px;
+          font-family: var(--mwi-px-mono, monospace);
+          color: var(--mwi-px-muted, #7f95cc);
+        }
+        #${MODAL_ID} .mwi-rl-ironcow-row[data-active="1"] .mwi-rl-ironcow-hint {
+          color: var(--mwi-px-green-soft, #86efac);
+        }
         #${MODAL_ID} .mwi-rl-token-row {
           display: flex;
           align-items: center;
@@ -1504,6 +1640,14 @@ export function createTaskRerollLockModule(): FeatureModule {
       );
 
       const { signal } = abortController;
+      const syncSharedOnFocus = () => {
+        if (destroyed || document.hidden) return;
+        if (syncCharacterConfig(true)) {
+          syncHeaderButton();
+          syncCards();
+          if (modalOpen) renderModalContent();
+        }
+      };
       document.addEventListener("click", handleDocumentClickCapture, { capture: true, signal });
       document.addEventListener(
         "keydown",
@@ -1514,10 +1658,12 @@ export function createTaskRerollLockModule(): FeatureModule {
         },
         { signal }
       );
+      window.addEventListener("focus", syncSharedOnFocus, { signal });
+      document.addEventListener("visibilitychange", syncSharedOnFocus, { signal });
 
       unsubs = [
         context.gameData.on("character_initialized", () => {
-          syncCharacterConfig();
+          syncCharacterConfig(true);
           clearAllCardStates();
           if (modalOpen) renderModalContent();
           scheduleSync(40);

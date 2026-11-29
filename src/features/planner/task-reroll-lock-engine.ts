@@ -16,6 +16,50 @@ export const DEFAULT_LOCK_CONFIG: TaskRerollLockConfig = Object.freeze({
   tokenMode: "require",
 });
 
+export const IRONCOW_SHARED_SCOPE = "ironcow_shared";
+
+export interface LockStorageScope {
+  readonly scopeKey: string;
+  readonly isIroncow: boolean;
+  readonly isSharedIroncow: boolean;
+}
+
+export function isIroncowGameMode(gameMode: unknown): boolean {
+  return typeof gameMode === "string" && gameMode.toLowerCase().includes("ironcow");
+}
+
+export function resolveLockStorageScope(
+  charId: string | null,
+  gameMode: unknown,
+  shareIroncow: boolean
+): LockStorageScope | null {
+  if (charId === null) return null;
+  const trimmed = charId.trim();
+  if (!trimmed) return null;
+  const isIroncow = isIroncowGameMode(gameMode);
+  const isSharedIroncow = isIroncow && Boolean(shareIroncow);
+  return {
+    scopeKey: isSharedIroncow ? IRONCOW_SHARED_SCOPE : trimmed,
+    isIroncow,
+    isSharedIroncow,
+  };
+}
+
+export function selectInitialSharedConfig(
+  sharedRaw: unknown,
+  currentCharConfig: TaskRerollLockConfig
+): { readonly config: TaskRerollLockConfig; readonly migrated: boolean } {
+  const shared = normalizeLockConfig(sharedRaw);
+  if (countActiveRules(shared) > 0) {
+    return { config: shared, migrated: false };
+  }
+  const normalizedCurrent = normalizeLockConfig(currentCharConfig);
+  if (countActiveRules(normalizedCurrent) > 0) {
+    return { config: normalizedCurrent, migrated: true };
+  }
+  return { config: DEFAULT_LOCK_CONFIG, migrated: false };
+}
+
 export interface TaskQuestSnapshot {
   readonly id?: number | string;
   readonly category?: string;
