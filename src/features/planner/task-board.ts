@@ -76,11 +76,167 @@ function parseActionCount(raw: string | null | undefined): number | null {
   return Number.isFinite(n) ? Math.floor(n * mul) : null;
 }
 
+export interface TaskQuestLike {
+  readonly id?: number | string;
+  readonly status?: string;
+  readonly category?: string;
+  readonly actionHrid?: string;
+  readonly monsterHrid?: string;
+  readonly goalCount?: number;
+  readonly currentCount?: number;
+}
+
+export interface MergedTaskGoalSummary {
+  readonly hrid: string;
+  readonly isCombat: boolean;
+  readonly questCount: number;
+  readonly totalRemainingGoal: number;
+}
+
+export interface QuickQueueMergeInput {
+  readonly baseInputCount: number | null;
+  readonly mergedRemainingGoal: number | null;
+  readonly isBossMonster: boolean;
+  readonly autoMinusOne: boolean;
+}
+
 export function computeQuickQueueCount(baseCount: number | null, autoMinusOne: boolean): number | null {
-  if (baseCount === null || !Number.isFinite(baseCount) || baseCount <= 0) return null;
-  const normalized = Math.floor(baseCount);
-  if (autoMinusOne && normalized > 1) return normalized - 1;
+  return computeMergedQuickQueueCount({
+    baseInputCount: baseCount,
+    mergedRemainingGoal: null,
+    isBossMonster: false,
+    autoMinusOne,
+  });
+}
+
+export function computeMergedQuickQueueCount(input: QuickQueueMergeInput): number | null {
+  const step = input.isBossMonster ? 10 : 1;
+  if (
+    input.mergedRemainingGoal !== null &&
+    Number.isFinite(input.mergedRemainingGoal) &&
+    input.mergedRemainingGoal > 0
+  ) {
+    const totalGoals = Math.floor(input.mergedRemainingGoal);
+    const targetGoals = input.autoMinusOne && totalGoals > 1 ? totalGoals - 1 : totalGoals;
+    return targetGoals * step;
+  }
+  if (
+    input.baseInputCount === null ||
+    !Number.isFinite(input.baseInputCount) ||
+    input.baseInputCount <= 0
+  ) {
+    return null;
+  }
+  const normalized = Math.floor(input.baseInputCount);
+  if (input.autoMinusOne && normalized > step) return normalized - step;
   return normalized;
+}
+
+export function collectBossMonsterHrids(clientData: any): Set<string> {
+  const bossSet = new Set<string>();
+  const actionMap = clientData?.actionDetailMap || {};
+  for (const detail of Object.values<any>(actionMap)) {
+    if (detail?.type !== "/action_types/combat") continue;
+    const zi = detail.combatZoneInfo;
+    if (!zi || zi.isDungeon) continue;
+    for (const spawn of zi.fightInfo?.bossSpawns || []) {
+      if (typeof spawn?.combatMonsterHrid === "string" && spawn.combatMonsterHrid) {
+        bossSet.add(spawn.combatMonsterHrid);
+      }
+    }
+  }
+  return bossSet;
+}
+
+function isMatchingActiveRandomQuest(
+  quest: unknown,
+  target: { readonly hrid: string; readonly isCombat: boolean }
+): quest is TaskQuestLike {
+  if (!quest || typeof quest !== "object") return false;
+  const q = quest as TaskQuestLike;
+  if (q.status && q.status !== "/quest_status/in_progress") return false;
+  if (q.category && q.category !== "/quest_category/random_task") return false;
+  return target.isCombat ? q.monsterHrid === target.hrid : q.actionHrid === target.hrid;
+}
+
+export function resolveMergedTaskGoal(
+  target: { readonly hrid: string; readonly isCombat: boolean },
+  quests: readonly unknown[],
+  clickedQuest?: TaskQuestLike | null
+): MergedTaskGoalSummary {
+  const byId = new Map<string, TaskQuestLike>();
+  const anonymous: TaskQuestLike[] = [];
+
+  const addQuest = (q: TaskQuestLike) => {
+    if (q.id !== undefined && q.id !== null) {
+      byId.set(String(q.id), q);
+    } else {
+      anonymous.push(q);
+    }
+  };
+
+  for (const q of quests) {
+    if (isMatchingActiveRandomQuest(q, target)) {
+      addQuest(q);
+    }
+  }
+  if (clickedQuest && isMatchingActiveRandomQuest(clickedQuest, target)) {
+    addQuest(clickedQuest);
+  }
+
+  let questCount = 0;
+  let totalRemainingGoal = 0;
+  const mergedList = [...byId.values(), ...anonymous];
+  for (const q of mergedList) {
+    const goal = Number(q.goalCount);
+    const current = Number(q.currentCount ?? 0);
+    if (!Number.isFinite(goal) || goal <= 0) continue;
+    const rem = Math.max(0, Math.floor(goal - (Number.isFinite(current) ? current : 0)));
+    if (rem <= 0) continue;
+    questCount++;
+    totalRemainingGoal += rem;
+  }
+
+  return {
+    hrid: target.hrid,
+    isCombat: target.isCombat,
+    questCount,
+    totalRemainingGoal,
+  };
+}
+
+function isTaskQuestLike(val: unknown): val is TaskQuestLike {
+  if (!val || typeof val !== "object") return false;
+  const q = val as Record<string, unknown>;
+  return typeof q.actionHrid === "string" || typeof q.monsterHrid === "string";
+}
+
+function readQuestFromCardFiber(card: Element): TaskQuestLike | null {
+  const candidates: Array<Element | null> = [
+    card,
+    card.firstElementChild,
+    card.querySelector(TASK_NAME_SEL),
+    card.querySelector("button"),
+  ];
+  const visited = new Set<Element>();
+  for (const el of candidates) {
+    if (!el || visited.has(el)) continue;
+    visited.add(el);
+    const key = Reflect.ownKeys(el).find(
+      (k) => typeof k === "string" && (k.startsWith("__reactFiber$") || k.startsWith("__reactInternalInstance$"))
+    );
+    if (!key) continue;
+    let fiber: any = (el as any)[key];
+    for (let depth = 0; fiber && depth < 16; depth++, fiber = fiber.return) {
+      if (isTaskQuestLike(fiber.memoizedProps?.characterQuest)) {
+        return fiber.memoizedProps.characterQuest;
+      }
+      if (isTaskQuestLike(fiber.stateNode?.props?.characterQuest)) {
+        return fiber.stateNode.props.characterQuest;
+      }
+    }
+  }
+  return null;
 }
 
 function findRealGameElement<T extends Element = HTMLElement>(doc: Document, selector: string): T | null {
@@ -350,6 +506,7 @@ export function createTaskBoardModule(): FeatureModule {
   let actionNameToHrid: Map<string, string> | null = null;
   let monsterNameToHrid: Map<string, string> | null = null;
   let monsterZoneOrder: Map<string, number> | null = null;
+  let bossMonsterHrids: Set<string> | null = null;
   let clientLookupBuilt = false;
   let i18nLookupBuilt = false;
 
@@ -407,6 +564,7 @@ export function createTaskBoardModule(): FeatureModule {
         }
       }
       monsterZoneOrder = buildMonsterZoneOrderMap(clientData);
+      bossMonsterHrids = collectBossMonsterHrids(clientData);
       clientLookupBuilt = true;
     }
   };
@@ -1171,12 +1329,12 @@ export function createTaskBoardModule(): FeatureModule {
     const baseText = ctx.i18n.t("添加到队列", "Add to Queue");
     const baseTitle = autoMinusOne
       ? ctx.i18n.t(
-          "后台静默前往并按 (N-1) 添加到队列后返回任务界面",
-          "Silently go, apply (N-1), add to queue, and return"
+          "后台静默前往，自动合并同类进行中任务并按 (N-1) 添加到队列后返回任务界面",
+          "Silently go, merge same-target active tasks, apply (N-1), add to queue, and return"
         )
       : ctx.i18n.t(
-          "后台静默前往并添加到队列后返回任务界面",
-          "Silently go, add to queue, and return"
+          "后台静默前往，自动合并同类进行中任务并添加到队列后返回任务界面",
+          "Silently go, merge same-target active tasks, add to queue, and return"
         );
 
     const taskKeys = buildTaskCardKeys(cards);
@@ -1231,6 +1389,62 @@ export function createTaskBoardModule(): FeatureModule {
     }
   };
 
+  const resolveQuickQueueMergeForCard = (
+    card: Element,
+    allCards: readonly Element[]
+  ): { mergedRemainingGoal: number | null; questCount: number; isBossMonster: boolean } => {
+    if (!ctx) return { mergedRemainingGoal: null, questCount: 0, isBossMonster: false };
+    ensureLookupMaps();
+    const clientData = ctx.gameData.getClientData();
+    const clickedQuest = readQuestFromCardFiber(card);
+
+    let target: { hrid: string; isCombat: boolean } | null = null;
+    if (clickedQuest?.monsterHrid) {
+      target = { hrid: clickedQuest.monsterHrid, isCombat: true };
+    } else if (clickedQuest?.actionHrid) {
+      target = { hrid: clickedQuest.actionHrid, isCombat: false };
+    } else {
+      const parsed = parseCard(card);
+      if (parsed) {
+        if (parsed.isCombat) {
+          const cleanName = parsed.taskTarget.replace(/Z\d+$/i, "").trim().toLowerCase();
+          let monsterHrid = monsterNameToHrid?.get(cleanName) || null;
+          if (!monsterHrid && clientData) {
+            const monsterMap = clientData.combatMonsterDetailMap || clientData.monsterDetailMap || {};
+            for (const hrid of Object.keys(monsterMap)) {
+              const localized = ctx.i18n.getMonsterName(hrid).trim().toLowerCase();
+              if (localized && localized === cleanName) {
+                monsterHrid = hrid;
+                monsterNameToHrid?.set(localized, hrid);
+                break;
+              }
+            }
+          }
+          if (monsterHrid) target = { hrid: monsterHrid, isCombat: true };
+        } else {
+          const actionHrid = resolveActionHridByTarget(parsed.taskTarget, clientData);
+          if (actionHrid) target = { hrid: actionHrid, isCombat: false };
+        }
+      }
+    }
+
+    if (!target) return { mergedRemainingGoal: null, questCount: 0, isBossMonster: false };
+
+    const fiberQuests: TaskQuestLike[] = [];
+    for (const c of allCards) {
+      const q = readQuestFromCardFiber(c);
+      if (q) fiberQuests.push(q);
+    }
+    const questPool = fiberQuests.length > 0 ? fiberQuests : ctx.gameData.getCharacterQuests();
+    const summary = resolveMergedTaskGoal(target, questPool, clickedQuest);
+    const isBossMonster = target.isCombat && Boolean(bossMonsterHrids?.has(target.hrid));
+    return {
+      mergedRemainingGoal: summary.totalRemainingGoal > 0 ? summary.totalRemainingGoal : null,
+      questCount: summary.questCount,
+      isBossMonster,
+    };
+  };
+
   const quickQueueTaskCard = (
     card: Element,
     goBtn: HTMLButtonElement,
@@ -1240,6 +1454,7 @@ export function createTaskBoardModule(): FeatureModule {
     if (!goBtn.isConnected || goBtn.disabled) return;
 
     const cardsBefore = getTaskCards();
+    const mergeInfo = resolveQuickQueueMergeForCard(card, cardsBefore);
     const taskKey = getTaskCardKey(card, cardsBefore);
     const preserveManualSort = manualSortedActive || isTaskListSorted(cardsBefore);
     const taskListBefore = findRealGameElement(document, TASK_LIST_SEL);
@@ -1315,10 +1530,15 @@ export function createTaskBoardModule(): FeatureModule {
       }
 
       const autoMinusOne = ctx!.isFeatureEnabled(TASK_AUTO_N1_MODULE_ID);
-      if (autoMinusOne && mainInput) {
+      if (mainInput) {
         const baseCount = parseActionCount(mainInput.value);
-        const targetCount = computeQuickQueueCount(baseCount, true);
-        if (targetCount !== null && baseCount !== null && targetCount !== baseCount) {
+        const targetCount = computeMergedQuickQueueCount({
+          baseInputCount: baseCount,
+          mergedRemainingGoal: mergeInfo.mergedRemainingGoal,
+          isBossMonster: mergeInfo.isBossMonster,
+          autoMinusOne,
+        });
+        if (targetCount !== null && targetCount !== baseCount) {
           setReactInputValue(mainInput, targetCount, false);
         }
       }
@@ -1339,7 +1559,13 @@ export function createTaskBoardModule(): FeatureModule {
         latestAddQueueBtn.click();
         return {
           status: "done",
-          feedback: { label: ctx!.i18n.t("✓ 已入队", "✓ Queued"), tone: "ok" },
+          feedback: {
+            label:
+              mergeInfo.questCount > 1
+                ? ctx!.i18n.t(`✓ 已合并(${mergeInfo.questCount})`, `✓ Merged (${mergeInfo.questCount})`)
+                : ctx!.i18n.t("✓ 已入队", "✓ Queued"),
+            tone: "ok",
+          },
         };
       }
 
@@ -1365,7 +1591,13 @@ export function createTaskBoardModule(): FeatureModule {
         latestStartBtn.click();
         return {
           status: "done",
-          feedback: { label: ctx!.i18n.t("✓ 已开始", "✓ Started"), tone: "ok" },
+          feedback: {
+            label:
+              mergeInfo.questCount > 1
+                ? ctx!.i18n.t(`✓ 已合并开始(${mergeInfo.questCount})`, `✓ Started (${mergeInfo.questCount})`)
+                : ctx!.i18n.t("✓ 已开始", "✓ Started"),
+            tone: "ok",
+          },
         };
       }
 
@@ -1597,8 +1829,8 @@ export function createTaskBoardModule(): FeatureModule {
     id: "planner-task-board",
     nameZh: "任务图标、排序与快速入队",
     nameEn: "Task Icons, Sorter & Quick-Queue",
-    descriptionZh: "显示任务图标、库存与自动排序，支持原地「领取下一个」（1:1 点击）、「前往」旁「添加到队列」及 (N-1) 按钮",
-    descriptionEn: "Task icons, stock badges, sorter, 1:1 Claim Next button, Quick-Queue beside Go, and (N-1) action helper",
+    descriptionZh: "显示任务图标、库存与自动排序，支持原地「领取下一个」（1:1 点击）、「前往」旁「添加到队列」（自动合并同类进行中任务）及 (N-1) 按钮",
+    descriptionEn: "Task icons, stock badges, sorter, 1:1 Claim Next button, Quick-Queue beside Go (auto-merges same-target active tasks), and (N-1) action helper",
     category: "planner",
     defaultEnabled: true,
 
@@ -1850,8 +2082,8 @@ export function createTaskAutoMinusOneModule(): FeatureModule {
     id: TASK_AUTO_N1_MODULE_ID,
     nameZh: "任务一键入队自动 (N-1)",
     nameEn: "Task Quick-Queue: Auto (N-1)",
-    descriptionZh: "点击任务界面「添加到队列」时自动将次数减 1（N≤1 时保持不变，默认关闭）",
-    descriptionEn: "Automatically apply (N-1) count when using Quick-Queue on task cards (keeps 1 if N≤1)",
+    descriptionZh: "点击任务界面「添加到队列」时在合并同类任务后将总目标次数减 1（Boss 按总目标数减 1 再乘 10 场，N≤1 时保持不变，默认关闭）",
+    descriptionEn: "Apply (N-1) after merging same-target active tasks when using Quick-Queue (boss tasks reduce goal count by 1 then ×10 fights; keeps 1 if N≤1)",
     category: "planner",
     defaultEnabled: false,
 
