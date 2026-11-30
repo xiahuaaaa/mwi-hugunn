@@ -2,7 +2,7 @@
 // @name         MWI · Hugunn
 // @name:zh-CN   MWI · Hugunn
 // @namespace    https://milkywayidle.com/mwi-hugunn
-// @version      1.7.1
+// @version      1.7.2
 // @description  Tired of reinstalling a pile of laggy, mismatched scripts on every device? Fast! Lightweight! One script is all you need—come fight me if it's not! 15-in-1 MWI suite, zero deps & 100% read-only.
 // @description:zh-CN 受够了换设备就重装一堆卡顿又杂乱的脚本？快速！轻量！一个就够！不好用你来打我！15合1 MWI 聚合插件（市场/规划/迷宫/战斗），零依赖纯只读。
 // @author       adudu
@@ -1884,7 +1884,7 @@
   }
 
   // src/core/version.ts
-  var HUGUNN_VERSION = true ? "1.7.1" : "dev";
+  var HUGUNN_VERSION = true ? "1.7.2" : "dev";
 
   // src/core/settings-ui.ts
   var SETTINGS_BTN_ID = "mwi-lite-settings-btn";
@@ -27002,6 +27002,24 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
       }
       return null;
     };
+    const findTaskProgressTextHost = (card) => {
+      const infoRoot = card.querySelector(TASK_INFO_SEL);
+      if (!infoRoot) return null;
+      const isProgressDiv = (el) => {
+        if (!(el instanceof HTMLElement)) return false;
+        if (el.closest("[data-mwi-lite]") || el.closest(TASK_REWARDS_SEL) || el.closest(TASK_ACTION_SEL) || el.querySelector(TASK_REWARDS_SEL) || el.querySelector(TASK_ACTION_SEL)) {
+          return false;
+        }
+        return TASK_PROGRESS_TEXT_RE.test(el.textContent || "");
+      };
+      for (const child of Array.from(infoRoot.children)) {
+        if (isProgressDiv(child)) return child;
+      }
+      for (const el of Array.from(infoRoot.querySelectorAll("div"))) {
+        if (isProgressDiv(el)) return el;
+      }
+      return null;
+    };
     const renderTaskProgressBars = (cards) => {
       if (!ctx) return;
       const lang = ctx.i18n.getLang();
@@ -27022,8 +27040,10 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
           card.removeAttribute("data-mwi-task-progress");
           continue;
         }
-        const sig = `${metrics.exact ? 1 : 0}:${metrics.current}/${metrics.goal}:${metrics.displayPct}:${metrics.fillPct}:${metrics.tone}:${lang}`;
-        if (existing && card.getAttribute("data-mwi-task-progress") === sig) {
+        const progressHost = findTaskProgressTextHost(card);
+        const inlineMode = Boolean(progressHost);
+        const sig = `${inlineMode ? 1 : 0}:${metrics.exact ? 1 : 0}:${metrics.current}/${metrics.goal}:${metrics.displayPct}:${metrics.fillPct}:${metrics.tone}:${lang}`;
+        if (existing && card.getAttribute("data-mwi-task-progress") === sig && (!progressHost || existing.parentElement === progressHost)) {
           continue;
         }
         const tooltip = metrics.exact ? metrics.tone === "done" ? ctx.i18n.t(
@@ -27038,20 +27058,26 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         let pctEl = wrap?.querySelector(".mwi-lite-task-progress-pct") || null;
         if (!wrap || !fillEl || !pctEl) {
           wrap?.remove();
-          wrap = document.createElement("div");
+          wrap = document.createElement("span");
           wrap.className = TASK_PROGRESS_CLASS;
           wrap.setAttribute("data-mwi-lite", "1");
-          const trackEl2 = document.createElement("div");
+          const trackEl2 = document.createElement("span");
           trackEl2.className = "mwi-lite-task-progress-track";
           trackEl2.setAttribute("role", "progressbar");
           trackEl2.setAttribute("aria-valuemin", "0");
           trackEl2.setAttribute("aria-valuemax", "100");
-          fillEl = document.createElement("div");
+          fillEl = document.createElement("span");
           fillEl.className = "mwi-lite-task-progress-fill";
           trackEl2.appendChild(fillEl);
           pctEl = document.createElement("span");
           pctEl.className = "mwi-lite-task-progress-pct";
           wrap.append(trackEl2, pctEl);
+        }
+        if (progressHost) {
+          if (wrap.parentElement !== progressHost) {
+            progressHost.appendChild(wrap);
+          }
+        } else if (!wrap.isConnected) {
           const taskInfo = card.querySelector(TASK_INFO_SEL);
           const rewardsEl = taskInfo?.querySelector(TASK_REWARDS_SEL) || card.querySelector(TASK_REWARDS_SEL);
           if (rewardsEl) {
@@ -27067,6 +27093,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
             }
           }
         }
+        wrap.dataset.inline = inlineMode ? "1" : "0";
         wrap.dataset.tone = metrics.tone;
         wrap.title = tooltip;
         const trackEl = wrap.querySelector(".mwi-lite-task-progress-track");
@@ -27074,7 +27101,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
           trackEl.setAttribute("aria-valuenow", String(metrics.displayPct));
         }
         fillEl.style.width = `${metrics.fillPct}%`;
-        pctEl.textContent = `${metrics.displayPct}%`;
+        pctEl.dataset.pct = `${metrics.displayPct}%`;
         card.setAttribute("data-mwi-task-progress", sig);
       }
     };
@@ -28079,19 +28106,36 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         ${TASK_CARD_SEL}:has(.${TASK_PROGRESS_CLASS}) ${TASK_PROGRESS_BAR_SEL} {
           display: none !important;
         }
+        ${TASK_INFO_SEL} :has(> .${TASK_PROGRESS_CLASS}) {
+          display: flex !important;
+          align-items: center !important;
+          flex-wrap: wrap !important;
+          row-gap: 4px !important;
+          column-gap: 0 !important;
+          width: 100% !important;
+        }
         .${TASK_PROGRESS_CLASS} {
-          display: flex;
+          display: inline-flex;
           align-items: center;
           gap: 6px;
           width: 100%;
-          max-width: 280px;
+          max-width: 260px;
           margin: 4px 0 3px;
           box-sizing: border-box;
+          vertical-align: middle;
+        }
+        .${TASK_PROGRESS_CLASS}[data-inline="1"] {
+          flex: 1 1 110px;
+          min-width: 96px;
+          max-width: 240px;
+          width: auto;
+          margin: 0 0 0 10px;
         }
         .mwi-lite-task-progress-track {
+          display: block;
           position: relative;
           flex: 1 1 auto;
-          min-width: 72px;
+          min-width: 64px;
           height: 11px;
           border-radius: 0;
           overflow: hidden;
@@ -28115,6 +28159,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
           );
         }
         .mwi-lite-task-progress-fill {
+          display: block;
           position: relative;
           height: 100%;
           width: 0%;
@@ -28126,8 +28171,8 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         }
         .mwi-lite-task-progress-pct {
           flex: 0 0 auto;
-          min-width: 34px;
-          text-align: right;
+          min-width: 28px;
+          text-align: left;
           font-family: var(--mwi-px-mono, monospace);
           font-size: 11px;
           font-weight: 800;
@@ -28135,6 +28180,9 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
           font-variant-numeric: tabular-nums;
           letter-spacing: 0.02em;
           white-space: nowrap;
+        }
+        .mwi-lite-task-progress-pct::after {
+          content: attr(data-pct);
         }
         .${TASK_PROGRESS_CLASS}[data-tone="zero"] .mwi-lite-task-progress-track {
           border-color: #36497a;

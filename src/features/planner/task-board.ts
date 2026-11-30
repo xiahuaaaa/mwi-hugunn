@@ -968,6 +968,31 @@ export function createTaskBoardModule(): FeatureModule {
     return null;
   };
 
+  const findTaskProgressTextHost = (card: Element): HTMLElement | null => {
+    const infoRoot = card.querySelector(TASK_INFO_SEL);
+    if (!infoRoot) return null;
+    const isProgressDiv = (el: Element): el is HTMLElement => {
+      if (!(el instanceof HTMLElement)) return false;
+      if (
+        el.closest("[data-mwi-lite]") ||
+        el.closest(TASK_REWARDS_SEL) ||
+        el.closest(TASK_ACTION_SEL) ||
+        el.querySelector(TASK_REWARDS_SEL) ||
+        el.querySelector(TASK_ACTION_SEL)
+      ) {
+        return false;
+      }
+      return TASK_PROGRESS_TEXT_RE.test(el.textContent || "");
+    };
+    for (const child of Array.from(infoRoot.children)) {
+      if (isProgressDiv(child)) return child;
+    }
+    for (const el of Array.from(infoRoot.querySelectorAll("div"))) {
+      if (isProgressDiv(el)) return el;
+    }
+    return null;
+  };
+
   const renderTaskProgressBars = (cards: HTMLElement[]) => {
     if (!ctx) return;
     const lang = ctx.i18n.getLang();
@@ -990,8 +1015,14 @@ export function createTaskBoardModule(): FeatureModule {
         continue;
       }
 
-      const sig = `${metrics.exact ? 1 : 0}:${metrics.current}/${metrics.goal}:${metrics.displayPct}:${metrics.fillPct}:${metrics.tone}:${lang}`;
-      if (existing && card.getAttribute("data-mwi-task-progress") === sig) {
+      const progressHost = findTaskProgressTextHost(card);
+      const inlineMode = Boolean(progressHost);
+      const sig = `${inlineMode ? 1 : 0}:${metrics.exact ? 1 : 0}:${metrics.current}/${metrics.goal}:${metrics.displayPct}:${metrics.fillPct}:${metrics.tone}:${lang}`;
+      if (
+        existing &&
+        card.getAttribute("data-mwi-task-progress") === sig &&
+        (!progressHost || existing.parentElement === progressHost)
+      ) {
         continue;
       }
 
@@ -1013,17 +1044,17 @@ export function createTaskBoardModule(): FeatureModule {
 
       if (!wrap || !fillEl || !pctEl) {
         wrap?.remove();
-        wrap = document.createElement("div");
+        wrap = document.createElement("span");
         wrap.className = TASK_PROGRESS_CLASS;
         wrap.setAttribute("data-mwi-lite", "1");
 
-        const trackEl = document.createElement("div");
+        const trackEl = document.createElement("span");
         trackEl.className = "mwi-lite-task-progress-track";
         trackEl.setAttribute("role", "progressbar");
         trackEl.setAttribute("aria-valuemin", "0");
         trackEl.setAttribute("aria-valuemax", "100");
 
-        fillEl = document.createElement("div");
+        fillEl = document.createElement("span");
         fillEl.className = "mwi-lite-task-progress-fill";
         trackEl.appendChild(fillEl);
 
@@ -1031,7 +1062,13 @@ export function createTaskBoardModule(): FeatureModule {
         pctEl.className = "mwi-lite-task-progress-pct";
 
         wrap.append(trackEl, pctEl);
+      }
 
+      if (progressHost) {
+        if (wrap.parentElement !== progressHost) {
+          progressHost.appendChild(wrap);
+        }
+      } else if (!wrap.isConnected) {
         const taskInfo = card.querySelector(TASK_INFO_SEL);
         const rewardsEl = taskInfo?.querySelector(TASK_REWARDS_SEL) || card.querySelector(TASK_REWARDS_SEL);
         if (rewardsEl) {
@@ -1048,6 +1085,7 @@ export function createTaskBoardModule(): FeatureModule {
         }
       }
 
+      wrap.dataset.inline = inlineMode ? "1" : "0";
       wrap.dataset.tone = metrics.tone;
       wrap.title = tooltip;
       const trackEl = wrap.querySelector<HTMLElement>(".mwi-lite-task-progress-track");
@@ -1055,8 +1093,8 @@ export function createTaskBoardModule(): FeatureModule {
         trackEl.setAttribute("aria-valuenow", String(metrics.displayPct));
       }
       fillEl.style.width = `${metrics.fillPct}%`;
-      // Keep textContent strictly percentage-only (never "X / Y") to stay compatible with item-calculator task import.
-      pctEl.textContent = `${metrics.displayPct}%`;
+      // Render percentage via data-pct + CSS ::after so progressHost.textContent stays 100% untouched for item-calculator & native parsers.
+      pctEl.dataset.pct = `${metrics.displayPct}%`;
       card.setAttribute("data-mwi-task-progress", sig);
     }
   };
@@ -2206,19 +2244,36 @@ export function createTaskBoardModule(): FeatureModule {
         ${TASK_CARD_SEL}:has(.${TASK_PROGRESS_CLASS}) ${TASK_PROGRESS_BAR_SEL} {
           display: none !important;
         }
+        ${TASK_INFO_SEL} :has(> .${TASK_PROGRESS_CLASS}) {
+          display: flex !important;
+          align-items: center !important;
+          flex-wrap: wrap !important;
+          row-gap: 4px !important;
+          column-gap: 0 !important;
+          width: 100% !important;
+        }
         .${TASK_PROGRESS_CLASS} {
-          display: flex;
+          display: inline-flex;
           align-items: center;
           gap: 6px;
           width: 100%;
-          max-width: 280px;
+          max-width: 260px;
           margin: 4px 0 3px;
           box-sizing: border-box;
+          vertical-align: middle;
+        }
+        .${TASK_PROGRESS_CLASS}[data-inline="1"] {
+          flex: 1 1 110px;
+          min-width: 96px;
+          max-width: 240px;
+          width: auto;
+          margin: 0 0 0 10px;
         }
         .mwi-lite-task-progress-track {
+          display: block;
           position: relative;
           flex: 1 1 auto;
-          min-width: 72px;
+          min-width: 64px;
           height: 11px;
           border-radius: 0;
           overflow: hidden;
@@ -2242,6 +2297,7 @@ export function createTaskBoardModule(): FeatureModule {
           );
         }
         .mwi-lite-task-progress-fill {
+          display: block;
           position: relative;
           height: 100%;
           width: 0%;
@@ -2253,8 +2309,8 @@ export function createTaskBoardModule(): FeatureModule {
         }
         .mwi-lite-task-progress-pct {
           flex: 0 0 auto;
-          min-width: 34px;
-          text-align: right;
+          min-width: 28px;
+          text-align: left;
           font-family: var(--mwi-px-mono, monospace);
           font-size: 11px;
           font-weight: 800;
@@ -2262,6 +2318,9 @@ export function createTaskBoardModule(): FeatureModule {
           font-variant-numeric: tabular-nums;
           letter-spacing: 0.02em;
           white-space: nowrap;
+        }
+        .mwi-lite-task-progress-pct::after {
+          content: attr(data-pct);
         }
         .${TASK_PROGRESS_CLASS}[data-tone="zero"] .mwi-lite-task-progress-track {
           border-color: #36497a;
