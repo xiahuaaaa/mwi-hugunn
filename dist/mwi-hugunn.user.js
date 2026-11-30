@@ -2,7 +2,7 @@
 // @name         MWI · Hugunn
 // @name:zh-CN   MWI · Hugunn
 // @namespace    https://milkywayidle.com/mwi-hugunn
-// @version      1.7.0
+// @version      1.7.1
 // @description  Tired of reinstalling a pile of laggy, mismatched scripts on every device? Fast! Lightweight! One script is all you need—come fight me if it's not! 15-in-1 MWI suite, zero deps & 100% read-only.
 // @description:zh-CN 受够了换设备就重装一堆卡顿又杂乱的脚本？快速！轻量！一个就够！不好用你来打我！15合1 MWI 聚合插件（市场/规划/迷宫/战斗），零依赖纯只读。
 // @author       adudu
@@ -1884,7 +1884,7 @@
   }
 
   // src/core/version.ts
-  var HUGUNN_VERSION = true ? "1.7.0" : "dev";
+  var HUGUNN_VERSION = true ? "1.7.1" : "dev";
 
   // src/core/settings-ui.ts
   var SETTINGS_BTN_ID = "mwi-lite-settings-btn";
@@ -28313,7 +28313,8 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
     zoneHrids: Object.freeze([]),
     targetHrids: Object.freeze([]),
     minTaskTokens: null,
-    tokenMode: "require"
+    tokenMode: "require",
+    skipNearComplete: true
   });
   var IRONCOW_SHARED_SCOPE = "ironcow_shared";
   function isIroncowGameMode(gameMode) {
@@ -28390,17 +28391,20 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         zoneHrids: [],
         targetHrids: [],
         minTaskTokens: null,
-        tokenMode: "require"
+        tokenMode: "require",
+        skipNearComplete: true
       };
     }
     const obj = raw;
     const tokenMode = obj.tokenMode === "any" ? "any" : "require";
+    const skipNearComplete = obj.skipNearComplete !== false;
     return {
       actionTypes: normalizeStringList(obj.actionTypes),
       zoneHrids: normalizeStringList(obj.zoneHrids),
       targetHrids: normalizeStringList(obj.targetHrids),
       minTaskTokens: normalizeMinTaskTokens(obj.minTaskTokens),
-      tokenMode
+      tokenMode,
+      skipNearComplete
     };
   }
   function countActiveRules(cfg) {
@@ -28619,6 +28623,29 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
     }
     return 0;
   }
+  function isNearCompleteQuest(quest) {
+    const rawGoal = Number(quest.goalCount);
+    const rawCurrent = Number(quest.currentCount);
+    if (Number.isFinite(rawGoal) && Number.isFinite(rawCurrent)) {
+      const goal = Math.floor(rawGoal);
+      if (goal > 0) {
+        const current = Math.max(0, Math.floor(rawCurrent));
+        if (current >= goal) return true;
+        if (current <= 0) return false;
+        const displayPct = Math.min(99, Math.max(1, Math.floor(current / goal * 100)));
+        return displayPct >= 80;
+      }
+    }
+    const rawPct = Number(quest.progressPct);
+    if (Number.isFinite(rawPct)) {
+      const clamped = Math.max(0, Math.min(100, rawPct));
+      if (clamped >= 100) return true;
+      if (clamped <= 0) return false;
+      const displayPct = Math.min(99, Math.max(1, Math.floor(clamped)));
+      return displayPct >= 80;
+    }
+    return false;
+  }
   function evaluateQuestLock(quest, cfg, catalog) {
     if (!quest) {
       return { matched: false, reasons: [], tokenCount: 0, hrid: "", actionTypeHrid: "" };
@@ -28633,6 +28660,9 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
       return { matched: false, reasons: [], tokenCount, hrid, actionTypeHrid };
     }
     if (quest.status === "/quest_status/completed" || quest.status === "/quest_status/claimed") {
+      return { matched: false, reasons: [], tokenCount, hrid, actionTypeHrid };
+    }
+    if (cfg.skipNearComplete && isNearCompleteQuest(quest)) {
       return { matched: false, reasons: [], tokenCount, hrid, actionTypeHrid };
     }
     const hasTargetRules = cfg.actionTypes.length > 0 || cfg.zoneHrids.length > 0 || cfg.targetHrids.length > 0;
@@ -28741,10 +28771,13 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
   var SLOT_COUNT_SEL2 = '[class*="TasksPanel_taskSlotCount"]';
   var TASK_LIST_SEL2 = '[class*="TasksPanel_taskList"]';
   var TASK_CARD_SEL2 = '[class*="RandomTask_randomTask"]';
+  var TASK_INFO_SEL2 = '[class*="RandomTask_taskInfo"]';
   var TASK_ACTION_SEL2 = '[class*="RandomTask_action"]';
   var TASK_NAME_SEL2 = '[class*="RandomTask_name"]';
   var TASK_REWARDS_SEL2 = '[class*="RandomTask_rewards"]';
+  var TASK_COMPLETED_BAR_SEL2 = '[class*="RandomTask_completed"]';
   var FREEZE_OVERLAY_ID2 = "mwi-lite-task-freeze-overlay";
+  var TASK_PROGRESS_TEXT_RE2 = /(\d[\d,]*)\s*\/\s*(\d[\d,]*)/;
   var HEADER_BAR_CLASS = "mwi-lite-reroll-lock-bar";
   var HEADER_BTN_CLASS = "mwi-lite-reroll-lock-btn";
   var CARD_BADGE_CLASS = "mwi-lite-reroll-lock-badge";
@@ -28854,6 +28887,33 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
       }
     }
     return (raw || nameEl.textContent || "").trim();
+  }
+  function readDomCardProgress(card) {
+    const infoRoot = card.querySelector(TASK_INFO_SEL2) || card;
+    const textNodes = infoRoot.querySelectorAll("div, span");
+    for (const el of textNodes) {
+      if (el.closest("[data-mwi-lite]") || el.closest(TASK_REWARDS_SEL2) || el.closest(TASK_ACTION_SEL2) || el.querySelector(TASK_REWARDS_SEL2) || el.querySelector(TASK_ACTION_SEL2)) {
+        continue;
+      }
+      const match = (el.textContent || "").match(TASK_PROGRESS_TEXT_RE2);
+      if (!match) continue;
+      const currentCount = Number(match[1].replace(/,/g, ""));
+      const goalCount = Number(match[2].replace(/,/g, ""));
+      if (Number.isFinite(currentCount) && Number.isFinite(goalCount) && goalCount > 0) {
+        return { currentCount, goalCount };
+      }
+    }
+    const nativeFill = card.querySelector(TASK_COMPLETED_BAR_SEL2);
+    if (nativeFill) {
+      const widthMatch = (nativeFill.style.width || "").match(/([\d.]+)\s*%/);
+      if (widthMatch) {
+        const progressPct = Number(widthMatch[1]);
+        if (Number.isFinite(progressPct)) {
+          return { progressPct };
+        }
+      }
+    }
+    return null;
   }
   function createTaskRerollLockModule() {
     let ctx = null;
@@ -28997,9 +29057,54 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
       syncCards();
       if (modalOpen) renderModalContent();
     };
-    const readQuestFromCard = (card) => {
+    const buildQuestByIdMap = () => {
+      const map = /* @__PURE__ */ new Map();
+      const quests = ctx?.gameData.getCharacterQuests();
+      if (Array.isArray(quests)) {
+        for (const q of quests) {
+          if (q && typeof q === "object" && q.id != null) {
+            map.set(String(q.id), q);
+          }
+        }
+      }
+      return map;
+    };
+    const enrichQuestProgress = (card, baseQuest, questById) => {
+      let resolved = baseQuest;
+      if (baseQuest.id != null) {
+        const storeQuest = questById.get(String(baseQuest.id));
+        if (storeQuest) {
+          const sameQuestSnapshot = storeQuest.actionHrid === baseQuest.actionHrid && storeQuest.monsterHrid === baseQuest.monsterHrid && Number(storeQuest.goalCount) === Number(baseQuest.goalCount);
+          if (sameQuestSnapshot) {
+            const mergedCurrent = Math.max(
+              Number(storeQuest.currentCount ?? 0),
+              Number(baseQuest.currentCount ?? 0)
+            );
+            const mergedStatus = storeQuest.status === "/quest_status/completed" || storeQuest.status === "/quest_status/claimed" ? storeQuest.status : baseQuest.status === "/quest_status/completed" || baseQuest.status === "/quest_status/claimed" ? baseQuest.status : storeQuest.status ?? baseQuest.status;
+            resolved = {
+              ...baseQuest,
+              ...storeQuest,
+              currentCount: mergedCurrent,
+              status: mergedStatus
+            };
+          } else {
+            resolved = storeQuest;
+          }
+        }
+      }
+      const goal = Number(resolved.goalCount);
+      const current = Number(resolved.currentCount);
+      if (Number.isFinite(goal) && goal > 0 && Number.isFinite(current)) {
+        return resolved;
+      }
+      const domProgress = readDomCardProgress(card);
+      if (!domProgress) return resolved;
+      return { ...resolved, ...domProgress };
+    };
+    const readQuestFromCard = (card, questById) => {
+      const map = questById ?? buildQuestByIdMap();
       const fromFiber = readQuestFromCardFiber2(card);
-      if (fromFiber) return fromFiber;
+      if (fromFiber) return enrichQuestProgress(card, fromFiber, map);
       if (!ctx) return null;
       const nameEl = card.querySelector(TASK_NAME_SEL2);
       if (!nameEl) return null;
@@ -29033,16 +29138,16 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         }
       }
       if (candidates.length === 0) return null;
-      if (candidates.length === 1) return candidates[0];
+      if (candidates.length === 1) return enrichQuestProgress(card, candidates[0], map);
       const active = candidates.filter(
         (q) => q.status !== "/quest_status/completed" && q.status !== "/quest_status/claimed"
       );
       const pool = active.length > 0 ? active : candidates;
       if (domTokens !== null) {
         const tokenMatched = pool.find((q) => extractTaskTokenReward(q) === domTokens);
-        if (tokenMatched) return tokenMatched;
+        if (tokenMatched) return enrichQuestProgress(card, tokenMatched, map);
       }
-      return pool[0];
+      return enrichQuestProgress(card, pool[0], map);
     };
     const formatReasonLabels = (reasons, tokenCount) => {
       if (!ctx) return "";
@@ -29159,6 +29264,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
       if (!taskList) return;
       const catalog = getCatalog();
       const lang = ctx.i18n.getLang();
+      const questById = buildQuestByIdMap();
       const cards = Array.from(taskList.children).filter(
         (el) => el.matches(TASK_CARD_SEL2)
       );
@@ -29169,7 +29275,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         }
       }
       for (const card of cards) {
-        const quest = readQuestFromCard(card);
+        const quest = readQuestFromCard(card, questById);
         const result = evaluateQuestLock(quest, config, catalog);
         const questKey = String(quest?.id ?? result.hrid);
         const state = cardStates.get(card);
@@ -29529,6 +29635,19 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
           }
         }
       }
+      const nearRow = modalEl.querySelector(".mwi-rl-near-row");
+      if (nearRow) {
+        const skipNear = Boolean(config.skipNearComplete);
+        nearRow.dataset.active = skipNear ? "1" : "0";
+        const toggleEl = nearRow.querySelector(".mwi-rl-near-toggle");
+        if (toggleEl && toggleEl.checked !== skipNear) {
+          toggleEl.checked = skipNear;
+        }
+        const hintEl = nearRow.querySelector(".mwi-rl-near-hint");
+        if (hintEl) {
+          hintEl.textContent = skipNear ? ctx.i18n.t("已开启 · 进度 ≥ 80% 不触发刷新锁", "ON · ≥ 80% progress skips lock") : ctx.i18n.t("已关闭 · 进度 ≥ 80% 仍保持锁定", "OFF · ≥ 80% progress stays locked");
+        }
+      }
       const clearBtn = modalEl.querySelector(".mwi-rl-clear-btn");
       if (clearBtn) {
         clearBtn.disabled = ruleCount === 0;
@@ -29608,6 +29727,13 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
             </label>
             <span class="mwi-rl-ironcow-hint"></span>
           </div>
+          <div class="mwi-rl-near-row">
+            <label class="mwi-rl-near-label">
+              <input type="checkbox" class="mwi-rl-near-toggle" />
+              <span>${escapeHtml4(ctx.i18n.t("80–99% 将完成任务不锁定", "Skip near-complete tasks (80–99%)"))}</span>
+            </label>
+            <span class="mwi-rl-near-hint"></span>
+          </div>
           <div class="mwi-rl-token-row">
             <label class="mwi-rl-token-label">
               <span>${escapeHtml4(ctx.i18n.t("最低任务代币", "Min Task Tokens"))}</span>
@@ -29646,7 +29772,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
           return;
         }
         if (target.closest(".mwi-rl-clear-btn")) {
-          saveConfig(DEFAULT_LOCK_CONFIG);
+          saveConfig({ ...DEFAULT_LOCK_CONFIG, skipNearComplete: config.skipNearComplete });
           return;
         }
         const tabBtn = target.closest(".mwi-rl-tab");
@@ -29675,6 +29801,10 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
       const ironcowToggle = modal.querySelector(".mwi-rl-ironcow-toggle");
       ironcowToggle?.addEventListener("change", () => {
         toggleIroncowShare(ironcowToggle.checked);
+      });
+      const nearToggle = modal.querySelector(".mwi-rl-near-toggle");
+      nearToggle?.addEventListener("change", () => {
+        saveConfig({ ...config, skipNearComplete: nearToggle.checked }, { skipListRender: true });
       });
       const tokenInput = modal.querySelector(".mwi-rl-token-input");
       tokenInput?.addEventListener("input", () => {
@@ -29715,8 +29845,8 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
       id: TASK_REROLL_LOCK_MODULE_ID,
       nameZh: "目标任务刷新锁",
       nameEn: "Task Reroll Lock",
-      descriptionZh: "按技能、区域/地下城、具体动作/怪物与代币阈值高亮锁定目标任务，3 秒防连点冷却 + 3 秒确认窗口拦截误点重置与放弃（按角色独立保存，铁牛角色可开启共享）",
-      descriptionEn: "Highlight matching tasks by skill, zone/dungeon, action/monster, or token threshold and guard reroll/discard confirms with a 3s cooldown + 3s confirm window (per character, optional Ironcow share)",
+      descriptionZh: "按技能、区域/地下城、具体动作/怪物与代币阈值高亮锁定目标任务，3 秒防连点冷却 + 3 秒确认窗口拦截误点重置与放弃（默认跳过 80–99% 将完成任务，可在弹窗内关闭；按角色独立保存，铁牛角色可开启共享）",
+      descriptionEn: "Highlight matching tasks by skill, zone/dungeon, action/monster, or token threshold and guard reroll/discard confirms with a 3s cooldown + 3s confirm window (skips 80–99% near-complete tasks by default, toggleable in modal; per character, optional Ironcow share)",
       category: "planner",
       defaultEnabled: true,
       routes: ["tasks"],
@@ -29928,6 +30058,45 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         }
         #${MODAL_ID2} .mwi-rl-ironcow-row[data-active="1"] .mwi-rl-ironcow-hint {
           color: var(--mwi-px-green-soft, #86efac);
+        }
+        #${MODAL_ID2} .mwi-rl-near-row {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          flex-wrap: wrap;
+          gap: 8px;
+          padding: 6px 10px;
+          background: var(--mwi-px-card-bg, linear-gradient(180deg, #17244d 0%, #0e1634 100%));
+          border: 1px solid var(--mwi-px-border-inner, #4f6fc4);
+        }
+        #${MODAL_ID2} .mwi-rl-near-row[data-active="1"] {
+          border-color: #d4a62a;
+          background: linear-gradient(180deg, #42310b 0%, #261c06 100%);
+        }
+        #${MODAL_ID2} .mwi-rl-near-label {
+          display: inline-flex;
+          align-items: center;
+          gap: 7px;
+          font-size: 12px;
+          font-weight: 700;
+          color: #f1f5f9;
+          cursor: pointer;
+          user-select: none;
+        }
+        #${MODAL_ID2} .mwi-rl-near-toggle {
+          width: 15px;
+          height: 15px;
+          margin: 0;
+          accent-color: #facc15;
+          cursor: pointer;
+        }
+        #${MODAL_ID2} .mwi-rl-near-hint {
+          font-size: 11px;
+          font-family: var(--mwi-px-mono, monospace);
+          color: var(--mwi-px-muted, #7f95cc);
+        }
+        #${MODAL_ID2} .mwi-rl-near-row[data-active="1"] .mwi-rl-near-hint {
+          color: var(--mwi-px-gold, #fde047);
         }
         #${MODAL_ID2} .mwi-rl-token-row {
           display: flex;

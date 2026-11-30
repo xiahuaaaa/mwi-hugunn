@@ -6,6 +6,7 @@ export interface TaskRerollLockConfig {
   readonly targetHrids: readonly string[];
   readonly minTaskTokens: number | null;
   readonly tokenMode: TokenThresholdMode;
+  readonly skipNearComplete: boolean;
 }
 
 export const DEFAULT_LOCK_CONFIG: TaskRerollLockConfig = Object.freeze({
@@ -14,6 +15,7 @@ export const DEFAULT_LOCK_CONFIG: TaskRerollLockConfig = Object.freeze({
   targetHrids: Object.freeze([]),
   minTaskTokens: null,
   tokenMode: "require",
+  skipNearComplete: true,
 });
 
 export const IRONCOW_SHARED_SCOPE = "ironcow_shared";
@@ -67,6 +69,9 @@ export interface TaskQuestSnapshot {
   readonly type?: string;
   readonly actionHrid?: string;
   readonly monsterHrid?: string;
+  readonly currentCount?: number;
+  readonly goalCount?: number;
+  readonly progressPct?: number;
   readonly itemRewardsJSON?: string;
   readonly itemRewards?: ReadonlyArray<{ itemHrid?: string; count?: number }>;
   readonly tokenCount?: number;
@@ -203,16 +208,19 @@ export function normalizeLockConfig(raw: unknown): TaskRerollLockConfig {
       targetHrids: [],
       minTaskTokens: null,
       tokenMode: "require",
+      skipNearComplete: true,
     };
   }
   const obj = raw as Record<string, unknown>;
   const tokenMode: TokenThresholdMode = obj.tokenMode === "any" ? "any" : "require";
+  const skipNearComplete = obj.skipNearComplete !== false;
   return {
     actionTypes: normalizeStringList(obj.actionTypes),
     zoneHrids: normalizeStringList(obj.zoneHrids),
     targetHrids: normalizeStringList(obj.targetHrids),
     minTaskTokens: normalizeMinTaskTokens(obj.minTaskTokens),
     tokenMode,
+    skipNearComplete,
   };
 }
 
@@ -517,6 +525,34 @@ export function extractTaskTokenReward(quest: TaskQuestSnapshot): number {
   return 0;
 }
 
+/**
+ * Matches the pixel progress bar's near/done threshold: displayPct >= 80
+ * (where 0 < current < goal uses floor(current / goal * 100) clamped to [1, 99]).
+ */
+export function isNearCompleteQuest(quest: TaskQuestSnapshot): boolean {
+  const rawGoal = Number(quest.goalCount);
+  const rawCurrent = Number(quest.currentCount);
+  if (Number.isFinite(rawGoal) && Number.isFinite(rawCurrent)) {
+    const goal = Math.floor(rawGoal);
+    if (goal > 0) {
+      const current = Math.max(0, Math.floor(rawCurrent));
+      if (current >= goal) return true;
+      if (current <= 0) return false;
+      const displayPct = Math.min(99, Math.max(1, Math.floor((current / goal) * 100)));
+      return displayPct >= 80;
+    }
+  }
+  const rawPct = Number(quest.progressPct);
+  if (Number.isFinite(rawPct)) {
+    const clamped = Math.max(0, Math.min(100, rawPct));
+    if (clamped >= 100) return true;
+    if (clamped <= 0) return false;
+    const displayPct = Math.min(99, Math.max(1, Math.floor(clamped)));
+    return displayPct >= 80;
+  }
+  return false;
+}
+
 export function evaluateQuestLock(
   quest: TaskQuestSnapshot | null,
   cfg: TaskRerollLockConfig,
@@ -548,6 +584,10 @@ export function evaluateQuestLock(
     quest.status === "/quest_status/completed" ||
     quest.status === "/quest_status/claimed"
   ) {
+    return { matched: false, reasons: [], tokenCount, hrid, actionTypeHrid };
+  }
+
+  if (cfg.skipNearComplete && isNearCompleteQuest(quest)) {
     return { matched: false, reasons: [], tokenCount, hrid, actionTypeHrid };
   }
 

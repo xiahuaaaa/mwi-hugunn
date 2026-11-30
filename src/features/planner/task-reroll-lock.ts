@@ -30,10 +30,13 @@ const IRONCOW_SHARE_KEY = "task_reroll_lock_ironcow_share_v1";
 const SLOT_COUNT_SEL = '[class*="TasksPanel_taskSlotCount"]';
 const TASK_LIST_SEL = '[class*="TasksPanel_taskList"]';
 const TASK_CARD_SEL = '[class*="RandomTask_randomTask"]';
+const TASK_INFO_SEL = '[class*="RandomTask_taskInfo"]';
 const TASK_ACTION_SEL = '[class*="RandomTask_action"]';
 const TASK_NAME_SEL = '[class*="RandomTask_name"]';
 const TASK_REWARDS_SEL = '[class*="RandomTask_rewards"]';
+const TASK_COMPLETED_BAR_SEL = '[class*="RandomTask_completed"]';
 const FREEZE_OVERLAY_ID = "mwi-lite-task-freeze-overlay";
+const TASK_PROGRESS_TEXT_RE = /(\d[\d,]*)\s*\/\s*(\d[\d,]*)/;
 
 const HEADER_BAR_CLASS = "mwi-lite-reroll-lock-bar";
 const HEADER_BTN_CLASS = "mwi-lite-reroll-lock-btn";
@@ -179,6 +182,44 @@ function readCleanTaskNameText(nameEl: Element): string {
     }
   }
   return (raw || nameEl.textContent || "").trim();
+}
+
+function readDomCardProgress(
+  card: Element
+): { currentCount?: number; goalCount?: number; progressPct?: number } | null {
+  const infoRoot = card.querySelector(TASK_INFO_SEL) || card;
+  const textNodes = infoRoot.querySelectorAll("div, span");
+  for (const el of textNodes) {
+    if (
+      el.closest("[data-mwi-lite]") ||
+      el.closest(TASK_REWARDS_SEL) ||
+      el.closest(TASK_ACTION_SEL) ||
+      el.querySelector(TASK_REWARDS_SEL) ||
+      el.querySelector(TASK_ACTION_SEL)
+    ) {
+      continue;
+    }
+    const match = (el.textContent || "").match(TASK_PROGRESS_TEXT_RE);
+    if (!match) continue;
+    const currentCount = Number(match[1].replace(/,/g, ""));
+    const goalCount = Number(match[2].replace(/,/g, ""));
+    if (Number.isFinite(currentCount) && Number.isFinite(goalCount) && goalCount > 0) {
+      return { currentCount, goalCount };
+    }
+  }
+
+  const nativeFill = card.querySelector<HTMLElement>(TASK_COMPLETED_BAR_SEL);
+  if (nativeFill) {
+    const widthMatch = (nativeFill.style.width || "").match(/([\d.]+)\s*%/);
+    if (widthMatch) {
+      const progressPct = Number(widthMatch[1]);
+      if (Number.isFinite(progressPct)) {
+        return { progressPct };
+      }
+    }
+  }
+
+  return null;
 }
 
 export function createTaskRerollLockModule(): FeatureModule {
@@ -349,9 +390,75 @@ export function createTaskRerollLockModule(): FeatureModule {
     if (modalOpen) renderModalContent();
   };
 
-  const readQuestFromCard = (card: Element): TaskQuestSnapshot | null => {
+  const buildQuestByIdMap = (): Map<string, TaskQuestSnapshot> => {
+    const map = new Map<string, TaskQuestSnapshot>();
+    const quests = ctx?.gameData.getCharacterQuests();
+    if (Array.isArray(quests)) {
+      for (const q of quests) {
+        if (q && typeof q === "object" && q.id != null) {
+          map.set(String(q.id), q as TaskQuestSnapshot);
+        }
+      }
+    }
+    return map;
+  };
+
+  const enrichQuestProgress = (
+    card: Element,
+    baseQuest: TaskQuestSnapshot,
+    questById: Map<string, TaskQuestSnapshot>
+  ): TaskQuestSnapshot => {
+    let resolved = baseQuest;
+    if (baseQuest.id != null) {
+      const storeQuest = questById.get(String(baseQuest.id));
+      if (storeQuest) {
+        const sameQuestSnapshot =
+          storeQuest.actionHrid === baseQuest.actionHrid &&
+          storeQuest.monsterHrid === baseQuest.monsterHrid &&
+          Number(storeQuest.goalCount) === Number(baseQuest.goalCount);
+        if (sameQuestSnapshot) {
+          const mergedCurrent = Math.max(
+            Number(storeQuest.currentCount ?? 0),
+            Number(baseQuest.currentCount ?? 0)
+          );
+          const mergedStatus =
+            storeQuest.status === "/quest_status/completed" ||
+            storeQuest.status === "/quest_status/claimed"
+              ? storeQuest.status
+              : baseQuest.status === "/quest_status/completed" ||
+                  baseQuest.status === "/quest_status/claimed"
+                ? baseQuest.status
+                : storeQuest.status ?? baseQuest.status;
+          resolved = {
+            ...baseQuest,
+            ...storeQuest,
+            currentCount: mergedCurrent,
+            status: mergedStatus,
+          };
+        } else {
+          resolved = storeQuest;
+        }
+      }
+    }
+
+    const goal = Number(resolved.goalCount);
+    const current = Number(resolved.currentCount);
+    if (Number.isFinite(goal) && goal > 0 && Number.isFinite(current)) {
+      return resolved;
+    }
+
+    const domProgress = readDomCardProgress(card);
+    if (!domProgress) return resolved;
+    return { ...resolved, ...domProgress };
+  };
+
+  const readQuestFromCard = (
+    card: Element,
+    questById?: Map<string, TaskQuestSnapshot>
+  ): TaskQuestSnapshot | null => {
+    const map = questById ?? buildQuestByIdMap();
     const fromFiber = readQuestFromCardFiber(card);
-    if (fromFiber) return fromFiber;
+    if (fromFiber) return enrichQuestProgress(card, fromFiber, map);
     if (!ctx) return null;
 
     const nameEl = card.querySelector(TASK_NAME_SEL);
@@ -395,7 +502,7 @@ export function createTaskRerollLockModule(): FeatureModule {
     }
 
     if (candidates.length === 0) return null;
-    if (candidates.length === 1) return candidates[0];
+    if (candidates.length === 1) return enrichQuestProgress(card, candidates[0], map);
 
     const active = candidates.filter(
       (q) => q.status !== "/quest_status/completed" && q.status !== "/quest_status/claimed"
@@ -403,9 +510,9 @@ export function createTaskRerollLockModule(): FeatureModule {
     const pool = active.length > 0 ? active : candidates;
     if (domTokens !== null) {
       const tokenMatched = pool.find((q) => extractTaskTokenReward(q) === domTokens);
-      if (tokenMatched) return tokenMatched;
+      if (tokenMatched) return enrichQuestProgress(card, tokenMatched, map);
     }
-    return pool[0];
+    return enrichQuestProgress(card, pool[0], map);
   };
 
   const formatReasonLabels = (reasons: readonly LockMatchReason[], tokenCount: number): string => {
@@ -547,6 +654,7 @@ export function createTaskRerollLockModule(): FeatureModule {
 
     const catalog = getCatalog();
     const lang = ctx.i18n.getLang();
+    const questById = buildQuestByIdMap();
     const cards = Array.from(taskList.children).filter((el): el is HTMLElement =>
       el.matches(TASK_CARD_SEL)
     );
@@ -559,7 +667,7 @@ export function createTaskRerollLockModule(): FeatureModule {
     }
 
     for (const card of cards) {
-      const quest = readQuestFromCard(card);
+      const quest = readQuestFromCard(card, questById);
       const result = evaluateQuestLock(quest, config, catalog);
       const questKey = String(quest?.id ?? result.hrid);
 
@@ -1037,6 +1145,22 @@ export function createTaskRerollLockModule(): FeatureModule {
       }
     }
 
+    const nearRow = modalEl.querySelector<HTMLElement>(".mwi-rl-near-row");
+    if (nearRow) {
+      const skipNear = Boolean(config.skipNearComplete);
+      nearRow.dataset.active = skipNear ? "1" : "0";
+      const toggleEl = nearRow.querySelector<HTMLInputElement>(".mwi-rl-near-toggle");
+      if (toggleEl && toggleEl.checked !== skipNear) {
+        toggleEl.checked = skipNear;
+      }
+      const hintEl = nearRow.querySelector<HTMLElement>(".mwi-rl-near-hint");
+      if (hintEl) {
+        hintEl.textContent = skipNear
+          ? ctx.i18n.t("已开启 · 进度 ≥ 80% 不触发刷新锁", "ON · ≥ 80% progress skips lock")
+          : ctx.i18n.t("已关闭 · 进度 ≥ 80% 仍保持锁定", "OFF · ≥ 80% progress stays locked");
+      }
+    }
+
     const clearBtn = modalEl.querySelector<HTMLButtonElement>(".mwi-rl-clear-btn");
     if (clearBtn) {
       clearBtn.disabled = ruleCount === 0;
@@ -1126,6 +1250,13 @@ export function createTaskRerollLockModule(): FeatureModule {
             </label>
             <span class="mwi-rl-ironcow-hint"></span>
           </div>
+          <div class="mwi-rl-near-row">
+            <label class="mwi-rl-near-label">
+              <input type="checkbox" class="mwi-rl-near-toggle" />
+              <span>${escapeHtml(ctx!.i18n.t("80–99% 将完成任务不锁定", "Skip near-complete tasks (80–99%)"))}</span>
+            </label>
+            <span class="mwi-rl-near-hint"></span>
+          </div>
           <div class="mwi-rl-token-row">
             <label class="mwi-rl-token-label">
               <span>${escapeHtml(ctx!.i18n.t("最低任务代币", "Min Task Tokens"))}</span>
@@ -1166,7 +1297,7 @@ export function createTaskRerollLockModule(): FeatureModule {
         return;
       }
       if (target.closest(".mwi-rl-clear-btn")) {
-        saveConfig(DEFAULT_LOCK_CONFIG);
+        saveConfig({ ...DEFAULT_LOCK_CONFIG, skipNearComplete: config.skipNearComplete });
         return;
       }
 
@@ -1202,6 +1333,11 @@ export function createTaskRerollLockModule(): FeatureModule {
     const ironcowToggle = modal.querySelector<HTMLInputElement>(".mwi-rl-ironcow-toggle");
     ironcowToggle?.addEventListener("change", () => {
       toggleIroncowShare(ironcowToggle.checked);
+    });
+
+    const nearToggle = modal.querySelector<HTMLInputElement>(".mwi-rl-near-toggle");
+    nearToggle?.addEventListener("change", () => {
+      saveConfig({ ...config, skipNearComplete: nearToggle.checked }, { skipListRender: true });
     });
 
     const tokenInput = modal.querySelector<HTMLInputElement>(".mwi-rl-token-input");
@@ -1253,9 +1389,9 @@ export function createTaskRerollLockModule(): FeatureModule {
     nameZh: "目标任务刷新锁",
     nameEn: "Task Reroll Lock",
     descriptionZh:
-      "按技能、区域/地下城、具体动作/怪物与代币阈值高亮锁定目标任务，3 秒防连点冷却 + 3 秒确认窗口拦截误点重置与放弃（按角色独立保存，铁牛角色可开启共享）",
+      "按技能、区域/地下城、具体动作/怪物与代币阈值高亮锁定目标任务，3 秒防连点冷却 + 3 秒确认窗口拦截误点重置与放弃（默认跳过 80–99% 将完成任务，可在弹窗内关闭；按角色独立保存，铁牛角色可开启共享）",
     descriptionEn:
-      "Highlight matching tasks by skill, zone/dungeon, action/monster, or token threshold and guard reroll/discard confirms with a 3s cooldown + 3s confirm window (per character, optional Ironcow share)",
+      "Highlight matching tasks by skill, zone/dungeon, action/monster, or token threshold and guard reroll/discard confirms with a 3s cooldown + 3s confirm window (skips 80–99% near-complete tasks by default, toggleable in modal; per character, optional Ironcow share)",
     category: "planner",
     defaultEnabled: true,
     routes: ["tasks"],
@@ -1470,6 +1606,45 @@ export function createTaskRerollLockModule(): FeatureModule {
         }
         #${MODAL_ID} .mwi-rl-ironcow-row[data-active="1"] .mwi-rl-ironcow-hint {
           color: var(--mwi-px-green-soft, #86efac);
+        }
+        #${MODAL_ID} .mwi-rl-near-row {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          flex-wrap: wrap;
+          gap: 8px;
+          padding: 6px 10px;
+          background: var(--mwi-px-card-bg, linear-gradient(180deg, #17244d 0%, #0e1634 100%));
+          border: 1px solid var(--mwi-px-border-inner, #4f6fc4);
+        }
+        #${MODAL_ID} .mwi-rl-near-row[data-active="1"] {
+          border-color: #d4a62a;
+          background: linear-gradient(180deg, #42310b 0%, #261c06 100%);
+        }
+        #${MODAL_ID} .mwi-rl-near-label {
+          display: inline-flex;
+          align-items: center;
+          gap: 7px;
+          font-size: 12px;
+          font-weight: 700;
+          color: #f1f5f9;
+          cursor: pointer;
+          user-select: none;
+        }
+        #${MODAL_ID} .mwi-rl-near-toggle {
+          width: 15px;
+          height: 15px;
+          margin: 0;
+          accent-color: #facc15;
+          cursor: pointer;
+        }
+        #${MODAL_ID} .mwi-rl-near-hint {
+          font-size: 11px;
+          font-family: var(--mwi-px-mono, monospace);
+          color: var(--mwi-px-muted, #7f95cc);
+        }
+        #${MODAL_ID} .mwi-rl-near-row[data-active="1"] .mwi-rl-near-hint {
+          color: var(--mwi-px-gold, #fde047);
         }
         #${MODAL_ID} .mwi-rl-token-row {
           display: flex;
