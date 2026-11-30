@@ -30,6 +30,7 @@ const NAV_LINK_SEL = '[class*="NavigationBar_navigationLink__"]';
 const TASK_N1_ID = "mwi-lite-task-n1";
 const TASK_QUEUE_BTN_CLASS = "mwi-lite-task-queue-btn";
 const TASK_PROGRESS_CLASS = "mwi-lite-task-progress";
+const TASK_QUEUED_BADGE_CLASS = "mwi-lite-task-queued-badge";
 const FREEZE_OVERLAY_ID = "mwi-lite-task-freeze-overlay";
 const TASK_PROGRESS_TEXT_RE = /(\d[\d,]*)\s*\/\s*(\d[\d,]*)/;
 const CLAIM_REWARD_BTN_RE = /领取奖励|Claim\s*Reward/i;
@@ -104,6 +105,76 @@ export interface TaskProgressMetrics {
   readonly fillPct: number;
   readonly tone: TaskProgressTone;
   readonly exact: boolean;
+}
+
+export interface CharacterActionLike {
+  readonly id?: number | string;
+  readonly actionHrid?: string;
+  readonly isDone?: boolean;
+  readonly hasMaxCount?: boolean;
+  readonly maxCount?: number;
+  readonly currentCount?: number;
+}
+
+export interface QueuedActionEntry {
+  readonly slotIndex: number;
+  readonly isRunning: boolean;
+  readonly isInfinite: boolean;
+  readonly remainingCount: number | null;
+  readonly maxCount: number | null;
+}
+
+export interface TaskQueueStatus {
+  readonly actionHrid: string;
+  readonly isRunning: boolean;
+  readonly primarySlot: number;
+  readonly entries: readonly QueuedActionEntry[];
+}
+
+export function buildQueuedActionMap(actions: readonly unknown[]): Map<string, TaskQueueStatus> {
+  const buckets = new Map<string, QueuedActionEntry[]>();
+  let slotIndex = 0;
+  for (const raw of actions) {
+    if (!raw || typeof raw !== "object") continue;
+    const action = raw as CharacterActionLike;
+    if (action.isDone === true) continue;
+    const actionHrid = typeof action.actionHrid === "string" ? action.actionHrid.trim() : "";
+    if (!actionHrid) continue;
+    slotIndex += 1;
+    // Combat tasks are intentionally excluded; still advance slotIndex so non-combat queue numbers stay accurate.
+    if (actionHrid.startsWith("/actions/combat/")) continue;
+
+    const rawMax = Number(action.maxCount);
+    const finiteLimit = Boolean(action.hasMaxCount) && Number.isFinite(rawMax) && rawMax > 0;
+    const maxCount = finiteLimit ? Math.floor(rawMax) : null;
+    const curCount = finiteLimit ? Math.max(0, Math.floor(Number(action.currentCount ?? 0))) : null;
+    const remainingCount = maxCount !== null && curCount !== null ? Math.max(0, maxCount - curCount) : null;
+
+    let list = buckets.get(actionHrid);
+    if (!list) {
+      list = [];
+      buckets.set(actionHrid, list);
+    }
+    list.push({
+      slotIndex,
+      isRunning: slotIndex === 1,
+      isInfinite: !finiteLimit,
+      remainingCount,
+      maxCount,
+    });
+  }
+
+  const out = new Map<string, TaskQueueStatus>();
+  for (const [actionHrid, entries] of buckets.entries()) {
+    const first = entries[0];
+    out.set(actionHrid, {
+      actionHrid,
+      isRunning: first.isRunning,
+      primarySlot: first.slotIndex,
+      entries,
+    });
+  }
+  return out;
 }
 
 export function computeTaskProgress(
@@ -557,8 +628,11 @@ export function createTaskBoardModule(): FeatureModule {
   let unregStyle: (() => void) | null = null;
   let unregQuests: (() => void) | null = null;
   let unregItems: (() => void) | null = null;
+  let unregActions: (() => void) | null = null;
+  let unregActionCompleted: (() => void) | null = null;
   let unregInit: (() => void) | null = null;
   let unregRoute: (() => void) | null = null;
+  let refreshTimerId: number | null = null;
   let sortMode: TaskSortMode = "skill";
   let autoSort = true;
   let lastPointerDownTs = 0;
@@ -1096,6 +1170,114 @@ export function createTaskBoardModule(): FeatureModule {
       // Render percentage via data-pct + CSS ::after so progressHost.textContent stays 100% untouched for item-calculator & native parsers.
       pctEl.dataset.pct = `${metrics.displayPct}%`;
       card.setAttribute("data-mwi-task-progress", sig);
+    }
+  };
+
+  const resolveNonCombatCardActionHrid = (card: Element): string | null => {
+    if (!ctx) return null;
+    if (findAnyClaimButton(card)) return null;
+
+    const quest = readQuestFromCardFiber(card);
+    if (quest) {
+      if (quest.status === "/quest_status/completed" || quest.status === "/quest_status/claimed") {
+        return null;
+      }
+      if (quest.monsterHrid) return null;
+      if (typeof quest.actionHrid === "string" && quest.actionHrid) {
+        return quest.actionHrid.startsWith("/actions/combat/") ? null : quest.actionHrid;
+      }
+    }
+
+    const parsed = parseCard(card);
+    if (!parsed || parsed.isCompleted || parsed.isCombat) return null;
+    ensureLookupMaps();
+    const hrid = actionNameToHrid?.get(parsed.taskTarget.toLowerCase()) || null;
+    if (!hrid || hrid.startsWith("/actions/combat/")) return null;
+    return hrid;
+  };
+
+  const formatQueuedStatusTooltip = (status: TaskQueueStatus): string => {
+    if (!ctx) return "";
+    const parts = status.entries.map((entry) => {
+      const countTxt = entry.isInfinite
+        ? ctx!.i18n.t("∞ 次", "∞")
+        : entry.isRunning
+          ? ctx!.i18n.t(`剩余 ${entry.remainingCount?.toLocaleString() ?? 0} 次`, `${entry.remainingCount?.toLocaleString() ?? 0} left`)
+          : ctx!.i18n.t(`${entry.maxCount?.toLocaleString() ?? 0} 次`, `${entry.maxCount?.toLocaleString() ?? 0} acts`);
+      if (entry.isRunning) {
+        return ctx!.i18n.t(`正在执行中 (#${entry.slotIndex}) · ${countTxt}`, `Running (#${entry.slotIndex}) · ${countTxt}`);
+      }
+      return ctx!.i18n.t(`已在行动队列 (#${entry.slotIndex}) · ${countTxt}`, `In action queue (#${entry.slotIndex}) · ${countTxt}`);
+    });
+    return parts.join("\n");
+  };
+
+  const renderTaskQueuedIndicators = (cards: HTMLElement[]) => {
+    if (!ctx) return;
+    const lang = ctx.i18n.getLang();
+    const actions = ctx.gameData.getCharacterActions();
+    const queuedMap = buildQueuedActionMap(Array.isArray(actions) ? actions : []);
+
+    for (const card of cards) {
+      const actionHrid = resolveNonCombatCardActionHrid(card);
+      const status = actionHrid ? queuedMap.get(actionHrid) || null : null;
+      const existing = card.querySelector<HTMLSpanElement>(`.${TASK_QUEUED_BADGE_CLASS}`);
+
+      if (!status) {
+        if (existing) existing.remove();
+        if (card.hasAttribute("data-mwi-task-queued")) card.removeAttribute("data-mwi-task-queued");
+        if (card.hasAttribute("data-mwi-task-queued-sig")) card.removeAttribute("data-mwi-task-queued-sig");
+        continue;
+      }
+
+      const mode = status.isRunning ? "running" : "queued";
+      const extraCount = status.entries.length - 1;
+      const label = status.isRunning
+        ? extraCount > 0
+          ? ctx.i18n.t(`▶ 执行中 (+${extraCount})`, `▶ Running (+${extraCount})`)
+          : ctx.i18n.t("▶ 执行中", "▶ Running")
+        : extraCount > 0
+          ? ctx.i18n.t(`队列 #${status.primarySlot} (+${extraCount})`, `Queue #${status.primarySlot} (+${extraCount})`)
+          : ctx.i18n.t(`队列 #${status.primarySlot}`, `Queue #${status.primarySlot}`);
+      const tooltip = formatQueuedStatusTooltip(status);
+      const sig = `${mode}:${status.entries.map((e) => `${e.slotIndex}:${e.isInfinite ? "inf" : e.remainingCount}/${e.maxCount}`).join(",")}:${lang}`;
+
+      if (
+        existing &&
+        card.getAttribute("data-mwi-task-queued") === mode &&
+        card.getAttribute("data-mwi-task-queued-sig") === sig
+      ) {
+        continue;
+      }
+
+      let badge = existing;
+      if (!badge) {
+        badge = document.createElement("span");
+        badge.className = TASK_QUEUED_BADGE_CLASS;
+        badge.setAttribute("data-mwi-lite", "1");
+
+        const actionHost = card.querySelector(TASK_ACTION_SEL);
+        const lockBadge = actionHost?.querySelector(".mwi-lite-reroll-lock-badge");
+        const nameEl = actionHost?.querySelector(TASK_NAME_SEL) || card.querySelector(TASK_NAME_SEL);
+        const stockGroup = actionHost?.querySelector(".mwi-lite-task-stock-group");
+        if (lockBadge) {
+          lockBadge.insertAdjacentElement("afterend", badge);
+        } else if (nameEl && nameEl.parentElement) {
+          nameEl.insertAdjacentElement("afterend", badge);
+        } else if (stockGroup) {
+          stockGroup.insertAdjacentElement("beforebegin", badge);
+        } else if (actionHost) {
+          actionHost.appendChild(badge);
+        } else {
+          card.appendChild(badge);
+        }
+      }
+
+      badge.dataset.mode = mode;
+      if (badge.textContent !== label) badge.textContent = label;
+      if (badge.title !== tooltip) badge.title = tooltip;
+      card.setAttribute("data-mwi-task-queued", mode);
+      card.setAttribute("data-mwi-task-queued-sig", sig);
     }
   };
 
@@ -2114,6 +2296,7 @@ export function createTaskBoardModule(): FeatureModule {
 
     renderTaskIcons(cards);
     renderTaskStockBadges(cards);
+    renderTaskQueuedIndicators(cards);
     renderTaskProgressBars(cards);
     sortTaskCards(forceSort);
     renderTaskQueueButtons(cards);
@@ -2123,8 +2306,8 @@ export function createTaskBoardModule(): FeatureModule {
     id: "planner-task-board",
     nameZh: "任务图标、排序与快速入队",
     nameEn: "Task Icons, Sorter & Quick-Queue",
-    descriptionZh: "显示任务图标、像素进度条、库存与自动排序，支持原地「领取下一个」（1:1 点击）、「前往」旁「添加到队列」（自动合并同类进行中任务）及 (N-1) 按钮",
-    descriptionEn: "Task icons, pixel progress bars, stock badges, sorter, 1:1 Claim Next button, Quick-Queue beside Go (auto-merges same-target active tasks), and (N-1) action helper",
+    descriptionZh: "显示任务图标、同行像素进度条、队列中显眼提醒、库存与自动排序，支持原地「领取下一个」（1:1 点击）、「前往」旁「添加到队列」（自动合并同类进行中任务）及 (N-1) 按钮",
+    descriptionEn: "Task icons, inline pixel progress bars, in-queue indicators, stock badges, sorter, 1:1 Claim Next button, Quick-Queue beside Go (auto-merges same-target active tasks), and (N-1) action helper",
     category: "planner",
     defaultEnabled: true,
 
@@ -2205,7 +2388,7 @@ export function createTaskBoardModule(): FeatureModule {
         ${TASK_ACTION_SEL} {
           display: flex !important;
           align-items: center !important;
-          justify-content: space-between !important;
+          justify-content: flex-start !important;
           flex-wrap: wrap !important;
           gap: 4px 8px !important;
         }
@@ -2240,6 +2423,66 @@ export function createTaskBoardModule(): FeatureModule {
           background: #3d2a06;
           border-color: var(--mwi-px-gold, #fde047);
           color: var(--mwi-px-gold, #fde047);
+        }
+        ${TASK_CARD_SEL}[data-mwi-task-queued] {
+          position: relative !important;
+          border-color: rgba(56, 189, 248, 0.72) !important;
+          background-image: linear-gradient(
+            90deg,
+            rgba(56, 189, 248, 0.13) 0%,
+            rgba(56, 189, 248, 0.03) 38%,
+            transparent 72%
+          ) !important;
+        }
+        ${TASK_CARD_SEL}[data-mwi-task-queued="running"] {
+          border-color: rgba(34, 211, 238, 0.88) !important;
+          background-image: linear-gradient(
+            90deg,
+            rgba(34, 211, 238, 0.18) 0%,
+            rgba(34, 211, 238, 0.04) 44%,
+            transparent 78%
+          ) !important;
+        }
+        ${TASK_CARD_SEL}[data-mwi-task-queued]::before {
+          content: "";
+          position: absolute;
+          left: 2px;
+          top: 2px;
+          bottom: 2px;
+          width: 4px;
+          z-index: 2;
+          pointer-events: none;
+          background: #38bdf8;
+          box-shadow: 0 0 6px rgba(56, 189, 248, 0.55);
+        }
+        ${TASK_CARD_SEL}[data-mwi-task-queued="running"]::before {
+          background: #22d3ee;
+          box-shadow: 0 0 8px rgba(34, 211, 238, 0.8);
+        }
+        .${TASK_QUEUED_BADGE_CLASS} {
+          display: inline-flex;
+          align-items: center;
+          padding: 1px 6px;
+          border-radius: 0;
+          font-size: 10.5px;
+          font-weight: 800;
+          font-family: var(--mwi-px-mono, monospace);
+          font-variant-numeric: tabular-nums;
+          line-height: 1.35;
+          letter-spacing: 0.02em;
+          white-space: nowrap;
+          flex-shrink: 0;
+          background: linear-gradient(180deg, #1d4ed8 0%, #1e3a8a 100%);
+          border: 1px solid #38bdf8;
+          box-shadow: 0 0 0 1px #070b16, inset 1px 1px 0 rgba(125, 211, 252, 0.35);
+          color: #e0f2fe;
+          text-shadow: 1px 1px 0 #070b16;
+        }
+        .${TASK_QUEUED_BADGE_CLASS}[data-mode="running"] {
+          background: linear-gradient(180deg, #0e7490 0%, #155e75 100%);
+          border-color: #67e8f9;
+          box-shadow: 0 0 0 1px #070b16, 0 0 8px rgba(34, 211, 238, 0.45), inset 1px 1px 0 rgba(165, 243, 252, 0.45);
+          color: #ecfeff;
         }
         ${TASK_CARD_SEL}:has(.${TASK_PROGRESS_CLASS}) ${TASK_PROGRESS_BAR_SEL} {
           display: none !important;
@@ -2427,15 +2670,18 @@ export function createTaskBoardModule(): FeatureModule {
 
       const scheduleTasksRefresh = () => {
         if (ctx?.domScheduler.getActiveRoute() === "tasks") {
-          const id = window.setTimeout(() => {
+          if (refreshTimerId !== null) clearTimeout(refreshTimerId);
+          refreshTimerId = window.setTimeout(() => {
+            refreshTimerId = null;
             ctx?.domScheduler.scheduleRun(false);
           }, 120);
-          timers.push(id);
         }
       };
 
       unregQuests = ctx.gameData.on("quests_updated", scheduleTasksRefresh);
       unregItems = ctx.gameData.on("items_updated", scheduleTasksRefresh);
+      unregActions = ctx.gameData.on("actions_updated", scheduleTasksRefresh);
+      unregActionCompleted = ctx.gameData.on("action_completed", scheduleTasksRefresh);
       unregInit = ctx.gameData.on("character_initialized", scheduleTasksRefresh);
       unregRoute = ctx.domScheduler.onRouteChange((nextRoute) => {
         if (nextRoute !== "tasks" && !isQuickQueueing) {
@@ -2456,12 +2702,20 @@ export function createTaskBoardModule(): FeatureModule {
           clearTimeout(cooldownSyncTimer);
           cooldownSyncTimer = null;
         }
+        if (refreshTimerId !== null) {
+          clearTimeout(refreshTimerId);
+          refreshTimerId = null;
+        }
         unregStyle?.();
         unregStyle = null;
         unregQuests?.();
         unregQuests = null;
         unregItems?.();
         unregItems = null;
+        unregActions?.();
+        unregActions = null;
+        unregActionCompleted?.();
+        unregActionCompleted = null;
         unregInit?.();
         unregInit = null;
         unregRoute?.();
@@ -2471,7 +2725,7 @@ export function createTaskBoardModule(): FeatureModule {
         lastTaskListRef = null;
         document
           .querySelectorAll(
-            `.mwi-lite-task-toolbar, .mwi-lite-task-icon, .mwi-lite-task-stock-group, .mwi-lite-task-stock, .${TASK_PROGRESS_CLASS}, .${TASK_QUEUE_BTN_CLASS}, #${TASK_N1_ID}, #${FREEZE_OVERLAY_ID}`
+            `.mwi-lite-task-toolbar, .mwi-lite-task-icon, .mwi-lite-task-stock-group, .mwi-lite-task-stock, .${TASK_QUEUED_BADGE_CLASS}, .${TASK_PROGRESS_CLASS}, .${TASK_QUEUE_BTN_CLASS}, #${TASK_N1_ID}, #${FREEZE_OVERLAY_ID}`
           )
           .forEach((el) => el.remove());
         document.querySelectorAll("[data-mwi-task-icon]").forEach((el) => el.removeAttribute("data-mwi-task-icon"));
@@ -2479,6 +2733,12 @@ export function createTaskBoardModule(): FeatureModule {
         document
           .querySelectorAll("[data-mwi-task-progress]")
           .forEach((el) => el.removeAttribute("data-mwi-task-progress"));
+        document
+          .querySelectorAll("[data-mwi-task-queued]")
+          .forEach((el) => el.removeAttribute("data-mwi-task-queued"));
+        document
+          .querySelectorAll("[data-mwi-task-queued-sig]")
+          .forEach((el) => el.removeAttribute("data-mwi-task-queued-sig"));
       };
     },
 
