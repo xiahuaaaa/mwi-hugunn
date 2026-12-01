@@ -2,7 +2,7 @@
 // @name         MWI · Hugunn
 // @name:zh-CN   MWI · Hugunn
 // @namespace    https://milkywayidle.com/mwi-hugunn
-// @version      1.7.3
+// @version      1.7.4
 // @description  Tired of reinstalling a pile of laggy, mismatched scripts on every device? Fast! Lightweight! One script is all you need—come fight me if it's not! 15-in-1 MWI suite, zero deps & 100% read-only.
 // @description:zh-CN 受够了换设备就重装一堆卡顿又杂乱的脚本？快速！轻量！一个就够！不好用你来打我！15合1 MWI 聚合插件（市场/规划/迷宫/战斗），零依赖纯只读。
 // @author       adudu
@@ -1884,7 +1884,7 @@
   }
 
   // src/core/version.ts
-  var HUGUNN_VERSION = true ? "1.7.3" : "dev";
+  var HUGUNN_VERSION = true ? "1.7.4" : "dev";
 
   // src/core/settings-ui.ts
   var SETTINGS_BTN_ID = "mwi-lite-settings-btn";
@@ -20632,6 +20632,89 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
     { key: "price-asc", zh: "价格↑", en: "Price↑" },
     { key: "price-desc", zh: "价格↓", en: "Price↓" }
   ];
+  function compareListingSortEntries(a, b, field, direction, pinCollectable, collator) {
+    if (pinCollectable) {
+      if (a.collectable && !b.collectable) return -1;
+      if (!a.collectable && b.collectable) return 1;
+    }
+    let cmp = 0;
+    if (field === "name") cmp = collator.compare(a.name, b.name);
+    else if (field === "price") cmp = a.price - b.price;
+    else cmp = a.timestamp - b.timestamp;
+    return cmp !== 0 ? cmp * direction : a.index - b.index;
+  }
+  function isListingUnclaimed(listing) {
+    return (listing?.unclaimedCoinCount || 0) > 0 || (listing?.unclaimedItemCount || 0) > 0;
+  }
+  function hasUnclaimedListingsAfterDelta(currentListings, deltaListings) {
+    const updatedIds = /* @__PURE__ */ new Set();
+    for (let i = 0; i < deltaListings.length; i++) {
+      const l = deltaListings[i];
+      if (!l) continue;
+      if (l.id != null) updatedIds.add(l.id);
+      if (isListingUnclaimed(l)) return true;
+    }
+    for (let i = 0; i < currentListings.length; i++) {
+      const l = currentListings[i];
+      if (!l) continue;
+      if (l.id != null && updatedIds.has(l.id)) continue;
+      if (isListingUnclaimed(l)) return true;
+    }
+    return false;
+  }
+  function computeLisKeepIndices(order) {
+    const n = order.length;
+    const keep = /* @__PURE__ */ new Set();
+    if (n === 0) return keep;
+    const tails = [];
+    const prev = new Int32Array(n).fill(-1);
+    for (let i = 0; i < n; i++) {
+      const val = order[i];
+      let lo = 0;
+      let hi = tails.length;
+      while (lo < hi) {
+        const mid = lo + hi >>> 1;
+        if (order[tails[mid]] < val) lo = mid + 1;
+        else hi = mid;
+      }
+      if (lo > 0) prev[i] = tails[lo - 1];
+      tails[lo] = i;
+    }
+    let k = tails[tails.length - 1];
+    while (k !== -1) {
+      keep.add(k);
+      k = prev[k];
+    }
+    return keep;
+  }
+  function computeNextClaimFreezeWindow(state, now, hasMoreClaimables) {
+    if (!hasMoreClaimables) {
+      return {
+        claimBurstUntil: 0,
+        freezeCapUntil: 0,
+        batchFreezeUntil: now + 50,
+        delayMs: 60
+      };
+    }
+    if (now < state.claimBurstUntil) {
+      const cap2 = state.freezeCapUntil > now ? state.freezeCapUntil : now + 500;
+      const batchFreezeUntil2 = Math.min(cap2, now + 220);
+      return {
+        claimBurstUntil: state.claimBurstUntil,
+        freezeCapUntil: cap2,
+        batchFreezeUntil: batchFreezeUntil2,
+        delayMs: Math.max(60, batchFreezeUntil2 - now + 10)
+      };
+    }
+    const cap = state.freezeCapUntil > now ? state.freezeCapUntil : now + 450;
+    const batchFreezeUntil = Math.min(cap, now + 120);
+    return {
+      claimBurstUntil: 0,
+      freezeCapUntil: cap,
+      batchFreezeUntil,
+      delayMs: Math.max(60, batchFreezeUntil - now + 10)
+    };
+  }
   function parsePriceText(text) {
     const cleaned = text.replace(/[^\d.KMB]/gi, "").toUpperCase();
     const num = parseFloat(cleaned.replace(/[KMB]/g, ""));
@@ -20684,6 +20767,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
     let lastPointerDownTs = 0;
     let batchFreezeUntil = 0;
     let claimBurstUntil = 0;
+    let freezeCapUntil = 0;
     let debounceTimer = null;
     const zhCollator = new Intl.Collator("zh-CN");
     const getRowMeta = (row) => {
@@ -20734,10 +20818,11 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         debounceTimer = null;
         const now = Date.now();
         if (now < batchFreezeUntil) {
-          scheduleSortDebounced(Math.max(60, batchFreezeUntil - now + 30));
+          scheduleSortDebounced(Math.max(40, batchFreezeUntil - now + 15));
           return;
         }
         batchFreezeUntil = 0;
+        freezeCapUntil = 0;
         sortRows(false);
       }, ms);
     };
@@ -20756,7 +20841,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
       const now = Date.now();
       if (!force) {
         if (now < batchFreezeUntil) {
-          scheduleSortDebounced(Math.max(150, batchFreezeUntil - now + 40));
+          scheduleSortDebounced(Math.max(40, batchFreezeUntil - now + 15));
           return;
         }
         if (now - lastPointerDownTs < 250) {
@@ -20785,17 +20870,9 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
             index
           };
         });
-        data.sort((a, b) => {
-          if (pinCollectable) {
-            if (a.collectable && !b.collectable) return -1;
-            if (!a.collectable && b.collectable) return 1;
-          }
-          let cmp = 0;
-          if (field === "name") cmp = zhCollator.compare(a.name, b.name);
-          else if (field === "price") cmp = a.price - b.price;
-          else cmp = a.timestamp - b.timestamp;
-          return (cmp !== 0 ? cmp : a.index - b.index) * direction;
-        });
+        data.sort(
+          (a, b) => compareListingSortEntries(a, b, field, direction, pinCollectable, zhCollator)
+        );
         let alreadyOrdered = true;
         for (let i = 0; i < data.length; i++) {
           const wantBg = data[i].collectable ? "rgba(76,175,80,0.16)" : "";
@@ -20807,7 +20884,9 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
           }
         }
         if (!alreadyOrdered) {
+          const keep = computeLisKeepIndices(data.map((d) => d.index));
           for (let i = data.length - 1; i >= 0; i--) {
+            if (keep.has(i)) continue;
             const row = data[i].row;
             const nextSibling = i + 1 < data.length ? data[i + 1].row : null;
             if (row.nextSibling !== nextSibling) {
@@ -20892,12 +20971,14 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
               const isAll = /全部|All/i.test(btn.textContent || "");
               const now = Date.now();
               if (isAll) {
-                claimBurstUntil = Math.max(claimBurstUntil, now + 2600);
-                batchFreezeUntil = Math.max(batchFreezeUntil, claimBurstUntil);
-                scheduleSortDebounced(Math.max(450, batchFreezeUntil - now + 40));
+                claimBurstUntil = Math.max(claimBurstUntil, now + 900);
+                freezeCapUntil = Math.max(freezeCapUntil, now + 600);
+                batchFreezeUntil = Math.min(now + 900, Math.max(batchFreezeUntil, claimBurstUntil));
+                scheduleSortDebounced(Math.max(60, batchFreezeUntil - now + 20));
               } else {
-                batchFreezeUntil = Math.max(batchFreezeUntil, now + 360);
-                scheduleSortDebounced(390);
+                freezeCapUntil = Math.max(freezeCapUntil, now + 400);
+                batchFreezeUntil = Math.min(freezeCapUntil, Math.max(batchFreezeUntil, now + 240));
+                scheduleSortDebounced(Math.max(60, batchFreezeUntil - now + 20));
               }
             }
           },
@@ -20984,18 +21065,20 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         .mwi-lite-ms-sort { min-width: 96px; }
         `
         );
-        unregWs = ctx.gameData.on("market_listings_updated", (listings) => {
-          if (ctx?.domScheduler.getActiveRoute() !== "market") return;
-          const now = Date.now();
-          const hasMoreClaimables = Array.isArray(listings) && listings.some((l) => (l?.unclaimedCoinCount || 0) > 0 || (l?.unclaimedItemCount || 0) > 0);
-          if (now < claimBurstUntil && !hasMoreClaimables) {
-            claimBurstUntil = 0;
-            batchFreezeUntil = now + 380;
-          } else {
-            const holdMs = now < claimBurstUntil ? 900 : 380;
-            batchFreezeUntil = Math.max(batchFreezeUntil, now + holdMs);
-          }
-          scheduleSortDebounced(Math.max(380, batchFreezeUntil - now + 40));
+        unregWs = ctx.wsBus.on("market_listings_updated", (data) => {
+          if (!ctx || ctx.domScheduler.getActiveRoute() !== "market") return;
+          const delta = Array.isArray(data?.endMarketListings) ? data.endMarketListings : [];
+          if (!delta.length) return;
+          const hasMoreClaimables = hasUnclaimedListingsAfterDelta(ctx.gameData.getMarketListings(), delta);
+          const next = computeNextClaimFreezeWindow(
+            { claimBurstUntil, batchFreezeUntil, freezeCapUntil },
+            Date.now(),
+            hasMoreClaimables
+          );
+          claimBurstUntil = next.claimBurstUntil;
+          batchFreezeUntil = next.batchFreezeUntil;
+          freezeCapUntil = next.freezeCapUntil;
+          scheduleSortDebounced(next.delayMs);
         });
         return () => {
           unregWs?.();
@@ -21008,6 +21091,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
           }
           batchFreezeUntil = 0;
           claimBurstUntil = 0;
+          freezeCapUntil = 0;
           lastPanelRef = null;
           lastTbodyRef = null;
           document.querySelectorAll(".mwi-lite-magic-sort-bar").forEach((el) => el.remove());
@@ -21078,7 +21162,9 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
   function isElementVisible(el) {
     if (!el || !el.isConnected) return false;
     const htmlEl = el;
-    return htmlEl.style.display !== "none" && !htmlEl.hidden && htmlEl.offsetParent !== null;
+    if (htmlEl.hidden || htmlEl.style.display === "none") return false;
+    if (htmlEl.closest('[class*="TabPanel_hidden"], [class*="MarketplacePanel_hide"]')) return false;
+    return htmlEl.offsetParent !== null;
   }
   function findVisibleMarketPanel() {
     const panels = document.querySelectorAll('[class*="MarketplacePanel_marketplacePanel"]');
@@ -21291,16 +21377,18 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         return;
       }
       const itemSelection = panel.querySelector('[class*="MarketplacePanel_itemSelection"]');
-      if (itemSelection) {
+      if (itemSelection && !itemSelection.closest('[class*="TabPanel_hidden"]')) {
         const selectionVisible = !itemSelection.matches('[class*="MarketplacePanel_hidden"]') && isElementVisible(itemSelection);
-        const liveList = readActiveMarketList(panel);
-        if (selectionVisible || liveList.length > 0) {
-          capturedList = liveList;
+        if (selectionVisible || capturedList.length === 0) {
+          const liveList = readActiveMarketList(panel);
+          if (selectionVisible || liveList.length > 0) {
+            capturedList = liveList;
+          }
         }
       }
       const isSummaryView = isElementVisible(panel.querySelector('[class*="MarketplacePanel_itemSummaryTable"]'));
       const isOrderBookView = isElementVisible(panel.querySelector('[class*="MarketplacePanel_orderBooksContainer"]'));
-      const curItem = findVisibleCurrentItem(panel);
+      const curItem = isSummaryView || isOrderBookView ? findVisibleCurrentItem(panel) : null;
       if (!curItem || !isSummaryView && !isOrderBookView) {
         removeNavBar();
         return;
@@ -22250,7 +22338,10 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
   }
   function isElementVisible2(el) {
     if (!el || !el.isConnected) return false;
-    return el.offsetParent !== null;
+    const htmlEl = el;
+    if (htmlEl.hidden || htmlEl.style.display === "none") return false;
+    if (htmlEl.closest('[class*="TabPanel_hidden"], [class*="MarketplacePanel_hide"]')) return false;
+    return htmlEl.offsetParent !== null;
   }
   function findVisibleMarketPanel2() {
     const panels = document.querySelectorAll('[class*="MarketplacePanel_marketplacePanel"]');
@@ -22516,7 +22607,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
       }
       const isSummaryView = isElementVisible2(panel.querySelector('[class*="MarketplacePanel_itemSummaryTable"]'));
       const isOrderBookView = isElementVisible2(panel.querySelector('[class*="MarketplacePanel_orderBooksContainer"]'));
-      const curItem = findVisibleCurrentItem2(panel);
+      const curItem = isSummaryView || isOrderBookView ? findVisibleCurrentItem2(panel) : null;
       const activeDesc = curItem && (isSummaryView || isOrderBookView) ? { itemHrid: curItem.itemHrid, level: isSummaryView ? null : curItem.level } : null;
       const activeKey = activeDesc ? itemKey(activeDesc) : null;
       if (popoverEl && activeKey && !lastRenderSig.endsWith(`|${activeKey}`)) {

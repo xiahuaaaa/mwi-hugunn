@@ -17,7 +17,9 @@ interface MarketplaceHost {
 function isElementVisible(el: Element | null): el is HTMLElement {
   if (!el || !el.isConnected) return false;
   const htmlEl = el as HTMLElement;
-  return htmlEl.style.display !== "none" && !htmlEl.hidden && htmlEl.offsetParent !== null;
+  if (htmlEl.hidden || htmlEl.style.display === "none") return false;
+  if (htmlEl.closest('[class*="TabPanel_hidden"], [class*="MarketplacePanel_hide"]')) return false;
+  return htmlEl.offsetParent !== null;
 }
 
 function findVisibleMarketPanel(): HTMLElement | null {
@@ -272,18 +274,20 @@ export function createMarketListNavModule(): FeatureModule {
     }
 
     const itemSelection = panel.querySelector<HTMLElement>('[class*="MarketplacePanel_itemSelection"]');
-    if (itemSelection) {
+    if (itemSelection && !itemSelection.closest('[class*="TabPanel_hidden"]')) {
       const selectionVisible =
         !itemSelection.matches('[class*="MarketplacePanel_hidden"]') && isElementVisible(itemSelection);
-      const liveList = readActiveMarketList(panel);
-      if (selectionVisible || liveList.length > 0) {
-        capturedList = liveList;
+      if (selectionVisible || capturedList.length === 0) {
+        const liveList = readActiveMarketList(panel);
+        if (selectionVisible || liveList.length > 0) {
+          capturedList = liveList;
+        }
       }
     }
 
     const isSummaryView = isElementVisible(panel.querySelector('[class*="MarketplacePanel_itemSummaryTable"]'));
     const isOrderBookView = isElementVisible(panel.querySelector('[class*="MarketplacePanel_orderBooksContainer"]'));
-    const curItem = findVisibleCurrentItem(panel);
+    const curItem = isSummaryView || isOrderBookView ? findVisibleCurrentItem(panel) : null;
     if (!curItem || (!isSummaryView && !isOrderBookView)) {
       removeNavBar();
       return;

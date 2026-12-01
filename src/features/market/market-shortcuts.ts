@@ -85,7 +85,10 @@ function resolveSpriteBase(): string {
 
 function isElementVisible(el: Element | null): el is HTMLElement {
   if (!el || !el.isConnected) return false;
-  return (el as HTMLElement).offsetParent !== null;
+  const htmlEl = el as HTMLElement;
+  if (htmlEl.hidden || htmlEl.style.display === "none") return false;
+  if (htmlEl.closest('[class*="TabPanel_hidden"], [class*="MarketplacePanel_hide"]')) return false;
+  return htmlEl.offsetParent !== null;
 }
 
 function findVisibleMarketPanel(): HTMLElement | null {
@@ -410,7 +413,7 @@ export function createMarketShortcutsModule(): FeatureModule {
 
     const isSummaryView = isElementVisible(panel.querySelector('[class*="MarketplacePanel_itemSummaryTable"]'));
     const isOrderBookView = isElementVisible(panel.querySelector('[class*="MarketplacePanel_orderBooksContainer"]'));
-    const curItem = findVisibleCurrentItem(panel);
+    const curItem = isSummaryView || isOrderBookView ? findVisibleCurrentItem(panel) : null;
     const activeDesc: ShortcutItem | null =
       curItem && (isSummaryView || isOrderBookView)
         ? { itemHrid: curItem.itemHrid, level: isSummaryView ? null : curItem.level }

@@ -22,6 +22,122 @@ interface SortPref {
   pinCollectable: boolean;
 }
 
+export interface ListingSortEntry {
+  name: string;
+  price: number;
+  timestamp: number;
+  collectable: boolean;
+  index: number;
+}
+
+export interface ClaimFreezeState {
+  claimBurstUntil: number;
+  batchFreezeUntil: number;
+  freezeCapUntil: number;
+}
+
+export function compareListingSortEntries(
+  a: ListingSortEntry,
+  b: ListingSortEntry,
+  field: "name" | "price" | "time",
+  direction: 1 | -1,
+  pinCollectable: boolean,
+  collator: Intl.Collator
+): number {
+  if (pinCollectable) {
+    if (a.collectable && !b.collectable) return -1;
+    if (!a.collectable && b.collectable) return 1;
+  }
+  let cmp = 0;
+  if (field === "name") cmp = collator.compare(a.name, b.name);
+  else if (field === "price") cmp = a.price - b.price;
+  else cmp = a.timestamp - b.timestamp;
+  return cmp !== 0 ? cmp * direction : a.index - b.index;
+}
+
+function isListingUnclaimed(listing: any): boolean {
+  return (listing?.unclaimedCoinCount || 0) > 0 || (listing?.unclaimedItemCount || 0) > 0;
+}
+
+export function hasUnclaimedListingsAfterDelta(
+  currentListings: readonly any[],
+  deltaListings: readonly any[]
+): boolean {
+  const updatedIds = new Set<number | string>();
+  for (let i = 0; i < deltaListings.length; i++) {
+    const l = deltaListings[i];
+    if (!l) continue;
+    if (l.id != null) updatedIds.add(l.id);
+    if (isListingUnclaimed(l)) return true;
+  }
+  for (let i = 0; i < currentListings.length; i++) {
+    const l = currentListings[i];
+    if (!l) continue;
+    if (l.id != null && updatedIds.has(l.id)) continue;
+    if (isListingUnclaimed(l)) return true;
+  }
+  return false;
+}
+
+export function computeLisKeepIndices(order: readonly number[]): Set<number> {
+  const n = order.length;
+  const keep = new Set<number>();
+  if (n === 0) return keep;
+  const tails: number[] = [];
+  const prev = new Int32Array(n).fill(-1);
+  for (let i = 0; i < n; i++) {
+    const val = order[i];
+    let lo = 0;
+    let hi = tails.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (order[tails[mid]] < val) lo = mid + 1;
+      else hi = mid;
+    }
+    if (lo > 0) prev[i] = tails[lo - 1];
+    tails[lo] = i;
+  }
+  let k = tails[tails.length - 1];
+  while (k !== -1) {
+    keep.add(k);
+    k = prev[k];
+  }
+  return keep;
+}
+
+export function computeNextClaimFreezeWindow(
+  state: ClaimFreezeState,
+  now: number,
+  hasMoreClaimables: boolean
+): ClaimFreezeState & { delayMs: number } {
+  if (!hasMoreClaimables) {
+    return {
+      claimBurstUntil: 0,
+      freezeCapUntil: 0,
+      batchFreezeUntil: now + 50,
+      delayMs: 60,
+    };
+  }
+  if (now < state.claimBurstUntil) {
+    const cap = state.freezeCapUntil > now ? state.freezeCapUntil : now + 500;
+    const batchFreezeUntil = Math.min(cap, now + 220);
+    return {
+      claimBurstUntil: state.claimBurstUntil,
+      freezeCapUntil: cap,
+      batchFreezeUntil,
+      delayMs: Math.max(60, batchFreezeUntil - now + 10),
+    };
+  }
+  const cap = state.freezeCapUntil > now ? state.freezeCapUntil : now + 450;
+  const batchFreezeUntil = Math.min(cap, now + 120);
+  return {
+    claimBurstUntil: 0,
+    freezeCapUntil: cap,
+    batchFreezeUntil,
+    delayMs: Math.max(60, batchFreezeUntil - now + 10),
+  };
+}
+
 function parsePriceText(text: string): number {
   const cleaned = text.replace(/[^\d.KMB]/gi, "").toUpperCase();
   const num = parseFloat(cleaned.replace(/[KMB]/g, ""));
@@ -82,6 +198,7 @@ export function createMagicSortModule(): FeatureModule {
   let lastPointerDownTs = 0;
   let batchFreezeUntil = 0;
   let claimBurstUntil = 0;
+  let freezeCapUntil = 0;
   let debounceTimer: number | null = null;
   const zhCollator = new Intl.Collator("zh-CN");
 
@@ -137,10 +254,11 @@ export function createMagicSortModule(): FeatureModule {
       debounceTimer = null;
       const now = Date.now();
       if (now < batchFreezeUntil) {
-        scheduleSortDebounced(Math.max(60, batchFreezeUntil - now + 30));
+        scheduleSortDebounced(Math.max(40, batchFreezeUntil - now + 15));
         return;
       }
       batchFreezeUntil = 0;
+      freezeCapUntil = 0;
       sortRows(false);
     }, ms);
   };
@@ -161,7 +279,7 @@ export function createMagicSortModule(): FeatureModule {
     const now = Date.now();
     if (!force) {
       if (now < batchFreezeUntil) {
-        scheduleSortDebounced(Math.max(150, batchFreezeUntil - now + 40));
+        scheduleSortDebounced(Math.max(40, batchFreezeUntil - now + 15));
         return;
       }
       if (now - lastPointerDownTs < 250) {
@@ -178,8 +296,8 @@ export function createMagicSortModule(): FeatureModule {
     isSorting = true;
     try {
       const mode = SORT_MODES[sortIndex]?.key || "time-asc";
-      const direction = mode.endsWith("-desc") ? -1 : 1;
-      const field = mode.replace(/-asc$|-desc$/, "");
+      const direction: 1 | -1 = mode.endsWith("-desc") ? -1 : 1;
+      const field = mode.replace(/-asc$|-desc$/, "") as "name" | "price" | "time";
 
       const data = rows.map((row, index) => {
         const meta = getRowMeta(row);
@@ -193,17 +311,9 @@ export function createMagicSortModule(): FeatureModule {
         };
       });
 
-      data.sort((a, b) => {
-        if (pinCollectable) {
-          if (a.collectable && !b.collectable) return -1;
-          if (!a.collectable && b.collectable) return 1;
-        }
-        let cmp = 0;
-        if (field === "name") cmp = zhCollator.compare(a.name, b.name);
-        else if (field === "price") cmp = a.price - b.price;
-        else cmp = a.timestamp - b.timestamp;
-        return (cmp !== 0 ? cmp : a.index - b.index) * direction;
-      });
+      data.sort((a, b) =>
+        compareListingSortEntries(a, b, field, direction, pinCollectable, zhCollator)
+      );
 
       let alreadyOrdered = true;
       for (let i = 0; i < data.length; i++) {
@@ -216,10 +326,10 @@ export function createMagicSortModule(): FeatureModule {
         }
       }
 
-      // Skip DOM reordering when already sorted so MutationObserver never loops
-      // and native pointerdown -> mouseup -> click on pinned rows stays unbroken.
       if (!alreadyOrdered) {
+        const keep = computeLisKeepIndices(data.map((d) => d.index));
         for (let i = data.length - 1; i >= 0; i--) {
+          if (keep.has(i)) continue;
           const row = data[i].row;
           const nextSibling = i + 1 < data.length ? data[i + 1].row : null;
           if (row.nextSibling !== nextSibling) {
@@ -315,12 +425,14 @@ export function createMagicSortModule(): FeatureModule {
             const isAll = /全部|All/i.test(btn.textContent || "");
             const now = Date.now();
             if (isAll) {
-              claimBurstUntil = Math.max(claimBurstUntil, now + 2600);
-              batchFreezeUntil = Math.max(batchFreezeUntil, claimBurstUntil);
-              scheduleSortDebounced(Math.max(450, batchFreezeUntil - now + 40));
+              claimBurstUntil = Math.max(claimBurstUntil, now + 900);
+              freezeCapUntil = Math.max(freezeCapUntil, now + 600);
+              batchFreezeUntil = Math.min(now + 900, Math.max(batchFreezeUntil, claimBurstUntil));
+              scheduleSortDebounced(Math.max(60, batchFreezeUntil - now + 20));
             } else {
-              batchFreezeUntil = Math.max(batchFreezeUntil, now + 360);
-              scheduleSortDebounced(390);
+              freezeCapUntil = Math.max(freezeCapUntil, now + 400);
+              batchFreezeUntil = Math.min(freezeCapUntil, Math.max(batchFreezeUntil, now + 240));
+              scheduleSortDebounced(Math.max(60, batchFreezeUntil - now + 20));
             }
           }
         },
@@ -416,21 +528,20 @@ export function createMagicSortModule(): FeatureModule {
         `
       );
 
-      unregWs = ctx.gameData.on("market_listings_updated", (listings: any[]) => {
-        if (ctx?.domScheduler.getActiveRoute() !== "market") return;
-        const now = Date.now();
-        const hasMoreClaimables =
-          Array.isArray(listings) &&
-          listings.some((l) => (l?.unclaimedCoinCount || 0) > 0 || (l?.unclaimedItemCount || 0) > 0);
-        if (now < claimBurstUntil && !hasMoreClaimables) {
-          // All claimables cleared — allow React 380ms to commit before single final sort
-          claimBurstUntil = 0;
-          batchFreezeUntil = now + 380;
-        } else {
-          const holdMs = now < claimBurstUntil ? 900 : 380;
-          batchFreezeUntil = Math.max(batchFreezeUntil, now + holdMs);
-        }
-        scheduleSortDebounced(Math.max(380, batchFreezeUntil - now + 40));
+      unregWs = ctx.wsBus.on("market_listings_updated", (data) => {
+        if (!ctx || ctx.domScheduler.getActiveRoute() !== "market") return;
+        const delta = Array.isArray(data?.endMarketListings) ? data.endMarketListings : [];
+        if (!delta.length) return;
+        const hasMoreClaimables = hasUnclaimedListingsAfterDelta(ctx.gameData.getMarketListings(), delta);
+        const next = computeNextClaimFreezeWindow(
+          { claimBurstUntil, batchFreezeUntil, freezeCapUntil },
+          Date.now(),
+          hasMoreClaimables
+        );
+        claimBurstUntil = next.claimBurstUntil;
+        batchFreezeUntil = next.batchFreezeUntil;
+        freezeCapUntil = next.freezeCapUntil;
+        scheduleSortDebounced(next.delayMs);
       });
 
       return () => {
@@ -444,6 +555,7 @@ export function createMagicSortModule(): FeatureModule {
         }
         batchFreezeUntil = 0;
         claimBurstUntil = 0;
+        freezeCapUntil = 0;
         lastPanelRef = null;
         lastTbodyRef = null;
         document.querySelectorAll(".mwi-lite-magic-sort-bar").forEach((el) => el.remove());
