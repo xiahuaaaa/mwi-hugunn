@@ -1,4 +1,5 @@
 // Credit: Market shortcuts bar & storage schema compatible with Sunny's MWI 增强 (Foreversunny, https://greasyfork.org/scripts/577171, MIT License).
+import { isFastVisible } from "../../core/dom-utils";
 import type { FeatureModule, KernelContext } from "../../core/types";
 
 const SHORTCUTS_STORAGE_KEY = "sunnyMwi_market_shortcuts_v1";
@@ -83,13 +84,7 @@ function resolveSpriteBase(): string {
   return "/static/media/items_sprite.9c39e2ec.svg";
 }
 
-function isElementVisible(el: Element | null): el is HTMLElement {
-  if (!el || !el.isConnected) return false;
-  const htmlEl = el as HTMLElement;
-  if (htmlEl.hidden || htmlEl.style.display === "none") return false;
-  if (htmlEl.closest('[class*="TabPanel_hidden"], [class*="MarketplacePanel_hide"]')) return false;
-  return htmlEl.offsetParent !== null;
-}
+const isElementVisible = isFastVisible;
 
 function findVisibleMarketPanel(): HTMLElement | null {
   const panels = document.querySelectorAll<HTMLElement>('[class*="MarketplacePanel_marketplacePanel"]');
@@ -401,7 +396,11 @@ export function createMarketShortcutsModule(): FeatureModule {
 
   const syncDom = () => {
     if (!ctx) return;
-    const panel = findVisibleMarketPanel();
+    const cachedPanel = ctx.domScheduler.getActiveRouteElement();
+    const panel =
+      cachedPanel && cachedPanel.matches('[class*="MarketplacePanel_marketplacePanel"]')
+        ? cachedPanel
+        : findVisibleMarketPanel();
     if (!panel) {
       closeSettingsPopover(false);
       document.getElementById(BAR_ID)?.remove();

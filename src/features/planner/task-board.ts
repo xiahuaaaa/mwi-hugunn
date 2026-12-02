@@ -2311,6 +2311,7 @@ export function createTaskBoardModule(): FeatureModule {
     descriptionEn: "Task icons, inline pixel progress bars, in-queue indicators, stock badges, sorter, 1:1 Claim Next button, Quick-Queue beside Go (auto-merges same-target active tasks), and (N-1) action helper",
     category: "planner",
     defaultEnabled: true,
+    routes: ["tasks", "production", "combat"],
 
     init(context) {
       ctx = context;

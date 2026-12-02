@@ -1,4 +1,4 @@
-import type { FeatureModule, KernelContext } from "../../core/types";
+import { DOM_SCOPE, type FeatureModule, type KernelContext } from "../../core/types";
 import { estimateActionTiming, type ActionTimingEstimate } from "./action-time-math";
 import { computeMaterialLimit, type MaterialLimitResult } from "./material-limit";
 
@@ -137,13 +137,17 @@ export function createActionTimerModule(): FeatureModule {
 
   const updateHeaderBar = () => {
     if (!ctx) return;
+    const rawActions = ctx.gameData.getCharacterActions();
+    if (!rawActions.length) {
+      const timerEl = document.getElementById(HEADER_TIMER_ID);
+      if (timerEl) timerEl.textContent = "";
+      return;
+    }
     const actionNameEl = document.querySelector<HTMLElement>('div[class*="Header_actionName"]');
     if (!actionNameEl?.parentElement) return;
 
     let timerEl = document.getElementById(HEADER_TIMER_ID);
-    const actions = [...ctx.gameData.getCharacterActions()].sort(
-      (a, b) => (a.ordinal ?? 0) - (b.ordinal ?? 0)
-    );
+    const actions = [...rawActions].sort((a, b) => (a.ordinal ?? 0) - (b.ordinal ?? 0));
     const current = actions[0];
 
     if (!current || (actionNameEl.textContent || "").includes("Doing nothing") || (actionNameEl.textContent || "").includes("无")) {
@@ -285,6 +289,7 @@ export function createActionTimerModule(): FeatureModule {
     descriptionEn: "Show remaining countdown and finish wall-clock time on action bar and queue menu",
     category: "planner",
     defaultEnabled: true,
+    domScope: DOM_SCOPE.HEADER | DOM_SCOPE.MODAL,
 
     init(context) {
       ctx = context;

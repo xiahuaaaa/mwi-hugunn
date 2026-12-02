@@ -38,6 +38,42 @@
 
 "use strict";
 (() => {
+  // src/core/types.ts
+  var DOM_SCOPE = {
+    ROUTE: 1,
+    HEADER: 2,
+    MODAL: 4,
+    TOOLTIP: 8,
+    ALL: 15
+  };
+
+  // src/core/dom-utils.ts
+  var HIDDEN_ANCESTOR_SEL = '[class*="TabPanel_hidden"], [class*="MarketplacePanel_hide"], .hidden-route';
+  function isFastVisible(el) {
+    if (!el || !el.isConnected) return false;
+    const h = el;
+    if (h.hidden || h.style.display === "none") return false;
+    if (h.closest(HIDDEN_ANCESTOR_SEL)) return false;
+    return h.offsetParent !== null;
+  }
+  function findReactFiber(el) {
+    if (!el) return null;
+    for (const k of Object.keys(el)) {
+      if (k.startsWith("__reactFiber$") || k.startsWith("__reactInternalInstance$") || k.startsWith("__reactContainer$")) {
+        return el[k];
+      }
+    }
+    return null;
+  }
+  function walkReactFiber(el, match, maxDepth = 32) {
+    let fiber = findReactFiber(el);
+    for (let d = 0; fiber && d < maxDepth; d++, fiber = fiber.return) {
+      const hit = match(fiber);
+      if (hit !== null && hit !== void 0) return hit;
+    }
+    return null;
+  }
+
   // src/core/lz-utf16.ts
   function decompressFromUTF16(input) {
     if (input == null) return "";
@@ -1002,23 +1038,24 @@
       if (!forceRefresh && this.cachedCore && this.cachedCoreEl?.isConnected) {
         return this.cachedCore;
       }
-      const el = document.querySelector('[class^="GamePage_gamePage"]') || document.querySelector('[class*="GamePage_gamePage"]') || document.querySelector('[class^="GamePage"]');
+      const el = document.querySelector('[class^="GamePage_gamePage"], [class*="GamePage_gamePage"], [class^="GamePage"]');
       if (!el) return null;
-      const fiberKey = Reflect.ownKeys(el).find(
-        (k) => typeof k === "string" && (k.startsWith("__reactFiber$") || k.startsWith("__reactInternalInstance$"))
+      const found = walkReactFiber(
+        el,
+        (fiber) => {
+          const sn = fiber.stateNode;
+          if (sn && typeof sn === "object" && (sn.state?.character || sn.state?.skillingActionTypeBuffsDict || sn.props?.i18n || sn.handleMoveCharacterActionByOne)) {
+            return sn;
+          }
+          return null;
+        },
+        24
       );
-      if (!fiberKey) return null;
-      let fiber = el[fiberKey];
-      for (let depth = 0; fiber && depth < 24; depth++) {
-        const sn = fiber.stateNode;
-        if (sn && typeof sn === "object" && (sn.state?.character || sn.state?.skillingActionTypeBuffsDict || sn.props?.i18n || sn.handleMoveCharacterActionByOne)) {
-          this.cachedCoreEl = el;
-          this.cachedCore = sn;
-          return sn;
-        }
-        fiber = fiber.return;
+      if (found) {
+        this.cachedCoreEl = el;
+        this.cachedCore = found;
       }
-      return null;
+      return found;
     }
     on(event, handler) {
       let set = this.listeners.get(event);
@@ -1578,20 +1615,52 @@
   var marketStore = new LiteMarketStore();
 
   // src/core/dom-scheduler.ts
+  var ROUTE_SELECTORS = [
+    ["market", '[class*="MarketplacePanel_marketplacePanel"]'],
+    ["labyrinth", '[class*="LabyrinthPanel_labyrinthPanel"]'],
+    ["combat", '[class*="BattlePanel_"], [class*="CombatPanel_"], [class*="DungeonPanel_"]'],
+    ["tasks", '[class*="TasksPanel_"]'],
+    ["house", '[class*="HousePanel_"]'],
+    ["guild", '[class*="GuildPanel_guildPanel"]'],
+    [
+      "production",
+      '[class*="GatheringProductionSkillPanel_"], [class*="SkillActionDetail_"], [class*="EnhancingPanel_"], [class*="AlchemyPanel_"]'
+    ],
+    ["calculator", "#mwi-lite-calculator-panel"]
+  ];
+  var ROUTE_CLASS_RE = /Panel_|TabPanel_|hidden-route/;
+  var CHAT_SEL = '[class*="Chat_"], [class*="ChatHistory_"]';
+  var MODAL_SEL = '[class*="Modal_"], .MuiModal-root, [class*="QueuedActions_"]';
+  var HEADER_SEL = '[class*="Header_"], [class*="NavigationBar_"]';
   function isPureLiteNode(node) {
     if (!node || node.nodeType !== Node.ELEMENT_NODE) return false;
     const el = node;
-    return el.hasAttribute("data-mwi-lite") || el.closest?.("[data-mwi-lite]") !== null;
+    return el.hasAttribute("data-mwi-lite") || el.closest("[data-mwi-lite]") !== null;
+  }
+  function classText(el) {
+    return el && typeof el.className === "string" ? el.className : "";
   }
   var SingleRafDomScheduler = class {
     observer = null;
     tasks = /* @__PURE__ */ new Map();
     routeListeners = /* @__PURE__ */ new Set();
     activeRoute = "other";
+    activeRouteEl = null;
     rafId = null;
     lastRunTs = 0;
     cooldownTimer = null;
+    pendingDirty = 0;
     minIntervalMs = 100;
+    classifyTarget(node) {
+      const el = node && node.nodeType === Node.ELEMENT_NODE ? node : node?.parentElement || null;
+      if (!el || el === document.body || el === document.documentElement) return DOM_SCOPE.ALL;
+      if (el.closest(CHAT_SEL)) return 0;
+      if (this.activeRouteEl && this.activeRouteEl.contains(el)) return DOM_SCOPE.ROUTE;
+      if (el.closest(".MuiTooltip-popper")) return DOM_SCOPE.TOOLTIP;
+      if (el.closest(MODAL_SEL)) return DOM_SCOPE.MODAL;
+      if (el.closest(HEADER_SEL)) return DOM_SCOPE.HEADER;
+      return DOM_SCOPE.ALL;
+    }
     start() {
       if (this.observer) return;
       const attach = () => {
@@ -1600,89 +1669,91 @@
           return;
         }
         this.observer = new MutationObserver((mutations) => {
-          let hasExternalMutation = false;
+          let dirty = 0;
           for (let i = 0; i < mutations.length; i++) {
             const m = mutations[i];
-            if (m.target instanceof Element && isPureLiteNode(m.target)) {
+            if (m.target instanceof Element && isPureLiteNode(m.target)) continue;
+            if (m.type === "attributes") {
+              if (m.target instanceof Element) {
+                if (m.target === this.activeRouteEl || this.activeRouteEl && m.target.contains(this.activeRouteEl) || ROUTE_CLASS_RE.test(classText(m.target))) {
+                  dirty |= DOM_SCOPE.ALL;
+                }
+              }
+              if (dirty === DOM_SCOPE.ALL) break;
               continue;
             }
             if (m.addedNodes.length > 0) {
               let allLite = true;
               for (let j = 0; j < m.addedNodes.length; j++) {
                 const added = m.addedNodes[j];
-                if (added.nodeType === Node.ELEMENT_NODE && !isPureLiteNode(added)) {
+                if (added.nodeType !== Node.ELEMENT_NODE || !isPureLiteNode(added)) {
                   allLite = false;
-                  break;
-                }
-                if (added.nodeType !== Node.ELEMENT_NODE) {
-                  allLite = false;
+                  if (m.target === document.body && added.nodeType === Node.ELEMENT_NODE) {
+                    const cls = classText(added);
+                    if (cls.includes("MuiTooltip-popper")) dirty |= DOM_SCOPE.TOOLTIP;
+                    else if (cls.includes("Modal_") || cls.includes("MuiModal")) dirty |= DOM_SCOPE.MODAL;
+                    else dirty |= DOM_SCOPE.ALL;
+                  }
                   break;
                 }
               }
               if (allLite) continue;
             }
-            hasExternalMutation = true;
-            break;
+            if (m.target !== document.body || m.removedNodes.length > 0) {
+              dirty |= this.classifyTarget(m.target);
+            }
+            if (dirty === DOM_SCOPE.ALL) break;
           }
-          if (hasExternalMutation) {
+          if (dirty !== 0) {
+            this.pendingDirty |= dirty;
             this.scheduleRun(false);
           }
         });
         this.observer.observe(document.body, {
           childList: true,
-          subtree: true
+          subtree: true,
+          attributes: true,
+          attributeFilter: ["class", "hidden"]
         });
+        this.pendingDirty = DOM_SCOPE.ALL;
         this.scheduleRun(true);
       };
       attach();
     }
-    isVisible(selector) {
+    findVisibleEl(selector) {
       const els = document.querySelectorAll(selector);
       for (let i = 0; i < els.length; i++) {
-        const el = els[i];
-        if (el.style.display !== "none" && !el.hidden && el.offsetParent !== null) return true;
+        if (isFastVisible(els[i])) return els[i];
       }
-      return false;
-    }
-    isRouteActive(route) {
-      switch (route) {
-        case "market":
-          return this.isVisible('[class*="MarketplacePanel_marketplacePanel"]');
-        case "labyrinth":
-          return this.isVisible('[class*="LabyrinthPanel_labyrinthPanel"]');
-        case "combat":
-          return this.isVisible('[class*="BattlePanel_"]') || this.isVisible('[class*="CombatPanel_"]') || this.isVisible('[class*="DungeonPanel_"]');
-        case "tasks":
-          return this.isVisible('[class*="TasksPanel_"]');
-        case "house":
-          return this.isVisible('[class*="HousePanel_"]');
-        case "guild":
-          return this.isVisible('[class*="GuildPanel_guildPanel"]');
-        case "production":
-          return this.isVisible('[class*="GatheringProductionSkillPanel_"]') || this.isVisible('[class*="SkillActionDetail_"]') || this.isVisible('[class*="EnhancingPanel_"]') || this.isVisible('[class*="AlchemyPanel_"]');
-        case "calculator":
-          return this.isVisible("#mwi-lite-calculator-panel");
-        default:
-          return false;
-      }
+      return null;
     }
     detectRoute() {
-      if (this.activeRoute !== "other" && this.isRouteActive(this.activeRoute)) {
+      if (this.activeRoute !== "other" && isFastVisible(this.activeRouteEl)) {
         return this.activeRoute;
       }
-      const order = ["market", "labyrinth", "combat", "tasks", "house", "guild", "production", "calculator"];
-      for (const r of order) {
-        if (r !== this.activeRoute && this.isRouteActive(r)) {
-          return r;
+      for (let i = 0; i < ROUTE_SELECTORS.length; i++) {
+        const [route, sel] = ROUTE_SELECTORS[i];
+        const el = this.findVisibleEl(sel);
+        if (el) {
+          this.activeRouteEl = el;
+          return route;
         }
       }
+      this.activeRouteEl = null;
       return "other";
     }
     getActiveRoute() {
       return this.activeRoute;
     }
-    registerDomHandler(id, routes, cb) {
-      this.tasks.set(id, { id, routes, cb });
+    getActiveRouteElement() {
+      if (this.activeRouteEl && this.activeRouteEl.isConnected) {
+        return this.activeRouteEl;
+      }
+      return null;
+    }
+    registerDomHandler(id, routes, cb, scope = DOM_SCOPE.ROUTE) {
+      this.tasks.set(id, { id, routes, scope, cb });
+      this.pendingDirty |= DOM_SCOPE.ALL;
       this.scheduleRun(true);
       return () => {
         this.tasks.delete(id);
@@ -1693,6 +1764,7 @@
       return () => this.routeListeners.delete(cb);
     }
     scheduleRun(immediate = false) {
+      if (this.pendingDirty === 0) this.pendingDirty = DOM_SCOPE.ALL;
       if (immediate) {
         this.flush();
         return;
@@ -1720,10 +1792,14 @@
     flush() {
       if (!document.body) return;
       this.lastRunTs = performance.now();
+      let dirty = this.pendingDirty || DOM_SCOPE.ALL;
+      this.pendingDirty = 0;
       const prevRoute = this.activeRoute;
-      const nextRoute = this.detectRoute();
+      const needRouteCheck = !this.activeRouteEl || !this.activeRouteEl.isConnected || (dirty & DOM_SCOPE.ALL) === DOM_SCOPE.ALL;
+      const nextRoute = needRouteCheck ? this.detectRoute() : prevRoute;
       if (nextRoute !== prevRoute) {
         this.activeRoute = nextRoute;
+        dirty = DOM_SCOPE.ALL;
         for (const fn of this.routeListeners) {
           try {
             fn(nextRoute, prevRoute);
@@ -1733,9 +1809,8 @@
         }
       }
       for (const task of this.tasks.values()) {
-        if (task.routes && !task.routes.includes(nextRoute)) {
-          continue;
-        }
+        if (task.routes && !task.routes.includes(nextRoute)) continue;
+        if ((task.scope & dirty) === 0) continue;
         try {
           task.cb(document, nextRoute);
         } catch (err) {
@@ -1824,9 +1899,14 @@
       }
       if (typeof entry.module.onDom === "function") {
         const mod = entry.module;
-        entry.unregDom = domScheduler.registerDomHandler(mod.id, mod.routes, (doc, route) => {
-          mod.onDom?.(doc, route);
-        });
+        entry.unregDom = domScheduler.registerDomHandler(
+          mod.id,
+          mod.routes,
+          (doc, route) => {
+            mod.onDom?.(doc, route);
+          },
+          mod.domScope
+        );
       }
     }
     stopModule(entry) {
@@ -1859,6 +1939,7 @@
       --mwi-px-btn-green: linear-gradient(180deg, #1f6d43 0%, #165132 100%);
       --mwi-px-btn-green-hover: linear-gradient(180deg, #278452 0%, #1d643e 100%);
       --mwi-px-btn-gold: linear-gradient(180deg, #7c580c 0%, #523907 100%);
+      --mwi-px-btn-red: linear-gradient(180deg, #7f1d1d 0%, #581313 100%);
       --mwi-px-border: #9dbbff;
       --mwi-px-border-bright: #d5e5ff;
       --mwi-px-border-inner: #4f6fc4;
@@ -1875,6 +1956,94 @@
       --mwi-px-shadow-card: 0 0 0 2px #070b16, inset 0 0 0 2px #293e7a, inset 0 1px 0 2px #5273c7;
       --mwi-px-shadow-btn: 0 0 0 1px #080d1a, inset 1px 1px 0 #7096ee, inset -1px -1px 0 #152147;
     }
+    .mwi-px-panel {
+      background: var(--mwi-px-panel-bg);
+      border: 2px solid var(--mwi-px-border-bright);
+      border-radius: 0;
+      box-shadow: var(--mwi-px-shadow-panel);
+      color: var(--mwi-px-text);
+      font-family: var(--mwi-px-mono);
+      font-variant-numeric: tabular-nums;
+      box-sizing: border-box;
+    }
+    .mwi-px-card {
+      background: var(--mwi-px-card-bg);
+      border: 2px solid var(--mwi-px-border);
+      border-radius: 0;
+      box-shadow: var(--mwi-px-shadow-card);
+      color: var(--mwi-px-text);
+      font-family: var(--mwi-px-mono);
+      font-variant-numeric: tabular-nums;
+      box-sizing: border-box;
+    }
+    .mwi-px-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 8px 12px;
+      background: var(--mwi-px-head-bg);
+      border-bottom: 2px solid var(--mwi-px-border-inner);
+    }
+    .mwi-px-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      padding: 3px 9px;
+      border: 1px solid var(--mwi-px-border);
+      border-radius: 0;
+      background: var(--mwi-px-btn-bg);
+      box-shadow: var(--mwi-px-shadow-btn);
+      color: #f8fafc;
+      font-family: var(--mwi-px-mono);
+      font-size: 11.5px;
+      font-weight: 700;
+      line-height: 1.25;
+      cursor: pointer;
+      white-space: nowrap;
+      box-sizing: border-box;
+    }
+    .mwi-px-btn:hover:not(:disabled) { background: var(--mwi-px-btn-hover); color: #fff; }
+    .mwi-px-btn:active:not(:disabled) { transform: translateY(1px); }
+    .mwi-px-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    .mwi-px-btn-green {
+      background: var(--mwi-px-btn-green);
+      border-color: var(--mwi-px-green-soft);
+      box-shadow: 0 0 0 1px #06140c, inset 1px 1px 0 #4ade80, inset -1px -1px 0 #0e3821;
+    }
+    .mwi-px-btn-green:hover:not(:disabled) { background: var(--mwi-px-btn-green-hover); }
+    .mwi-px-btn-gold {
+      background: var(--mwi-px-btn-gold);
+      border-color: var(--mwi-px-gold);
+      color: #fef08a;
+    }
+    .mwi-px-btn-red {
+      background: var(--mwi-px-btn-red);
+      border-color: #fca5a5;
+      box-shadow: 0 0 0 1px #080d1a, inset 1px 1px 0 #f87171;
+      color: #fff;
+    }
+    .mwi-px-input {
+      background: #0b1124;
+      color: #f8fafc;
+      border: 1px solid #5c7cd4;
+      border-radius: 0;
+      padding: 3px 6px;
+      font-family: var(--mwi-px-mono);
+      font-size: 12px;
+      box-sizing: border-box;
+    }
+    .mwi-px-modal-bg {
+      position: fixed;
+      inset: 0;
+      z-index: 9900;
+      background: rgba(5, 8, 18, 0.78);
+      display: none;
+      align-items: center;
+      justify-content: center;
+    }
+    .mwi-px-modal-bg.open { display: flex; }
     `
     );
   }
@@ -2134,6 +2303,7 @@
     const ensureButton = () => {
       if (!document.body) return;
       let btn = document.getElementById(SETTINGS_BTN_ID);
+      if (btn && btn.isConnected && !btn.classList.contains("mwi-lite-floating")) return;
       const headerTarget = document.querySelector('[class*="Header_totalLevel"]') || document.querySelector('[class*="Header_info"]') || document.querySelector('[class*="Header_header"]');
       if (!btn) {
         btn = document.createElement("button");
@@ -2154,9 +2324,14 @@
         document.body.appendChild(btn);
       }
     };
-    domScheduler.registerDomHandler("core-settings-btn", void 0, () => {
-      ensureButton();
-    });
+    domScheduler.registerDomHandler(
+      "core-settings-btn",
+      void 0,
+      () => {
+        ensureButton();
+      },
+      DOM_SCOPE.HEADER
+    );
   }
 
   // src/features/combat/combat-luck-engine.ts
@@ -4740,6 +4915,7 @@
       descriptionEn: "In-place luck percentile, expected value, net profit, and rarity borders inside the native Opened Loot modal",
       category: "combat",
       defaultEnabled: true,
+      domScope: DOM_SCOPE.MODAL,
       init(context) {
         ctx = context;
         priceResolver = new CombatPriceResolver(ctx.marketStore);
@@ -5171,6 +5347,16 @@
     };
     const renderAll = () => {
       if (!ctx) return;
+      const activeRoute = ctx.domScheduler.getActiveRoute();
+      const isCombatRoute = activeRoute === "combat" || activeRoute === "labyrinth";
+      if (!session && !isLabyrinth && !isCombatRoute) {
+        if (document.getElementById(COUNTER_ID)) document.getElementById(COUNTER_ID)?.remove();
+        if (document.getElementById(LOOT_BAR_ID)) {
+          document.getElementById(LOOT_BAR_ID)?.remove();
+          lastBarSignature = "";
+        }
+        return;
+      }
       const isZh = ctx.i18n.isZh();
       const { activeCombat, isDungeon } = resolveActiveCombatContext();
       const nameRow = document.querySelector('[class*="Header_actionName"]');
@@ -5189,6 +5375,13 @@
           const text = isLabyrinth ? ` · #${labyrinthAttempt}` : isDungeon ? ` · W${session?.wave ?? 0} · #${session?.runCount ?? 0}` : ` · #${session?.runCount ?? 0}`;
           if (counterEl.textContent !== text) counterEl.textContent = text;
         }
+      }
+      if (!isCombatRoute) {
+        if (document.getElementById(LOOT_BAR_ID)) {
+          document.getElementById(LOOT_BAR_ID)?.remove();
+          lastBarSignature = "";
+        }
+        return;
       }
       const combatPanel = document.querySelector('[class*="BattlePanel_"]') || document.querySelector('[class*="CombatPanel_"]');
       if (!combatPanel) {
@@ -5265,6 +5458,7 @@
       descriptionEn: "Kangkang Luck route with 16-bit pixel HUD & compact modal: FFT luck %, daily net profit and breakdown",
       category: "combat",
       defaultEnabled: true,
+      domScope: DOM_SCOPE.ROUTE | DOM_SCOPE.HEADER | DOM_SCOPE.MODAL,
       init(context) {
         ctx = context;
         engine = new CombatLuckEngine(ctx.marketStore);
@@ -5440,6 +5634,8 @@
       descriptionEn: "Overlay +N enhancement level badges on equipment icons in Loadouts panel",
       category: "combat",
       defaultEnabled: true,
+      routes: ["combat", "labyrinth", "production", "tasks", "other"],
+      domScope: DOM_SCOPE.ROUTE,
       init(context) {
         ctx = context;
         unregStyle = ctx.addStyle(
@@ -5560,6 +5756,7 @@
       descriptionEn: "Show Combat Score breakdown (houses + equipped abilities + gear) on Profile panel",
       category: "combat",
       defaultEnabled: true,
+      domScope: DOM_SCOPE.MODAL,
       init(context) {
         ctx = context;
         unregStyle = ctx.addStyle(
@@ -19008,6 +19205,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
       descriptionEn: "Show Ask/Bid prices, stack total, openable EV, and token exchange value on tooltips",
       category: "market",
       defaultEnabled: true,
+      domScope: DOM_SCOPE.TOOLTIP,
       init(context) {
         ctx = context;
         unregStyle = ctx.addStyle(
@@ -19222,6 +19420,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
       descriptionEn: "Toolasha-aligned live Net Worth across current & fixed assets",
       category: "market",
       defaultEnabled: true,
+      domScope: DOM_SCOPE.HEADER,
       init(context) {
         ctx = context;
         pricingMode = ctx.storage.get("networth_pricing_mode", "ask");
@@ -20622,7 +20821,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
   var PANEL_SEL = '[class*="MarketplacePanel_myListings__"]:not([class*="myListingsTable"])';
   var TBODY_SEL = '[class*="MarketplacePanel_myListingsTable__"] tbody';
   var BTN_CONT_SEL = '[class*="MarketplacePanel_buttonContainer__"]';
-  var MODAL_SEL = '[class*="MarketplacePanel_modalContent__"]';
+  var MODAL_SEL2 = '[class*="MarketplacePanel_modalContent__"]';
   var CLAIM_BTN_RE = /收集|收取|领取|Claim|Collect/i;
   var SORT_MODES = [
     { key: "time-asc", zh: "时间↑", en: "Time↑" },
@@ -20902,7 +21101,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
     const injectControls = (panel) => {
       if (!ctx) return;
       const container = panel.querySelector(BTN_CONT_SEL);
-      if (!container || container.closest(MODAL_SEL)) return;
+      if (!container || container.closest(MODAL_SEL2)) return;
       if (container.querySelector(".mwi-lite-magic-sort-bar")) {
         return;
       }
@@ -20957,8 +21156,9 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
       container.insertBefore(bar, container.firstChild);
     };
     const handlePanel = () => {
-      const panel = document.querySelector(PANEL_SEL);
-      const tbody = document.querySelector(TBODY_SEL);
+      const root = ctx?.domScheduler.getActiveRouteElement() || document;
+      const panel = lastPanelRef?.isConnected ? lastPanelRef : root.querySelector(PANEL_SEL);
+      const tbody = lastTbodyRef?.isConnected ? lastTbodyRef : root.querySelector(TBODY_SEL);
       if (!panel || !tbody) return;
       injectControls(panel);
       if (lastPanelRef !== panel) {
@@ -21371,7 +21571,8 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
     };
     const syncDom = () => {
       if (!ctx) return;
-      const panel = findVisibleMarketPanel();
+      const cachedPanel = ctx.domScheduler.getActiveRouteElement();
+      const panel = cachedPanel && cachedPanel.matches('[class*="MarketplacePanel_marketplacePanel"]') ? cachedPanel : findVisibleMarketPanel();
       if (!panel) {
         removeNavBar();
         return;
@@ -22079,6 +22280,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
       category: "market",
       defaultEnabled: true,
       routes: ["market"],
+      domScope: DOM_SCOPE.ROUTE | DOM_SCOPE.MODAL,
       init(context) {
         ctx = context;
         unregStyle = ctx.addStyle(
@@ -22336,13 +22538,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
     if (href && href.includes("#")) return href.split("#")[0];
     return "/static/media/items_sprite.9c39e2ec.svg";
   }
-  function isElementVisible2(el) {
-    if (!el || !el.isConnected) return false;
-    const htmlEl = el;
-    if (htmlEl.hidden || htmlEl.style.display === "none") return false;
-    if (htmlEl.closest('[class*="TabPanel_hidden"], [class*="MarketplacePanel_hide"]')) return false;
-    return htmlEl.offsetParent !== null;
-  }
+  var isElementVisible2 = isFastVisible;
   function findVisibleMarketPanel2() {
     const panels = document.querySelectorAll('[class*="MarketplacePanel_marketplacePanel"]');
     for (let i = 0; i < panels.length; i++) {
@@ -22596,7 +22792,8 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
     };
     const syncDom = () => {
       if (!ctx) return;
-      const panel = findVisibleMarketPanel2();
+      const cachedPanel = ctx.domScheduler.getActiveRouteElement();
+      const panel = cachedPanel && cachedPanel.matches('[class*="MarketplacePanel_marketplacePanel"]') ? cachedPanel : findVisibleMarketPanel2();
       if (!panel) {
         closeSettingsPopover(false);
         document.getElementById(BAR_ID)?.remove();
@@ -24012,12 +24209,16 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
     let intervalId = null;
     const updateHeaderBar = () => {
       if (!ctx) return;
+      const rawActions = ctx.gameData.getCharacterActions();
+      if (!rawActions.length) {
+        const timerEl2 = document.getElementById(HEADER_TIMER_ID);
+        if (timerEl2) timerEl2.textContent = "";
+        return;
+      }
       const actionNameEl = document.querySelector('div[class*="Header_actionName"]');
       if (!actionNameEl?.parentElement) return;
       let timerEl = document.getElementById(HEADER_TIMER_ID);
-      const actions = [...ctx.gameData.getCharacterActions()].sort(
-        (a, b) => (a.ordinal ?? 0) - (b.ordinal ?? 0)
-      );
+      const actions = [...rawActions].sort((a, b) => (a.ordinal ?? 0) - (b.ordinal ?? 0));
       const current = actions[0];
       if (!current || (actionNameEl.textContent || "").includes("Doing nothing") || (actionNameEl.textContent || "").includes("无")) {
         if (timerEl) timerEl.textContent = "";
@@ -24135,6 +24336,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
       descriptionEn: "Show remaining countdown and finish wall-clock time on action bar and queue menu",
       category: "planner",
       defaultEnabled: true,
+      domScope: DOM_SCOPE.HEADER | DOM_SCOPE.MODAL,
       init(context) {
         ctx = context;
         unregStyle = ctx.addStyle(
@@ -25014,6 +25216,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
       descriptionEn: "Recursive crafting & house material planner with task import and market shortage prefill",
       category: "planner",
       defaultEnabled: true,
+      domScope: DOM_SCOPE.HEADER | DOM_SCOPE.ROUTE,
       init(context) {
         ctx = context;
         loadSaved();
@@ -25166,8 +25369,10 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         };
       },
       onDom(_doc, route) {
-        ensureTabInjected();
-        if (route === "tasks" || document.querySelector('[class*="TasksPanel_taskBoardInfo"]')) {
+        if (!tabButton?.isConnected || !tabPanel?.isConnected) {
+          ensureTabInjected();
+        }
+        if (route === "tasks") {
           ensureImportTasksButton();
         }
         if (pendingPrefill) {
@@ -25313,6 +25518,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
       descriptionEn: "Add a 'Set as Next' button in queue edit menu (1:1 human click -> native queue move)",
       category: "planner",
       defaultEnabled: true,
+      domScope: DOM_SCOPE.MODAL,
       init(context) {
         ctx = context;
         unregStyle = ctx.addStyle(
@@ -28211,6 +28417,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
       descriptionEn: "Task icons, inline pixel progress bars, in-queue indicators, stock badges, sorter, 1:1 Claim Next button, Quick-Queue beside Go (auto-merges same-target active tasks), and (N-1) action helper",
       category: "planner",
       defaultEnabled: true,
+      routes: ["tasks", "production", "combat"],
       init(context) {
         ctx = context;
         destroyed = false;

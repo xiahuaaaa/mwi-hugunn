@@ -11,6 +11,14 @@ export type PanelRoute =
 
 export type FeatureCategory = "market" | "planner" | "combat";
 
+export const DOM_SCOPE = {
+  ROUTE: 1,
+  HEADER: 2,
+  MODAL: 4,
+  TOOLTIP: 8,
+  ALL: 15,
+} as const;
+
 export type WsHandler = (payload: any, rawType: string) => void;
 
 export interface WsBus {
@@ -127,10 +135,12 @@ export interface GameDataAPI {
 export interface DomScheduler {
   start(): void;
   getActiveRoute(): PanelRoute;
+  getActiveRouteElement(): HTMLElement | null;
   registerDomHandler(
     id: string,
     routes: PanelRoute[] | undefined,
-    cb: (doc: Document, route: PanelRoute) => void
+    cb: (doc: Document, route: PanelRoute) => void,
+    scope?: number
   ): () => void;
   onRouteChange(cb: (route: PanelRoute, prevRoute: PanelRoute) => void): () => void;
   scheduleRun(immediate?: boolean): void;
@@ -157,6 +167,7 @@ export interface FeatureModule {
   category: FeatureCategory;
   defaultEnabled: boolean;
   routes?: PanelRoute[];
+  domScope?: number;
   init(ctx: KernelContext): void | (() => void);
   onDom?(doc: Document, route: PanelRoute): void;
 }

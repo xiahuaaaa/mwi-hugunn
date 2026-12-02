@@ -1,4 +1,4 @@
-import type { FeatureModule, KernelContext } from "../../core/types";
+import { DOM_SCOPE, type FeatureModule, type KernelContext } from "../../core/types";
 import {
   analyzeChestOpen,
   parseLootOpenedPayload,
@@ -313,6 +313,7 @@ export function createChestLuckModule(): FeatureModule {
     descriptionEn: "In-place luck percentile, expected value, net profit, and rarity borders inside the native Opened Loot modal",
     category: "combat",
     defaultEnabled: true,
+    domScope: DOM_SCOPE.MODAL,
 
     init(context) {
       ctx = context;

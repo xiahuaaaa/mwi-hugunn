@@ -1,5 +1,5 @@
 // Credit: Market listing helpers & queue age estimation inspired by Sunny's MWI 增强 (Foreversunny, MIT License) & Toolasha (Celasha, CC-BY-NC-SA-4.0).
-import type { FeatureModule, KernelContext } from "../../core/types";
+import { DOM_SCOPE, type FeatureModule, type KernelContext } from "../../core/types";
 import {
   computeEnhancementPlan,
   createRealisticPriceResolvers,
@@ -646,6 +646,7 @@ export function createMarketQuickOpsModule(): FeatureModule {
     category: "market",
     defaultEnabled: true,
     routes: ["market"],
+    domScope: DOM_SCOPE.ROUTE | DOM_SCOPE.MODAL,
 
     init(context) {
       ctx = context;

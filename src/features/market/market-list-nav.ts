@@ -267,7 +267,11 @@ export function createMarketListNavModule(): FeatureModule {
 
   const syncDom = () => {
     if (!ctx) return;
-    const panel = findVisibleMarketPanel();
+    const cachedPanel = ctx.domScheduler.getActiveRouteElement();
+    const panel =
+      cachedPanel && cachedPanel.matches('[class*="MarketplacePanel_marketplacePanel"]')
+        ? cachedPanel
+        : findVisibleMarketPanel();
     if (!panel) {
       removeNavBar();
       return;

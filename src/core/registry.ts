@@ -103,9 +103,14 @@ class FeatureRegistry {
 
     if (typeof entry.module.onDom === "function") {
       const mod = entry.module;
-      entry.unregDom = domScheduler.registerDomHandler(mod.id, mod.routes, (doc, route) => {
-        mod.onDom?.(doc, route);
-      });
+      entry.unregDom = domScheduler.registerDomHandler(
+        mod.id,
+        mod.routes,
+        (doc, route) => {
+          mod.onDom?.(doc, route);
+        },
+        mod.domScope
+      );
     }
   }
 

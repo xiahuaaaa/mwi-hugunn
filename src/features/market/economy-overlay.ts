@@ -1,4 +1,4 @@
-import type { FeatureModule, KernelContext } from "../../core/types";
+import { DOM_SCOPE, type FeatureModule, type KernelContext } from "../../core/types";
 import {
   ToolashaNetworthEvaluator,
   type NetWorthBreakdown,
@@ -207,6 +207,7 @@ export function createTooltipEvModule(): FeatureModule {
     descriptionEn: "Show Ask/Bid prices, stack total, openable EV, and token exchange value on tooltips",
     category: "market",
     defaultEnabled: true,
+    domScope: DOM_SCOPE.TOOLTIP,
 
     init(context) {
       ctx = context;
@@ -449,6 +450,7 @@ export function createNetworthModule(): FeatureModule {
     descriptionEn: "Toolasha-aligned live Net Worth across current & fixed assets",
     category: "market",
     defaultEnabled: true,
+    domScope: DOM_SCOPE.HEADER,
 
     init(context) {
       ctx = context;

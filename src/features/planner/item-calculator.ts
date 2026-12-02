@@ -1,5 +1,5 @@
 // Credit: Recursive material & house upgrade cost planning inspired by MWI Market Planner, HouseCost (shykai, https://greasyfork.org/scripts/528870), and Toolasha (Celasha, CC-BY-NC-SA-4.0).
-import type { FeatureModule, KernelContext, PanelRoute } from "../../core/types";
+import { DOM_SCOPE, type FeatureModule, type KernelContext, type PanelRoute } from "../../core/types";
 
 const STORAGE_KEY_TARGETS = "calc_targets_v1";
 const STORAGE_KEY_CATS = "calc_cats_v1";
@@ -971,6 +971,7 @@ export function createItemCalculatorModule(): FeatureModule {
     descriptionEn: "Recursive crafting & house material planner with task import and market shortage prefill",
     category: "planner",
     defaultEnabled: true,
+    domScope: DOM_SCOPE.HEADER | DOM_SCOPE.ROUTE,
 
     init(context) {
       ctx = context;
@@ -1128,8 +1129,10 @@ export function createItemCalculatorModule(): FeatureModule {
     },
 
     onDom(_doc, route: PanelRoute) {
-      ensureTabInjected();
-      if (route === "tasks" || document.querySelector('[class*="TasksPanel_taskBoardInfo"]')) {
+      if (!tabButton?.isConnected || !tabPanel?.isConnected) {
+        ensureTabInjected();
+      }
+      if (route === "tasks") {
         ensureImportTasksButton();
       }
       if (pendingPrefill) {

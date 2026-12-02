@@ -1,3 +1,4 @@
+import { walkReactFiber } from "./dom-utils";
 import { decompressFromUTF16 } from "./lz-utf16";
 import type { ActionTypeBuffSources, GameDataAPI, LabyrinthMeta } from "./types";
 import { wsBus } from "./ws-bus";
@@ -637,31 +638,28 @@ class InMemoryGameData implements GameDataAPI {
       return this.cachedCore;
     }
     const el =
-      document.querySelector('[class^="GamePage_gamePage"]') ||
-      document.querySelector('[class*="GamePage_gamePage"]') ||
-      document.querySelector('[class^="GamePage"]');
+      document.querySelector('[class^="GamePage_gamePage"], [class*="GamePage_gamePage"], [class^="GamePage"]');
     if (!el) return null;
-
-    const fiberKey = Reflect.ownKeys(el).find(
-      (k) => typeof k === "string" && (k.startsWith("__reactFiber$") || k.startsWith("__reactInternalInstance$"))
+    const found = walkReactFiber(
+      el,
+      (fiber) => {
+        const sn = fiber.stateNode;
+        if (
+          sn &&
+          typeof sn === "object" &&
+          (sn.state?.character || sn.state?.skillingActionTypeBuffsDict || sn.props?.i18n || sn.handleMoveCharacterActionByOne)
+        ) {
+          return sn;
+        }
+        return null;
+      },
+      24
     );
-    if (!fiberKey) return null;
-
-    let fiber: any = (el as any)[fiberKey];
-    for (let depth = 0; fiber && depth < 24; depth++) {
-      const sn = fiber.stateNode;
-      if (
-        sn &&
-        typeof sn === "object" &&
-        (sn.state?.character || sn.state?.skillingActionTypeBuffsDict || sn.props?.i18n || sn.handleMoveCharacterActionByOne)
-      ) {
-        this.cachedCoreEl = el;
-        this.cachedCore = sn;
-        return sn;
-      }
-      fiber = fiber.return;
+    if (found) {
+      this.cachedCoreEl = el;
+      this.cachedCore = found;
     }
-    return null;
+    return found;
   }
 
   on(event: string, handler: (data?: any) => void): () => void {

@@ -3,7 +3,7 @@ import { i18n } from "./i18n";
 import { getHugunnIconSvg } from "./pixel-theme";
 import { registry } from "./registry";
 import { addStyle } from "./storage";
-import type { FeatureCategory } from "./types";
+import { DOM_SCOPE, type FeatureCategory } from "./types";
 import { HUGUNN_VERSION } from "./version";
 
 declare const GM_registerMenuCommand: ((name: string, fn: () => void) => void) | undefined;
@@ -274,6 +274,7 @@ export function mountSettingsUI(isWorkerActiveFn: () => boolean): void {
   const ensureButton = () => {
     if (!document.body) return;
     let btn = document.getElementById(SETTINGS_BTN_ID) as HTMLButtonElement | null;
+    if (btn && btn.isConnected && !btn.classList.contains("mwi-lite-floating")) return;
     const headerTarget =
       document.querySelector('[class*="Header_totalLevel"]') ||
       document.querySelector('[class*="Header_info"]') ||
@@ -300,7 +301,12 @@ export function mountSettingsUI(isWorkerActiveFn: () => boolean): void {
     }
   };
 
-  domScheduler.registerDomHandler("core-settings-btn", undefined, () => {
-    ensureButton();
-  });
+  domScheduler.registerDomHandler(
+    "core-settings-btn",
+    undefined,
+    () => {
+      ensureButton();
+    },
+    DOM_SCOPE.HEADER
+  );
 }

@@ -1,4 +1,4 @@
-import type { FeatureModule, KernelContext } from "../../core/types";
+import { DOM_SCOPE, type FeatureModule, type KernelContext } from "../../core/types";
 
 const MENU_SEL = '[class*="QueuedActions_queuedActionsEditMenu"]';
 const ROW_SEL = '[class*="QueuedActions_action__"][data-action-id]';
@@ -180,6 +180,7 @@ export function createQueueNextModule(): FeatureModule {
     descriptionEn: "Add a 'Set as Next' button in queue edit menu (1:1 human click -> native queue move)",
     category: "planner",
     defaultEnabled: true,
+    domScope: DOM_SCOPE.MODAL,
 
     init(context) {
       ctx = context;

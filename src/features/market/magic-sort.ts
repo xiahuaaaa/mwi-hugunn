@@ -408,8 +408,9 @@ export function createMagicSortModule(): FeatureModule {
   };
 
   const handlePanel = () => {
-    const panel = document.querySelector(PANEL_SEL);
-    const tbody = document.querySelector(TBODY_SEL);
+    const root = ctx?.domScheduler.getActiveRouteElement() || document;
+    const panel = lastPanelRef?.isConnected ? lastPanelRef : root.querySelector(PANEL_SEL);
+    const tbody = lastTbodyRef?.isConnected ? lastTbodyRef : root.querySelector(TBODY_SEL);
     if (!panel || !tbody) return;
 
     injectControls(panel);

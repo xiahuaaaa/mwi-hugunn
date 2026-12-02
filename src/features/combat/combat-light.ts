@@ -1,4 +1,4 @@
-import type { FeatureModule, KernelContext } from "../../core/types";
+import { DOM_SCOPE, type FeatureModule, type KernelContext } from "../../core/types";
 import {
   AURA_ABILITY_SUFFIXES,
   CombatLuckEngine,
@@ -512,10 +512,19 @@ export function createCombatLightTrackerModule(): FeatureModule {
 
   const renderAll = (): void => {
     if (!ctx) return;
+    const activeRoute = ctx.domScheduler.getActiveRoute();
+    const isCombatRoute = activeRoute === "combat" || activeRoute === "labyrinth";
+    if (!session && !isLabyrinth && !isCombatRoute) {
+      if (document.getElementById(COUNTER_ID)) document.getElementById(COUNTER_ID)?.remove();
+      if (document.getElementById(LOOT_BAR_ID)) {
+        document.getElementById(LOOT_BAR_ID)?.remove();
+        lastBarSignature = "";
+      }
+      return;
+    }
     const isZh = ctx.i18n.isZh();
     const { activeCombat, isDungeon } = resolveActiveCombatContext();
 
-    // 1) Header Battle Counter (#mwi-lite-combat-counter)
     const nameRow = document.querySelector('[class*="Header_actionName"]');
     if (nameRow) {
       const hasCount = isLabyrinth ? labyrinthAttempt > 0 : Boolean(session && session.runCount > 0);
@@ -538,7 +547,14 @@ export function createCombatLightTrackerModule(): FeatureModule {
       }
     }
 
-    // 2) BattlePanel Summary Bar (#mwi-lite-combat-loot-bar)
+    if (!isCombatRoute) {
+      if (document.getElementById(LOOT_BAR_ID)) {
+        document.getElementById(LOOT_BAR_ID)?.remove();
+        lastBarSignature = "";
+      }
+      return;
+    }
+
     const combatPanel =
       document.querySelector('[class*="BattlePanel_"]') || document.querySelector('[class*="CombatPanel_"]');
     if (!combatPanel) {
@@ -623,6 +639,7 @@ export function createCombatLightTrackerModule(): FeatureModule {
     descriptionEn: "Kangkang Luck route with 16-bit pixel HUD & compact modal: FFT luck %, daily net profit and breakdown",
     category: "combat",
     defaultEnabled: true,
+    domScope: DOM_SCOPE.ROUTE | DOM_SCOPE.HEADER | DOM_SCOPE.MODAL,
 
     init(context) {
       ctx = context;
@@ -821,6 +838,8 @@ export function createLoadoutBadgeModule(): FeatureModule {
     descriptionEn: "Overlay +N enhancement level badges on equipment icons in Loadouts panel",
     category: "combat",
     defaultEnabled: true,
+    routes: ["combat", "labyrinth", "production", "tasks", "other"],
+    domScope: DOM_SCOPE.ROUTE,
 
     init(context) {
       ctx = context;
@@ -958,6 +977,7 @@ export function createCombatScoreModule(): FeatureModule {
     descriptionEn: "Show Combat Score breakdown (houses + equipped abilities + gear) on Profile panel",
     category: "combat",
     defaultEnabled: true,
+    domScope: DOM_SCOPE.MODAL,
 
     init(context) {
       ctx = context;

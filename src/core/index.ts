@@ -1,4 +1,5 @@
 export * from "./types";
+export * from "./dom-utils";
 export * from "./lz-utf16";
 export * from "./storage";
 export * from "./ws-bus";
