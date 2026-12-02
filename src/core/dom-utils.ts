@@ -93,6 +93,15 @@ export function resolveSpriteBase(
 }
 
 export function extractItemHridFromUse(root: Element): string | null {
+  const first = root.querySelector('use[href*="items_sprite"]');
+  if (first && !first.closest("[data-mwi-lite]")) {
+    const href = first.getAttribute("href") || "";
+    const hashIdx = href.indexOf("#");
+    if (hashIdx >= 0) {
+      const slug = href.slice(hashIdx + 1).trim();
+      if (slug) return `/items/${slug}`;
+    }
+  }
   const uses = root.querySelectorAll("use");
   let fallback: string | null = null;
   for (let i = 0; i < uses.length; i++) {

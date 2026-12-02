@@ -106,8 +106,8 @@ class FeatureRegistry {
       entry.unregDom = domScheduler.registerDomHandler(
         mod.id,
         mod.routes,
-        (doc, route) => {
-          mod.onDom?.(doc, route);
+        (doc, route, dirty) => {
+          mod.onDom?.(doc, route, dirty);
         },
         mod.domScope
       );
@@ -117,9 +117,7 @@ class FeatureRegistry {
   private stopModule(entry: ActiveEntry): void {
     try {
       entry.unregDom?.();
-    } catch {
-      // Ignore
-    }
+    } catch {}
     entry.unregDom = undefined;
 
     try {

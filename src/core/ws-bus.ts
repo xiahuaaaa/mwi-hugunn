@@ -4,12 +4,8 @@ declare const unsafeWindow: (Window & typeof globalThis) | undefined;
 
 export function getPageWindow(): Window & typeof globalThis {
   try {
-    if (typeof unsafeWindow !== "undefined" && unsafeWindow) {
-      return unsafeWindow;
-    }
-  } catch {
-    // Ignore
-  }
+    if (typeof unsafeWindow !== "undefined" && unsafeWindow) return unsafeWindow;
+  } catch {}
   return window;
 }
 
@@ -35,6 +31,9 @@ const SKIP_DEDUP_TYPES = new Set([
   "loot_opened",
 ]);
 
+const GAME_WS_RE = /(?:api(?:-test)?\.milkywayidle|milkywayidlecn)\.com\/ws/;
+const FAST_TYPE_RE = /^\{\s*"type"\s*:\s*"([^"]+)"/;
+
 class PassiveWsBus implements WsBus {
   private installed = false;
   private listeners = new Map<string, Set<WsHandler>>();
@@ -46,17 +45,13 @@ class PassiveWsBus implements WsBus {
   install(): void {
     if (this.installed) return;
     this.installed = true;
-
     const pageWin = getPageWindow();
     const bus = this;
 
-    // 1) Wrap page WebSocket constructor passively (read-only message listener)
     try {
       const wrapCtor = (OrigWS: typeof WebSocket | undefined) => {
         if (!OrigWS || (OrigWS as any).__mwiLiteWrapped) return OrigWS;
-        const isNative = /\[native code\]/.test(Function.prototype.toString.call(OrigWS));
-        if (!isNative) return OrigWS;
-
+        if (!/\[native code\]/.test(Function.prototype.toString.call(OrigWS))) return OrigWS;
         class LiteWrappedWebSocket extends OrigWS {
           constructor(url: string | URL, protocols?: string | string[]) {
             super(url, protocols);
@@ -66,38 +61,32 @@ class PassiveWsBus implements WsBus {
         (LiteWrappedWebSocket as any).__mwiLiteWrapped = true;
         return LiteWrappedWebSocket;
       };
-
       let currentWS = wrapCtor(pageWin.WebSocket);
       const desc = Object.getOwnPropertyDescriptor(pageWin, "WebSocket");
       if (!desc || desc.configurable) {
         Object.defineProperty(pageWin, "WebSocket", {
           configurable: true,
           enumerable: true,
-          get() {
-            return currentWS;
-          },
-          set(nextWs: typeof WebSocket) {
+          get: () => currentWS,
+          set: (nextWs: typeof WebSocket) => {
             currentWS = wrapCtor(nextWs);
           },
         });
       }
-    } catch {
-      // Fallback handled by MessageEvent.prototype.data hook below
-    }
+    } catch {}
 
-    // 2) Fallback hook on page MessageEvent.prototype.data for pre-existing or already-wrapped sockets
     try {
-      const pageMsgProto = (pageWin.MessageEvent || MessageEvent).prototype;
-      const dataDesc = Object.getOwnPropertyDescriptor(pageMsgProto, "data");
+      const proto = (pageWin.MessageEvent || MessageEvent).prototype;
+      const dataDesc = Object.getOwnPropertyDescriptor(proto, "data");
       if (dataDesc && typeof dataDesc.get === "function") {
         const originalGet = dataDesc.get;
-        Object.defineProperty(pageMsgProto, "data", {
+        Object.defineProperty(proto, "data", {
           configurable: true,
           enumerable: dataDesc.enumerable ?? true,
           get() {
             const msg = originalGet.call(this);
             const target = (this as MessageEvent).currentTarget;
-            if (target && bus.isGameSocket(target as WebSocket) && !bus.seenEvents.has(this)) {
+            if (target && bus.isGameSocket(target) && !bus.seenEvents.has(this)) {
               bus.seenEvents.add(this);
               bus.handleRawMessage(msg);
             }
@@ -105,17 +94,14 @@ class PassiveWsBus implements WsBus {
           },
         });
       }
-    } catch {
-      // Ignore if non-configurable
-    }
+    } catch {}
   }
 
   private attachSocket(socket: WebSocket): void {
     if ((socket as any).__mwiLiteAttached) return;
     (socket as any).__mwiLiteAttached = true;
     socket.addEventListener("message", (ev: MessageEvent) => {
-      if (!this.isGameSocket(socket)) return;
-      if (this.seenEvents.has(ev)) return;
+      if (!this.isGameSocket(socket) || this.seenEvents.has(ev)) return;
       this.seenEvents.add(ev);
       this.handleRawMessage(ev.data);
     });
@@ -123,18 +109,22 @@ class PassiveWsBus implements WsBus {
 
   private isGameSocket(socket: unknown): boolean {
     const url = (socket as WebSocket | null)?.url;
-    if (!url || typeof url !== "string") return false;
-    return (
-      url.includes("api.milkywayidle.com/ws") ||
-      url.includes("api-test.milkywayidle.com/ws") ||
-      url.includes("milkywayidlecn.com/ws")
-    );
+    return typeof url === "string" && GAME_WS_RE.test(url);
   }
 
   private handleRawMessage(raw: unknown): void {
     if (typeof raw !== "string" || raw.length < 2 || raw[0] !== "{") return;
 
-    // Fast type pre-check before duplicate filtering
+    this.messageCount++;
+
+    if (this.anyListeners.size === 0) {
+      const m = FAST_TYPE_RE.exec(raw.slice(0, 96));
+      if (m) {
+        const fastSet = this.listeners.get(m[1]);
+        if (!fastSet || fastSet.size === 0) return;
+      }
+    }
+
     let parsed: any;
     try {
       parsed = JSON.parse(raw);
@@ -145,8 +135,11 @@ class PassiveWsBus implements WsBus {
     const msgType = parsed?.type;
     if (typeof msgType !== "string" || !msgType) return;
 
+    const set = this.listeners.get(msgType);
+    if (!set?.size && this.anyListeners.size === 0) return;
+
     if (!SKIP_DEDUP_TYPES.has(msgType)) {
-      const hash = raw.slice(0, 110) + ":" + raw.length;
+      const hash = `${raw.slice(0, 110)}:${raw.length}`;
       const now = Date.now();
       const prev = this.recentHashes.get(hash);
       if (prev && now - prev < 500) return;
@@ -158,9 +151,6 @@ class PassiveWsBus implements WsBus {
       }
     }
 
-    this.messageCount++;
-
-    const set = this.listeners.get(msgType);
     if (set) {
       for (const fn of set) {
         try {
@@ -170,7 +160,6 @@ class PassiveWsBus implements WsBus {
         }
       }
     }
-
     for (const fn of this.anyListeners) {
       try {
         fn(parsed, msgType);
@@ -187,7 +176,10 @@ class PassiveWsBus implements WsBus {
       this.listeners.set(messageType, set);
     }
     set.add(handler);
-    return () => set?.delete(handler);
+    return () => {
+      set!.delete(handler);
+      if (set!.size === 0) this.listeners.delete(messageType);
+    };
   }
 
   onAny(handler: WsHandler): () => void {

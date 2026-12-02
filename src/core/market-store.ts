@@ -18,7 +18,6 @@ const MARKET_API_FALLBACK_URLS = [
 ];
 const Q7_API_HOST = "https://q7.nainai.eu.org";
 const DB_NAME = "MWILiteMarketDB";
-const DB_VERSION = 1;
 const STORE_PRICES = "prices";
 const STORE_VOLUME = "volume";
 const PRICES_TTL_MS = 30 * 60 * 1000;
@@ -31,17 +30,15 @@ function getMarketApiUrls(): string[] {
     if ((protocol === "https:" || protocol === "http:") && hostname.includes("milkywayidle")) {
       urls.push(`${origin}/game_data/marketplace.json`);
     }
-  } catch {
-    // Ignore non-browser contexts
-  }
+  } catch {}
   for (const fallback of MARKET_API_FALLBACK_URLS) {
     if (!urls.includes(fallback)) urls.push(fallback);
   }
   return urls;
 }
 
-function isValidMarketData(marketData: unknown): marketData is Record<string, Record<string, { a: number; b: number }>> {
-  return !!marketData && typeof marketData === "object" && Object.keys(marketData).length > 0;
+function isValidMarketData(data: unknown): data is Record<string, Record<string, { a: number; b: number }>> {
+  return !!data && typeof data === "object" && Object.keys(data).length > 0;
 }
 
 function normalizePrice(val: unknown): number | null {
@@ -49,10 +46,8 @@ function normalizePrice(val: unknown): number | null {
 }
 
 async function requestJson(url: string, timeoutMs = 8000): Promise<any> {
-  // Prefer GM_xmlhttpRequest for cross-origin endpoints (e.g. q7) when running inside Tampermonkey
-  const isCrossOrigin = !url.startsWith(location.origin);
-  if (isCrossOrigin && typeof GM_xmlhttpRequest === "function") {
-    return await new Promise((resolve, reject) => {
+  if (!url.startsWith(location.origin) && typeof GM_xmlhttpRequest === "function") {
+    return new Promise((resolve, reject) => {
       GM_xmlhttpRequest({
         method: "GET",
         url,
@@ -64,16 +59,13 @@ async function requestJson(url: string, timeoutMs = 8000): Promise<any> {
             } catch (err) {
               reject(err);
             }
-          } else {
-            reject(new Error(`HTTP ${res.status}`));
-          }
+          } else reject(new Error(`HTTP ${res.status}`));
         },
         onerror: (err) => reject(err || new Error("GM_xmlhttpRequest error")),
         ontimeout: () => reject(new Error("GM_xmlhttpRequest timeout")),
       });
     });
   }
-
   const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
   const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
   try {
@@ -82,6 +74,13 @@ async function requestJson(url: string, timeoutMs = 8000): Promise<any> {
     return await res.json();
   } finally {
     if (timer) clearTimeout(timer);
+  }
+}
+
+function evictOldest<K, V>(map: Map<K, V>, max: number): void {
+  if (map.size > max) {
+    const k = map.keys().next().value;
+    if (k !== undefined) map.delete(k);
   }
 }
 
@@ -106,11 +105,9 @@ class LiteMarketStore implements MarketStore {
       const itemHrid = data?.marketItemOrderBooks?.itemHrid;
       const orderBooks = data?.marketItemOrderBooks?.orderBooks;
       if (!itemHrid || !orderBooks) return;
-
       const entries: Array<[string, any]> = Array.isArray(orderBooks)
         ? orderBooks.map((ob, idx) => [String(idx), ob])
         : Object.entries(orderBooks);
-
       const now = Date.now();
       for (const [enhKey, ob] of entries) {
         if (!ob) continue;
@@ -118,39 +115,29 @@ class LiteMarketStore implements MarketStore {
         const bids = Array.isArray(ob.bids) ? ob.bids : [];
         const key = `${itemHrid}:${enhKey}`;
         this.orderBookCache.set(key, { asks, bids });
-        if (this.orderBookCache.size > 400) {
-          const oldest = this.orderBookCache.keys().next().value;
-          if (oldest) this.orderBookCache.delete(oldest);
-        }
-
-        const bestAsk = asks.length > 0 && typeof asks[0]?.price === "number" ? asks[0].price : null;
-        const bestBid = bids.length > 0 && typeof bids[0]?.price === "number" ? bids[0].price : null;
-        this.livePricePatches.set(key, { ask: bestAsk, bid: bestBid, ts: now });
+        evictOldest(this.orderBookCache, 400);
+        this.livePricePatches.set(key, {
+          ask: typeof asks[0]?.price === "number" ? asks[0].price : null,
+          bid: typeof bids[0]?.price === "number" ? bids[0].price : null,
+          ts: now,
+        });
       }
       this.notify();
     });
 
-    // Warm up prices lazily from IndexedDB / network
     void this.ensurePricesLoaded(false);
   }
 
   private openDB(): Promise<IDBDatabase | null> {
     if (this.dbPromise) return this.dbPromise;
-    if (typeof indexedDB === "undefined") {
-      this.dbPromise = Promise.resolve(null);
-      return this.dbPromise;
-    }
-
+    if (typeof indexedDB === "undefined") return (this.dbPromise = Promise.resolve(null));
     this.dbPromise = new Promise((resolve) => {
       try {
-        const req = indexedDB.open(DB_NAME, DB_VERSION);
+        const req = indexedDB.open(DB_NAME, 1);
         req.onupgradeneeded = () => {
           const db = req.result;
-          if (!db.objectStoreNames.contains(STORE_PRICES)) {
-            db.createObjectStore(STORE_PRICES, { keyPath: "key" });
-          }
-          if (!db.objectStoreNames.contains(STORE_VOLUME)) {
-            db.createObjectStore(STORE_VOLUME, { keyPath: "key" });
+          for (const name of [STORE_PRICES, STORE_VOLUME]) {
+            if (!db.objectStoreNames.contains(name)) db.createObjectStore(name, { keyPath: "key" });
           }
         };
         req.onsuccess = () => resolve(req.result);
@@ -165,10 +152,9 @@ class LiteMarketStore implements MarketStore {
   private async idbGet<T = any>(storeName: string, key: string): Promise<T | null> {
     const db = await this.openDB();
     if (!db) return null;
-    return await new Promise((resolve) => {
+    return new Promise((resolve) => {
       try {
-        const tx = db.transaction([storeName], "readonly");
-        const req = tx.objectStore(storeName).get(key);
+        const req = db.transaction([storeName], "readonly").objectStore(storeName).get(key);
         req.onsuccess = () => resolve((req.result as T) ?? null);
         req.onerror = () => resolve(null);
       } catch {
@@ -184,51 +170,32 @@ class LiteMarketStore implements MarketStore {
       try {
         const tx = db.transaction([storeName], "readwrite");
         tx.objectStore(storeName).put(record);
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => resolve();
+        tx.oncomplete = tx.onerror = () => resolve();
       } catch {
         resolve();
       }
     });
-
-    // Lazy eviction on write every 25 writes (no setInterval)
     if (storeName === STORE_VOLUME && ++this.writeCount % 25 === 0) {
-      this.evictExpiredVolume(db);
-    }
-  }
-
-  private evictExpiredVolume(db: IDBDatabase): void {
-    try {
-      const tx = db.transaction([STORE_VOLUME], "readwrite");
-      const store = tx.objectStore(STORE_VOLUME);
-      const req = store.openCursor();
-      const cutoff = Date.now() - VOLUME_TTL_MS * 3;
-      req.onsuccess = () => {
-        const cursor = req.result;
-        if (!cursor) return;
-        if ((cursor.value?.ts || 0) < cutoff) {
-          cursor.delete();
-        }
-        cursor.continue();
-      };
-    } catch {
-      // Ignore
+      try {
+        const cutoff = Date.now() - VOLUME_TTL_MS * 3;
+        const req = db.transaction([STORE_VOLUME], "readwrite").objectStore(STORE_VOLUME).openCursor();
+        req.onsuccess = () => {
+          const cursor = req.result;
+          if (!cursor) return;
+          if ((cursor.value?.ts || 0) < cutoff) cursor.delete();
+          cursor.continue();
+        };
+      } catch {}
     }
   }
 
   async ensurePricesLoaded(force = false): Promise<boolean> {
-    if (!force && this.marketData && Date.now() - this.lastFetchTs < PRICES_TTL_MS) {
-      return true;
-    }
+    if (!force && this.marketData && Date.now() - this.lastFetchTs < PRICES_TTL_MS) return true;
     if (this.loadingPrices) return this.loadingPrices;
-
     this.loadingPrices = (async () => {
       try {
         if (!force) {
-          const cached = await this.idbGet<{ key: string; marketData: any; fetchedAt: number }>(
-            STORE_PRICES,
-            "snapshot"
-          );
+          const cached = await this.idbGet<{ marketData: any; fetchedAt: number }>(STORE_PRICES, "snapshot");
           if (isValidMarketData(cached?.marketData) && Date.now() - cached.fetchedAt < PRICES_TTL_MS) {
             this.marketData = cached.marketData;
             this.lastFetchTs = cached.fetchedAt;
@@ -236,7 +203,6 @@ class LiteMarketStore implements MarketStore {
             return true;
           }
         }
-
         for (const url of getMarketApiUrls()) {
           try {
             const data = await requestJson(url, 7000);
@@ -252,12 +218,8 @@ class LiteMarketStore implements MarketStore {
               this.notify();
               return true;
             }
-          } catch {
-            // Try next candidate URL
-          }
+          } catch {}
         }
-      } catch {
-        // Fallback below
       } finally {
         if (!this.marketData) {
           const stale = await this.idbGet<{ marketData: any; fetchedAt: number }>(STORE_PRICES, "snapshot");
@@ -271,7 +233,6 @@ class LiteMarketStore implements MarketStore {
       }
       return this.marketData !== null;
     })();
-
     return this.loadingPrices;
   }
 
@@ -281,18 +242,10 @@ class LiteMarketStore implements MarketStore {
 
   getPrice(itemHrid: string, enhancementLevel = 0): MarketPriceEntry | null {
     if (!itemHrid) return null;
-    const key = `${itemHrid}:${enhancementLevel}`;
-    const patch = this.livePricePatches.get(key);
-    if (patch && patch.ts >= this.lastFetchTs) {
-      return { ask: patch.ask, bid: patch.bid };
-    }
-
+    const patch = this.livePricePatches.get(`${itemHrid}:${enhancementLevel}`);
+    if (patch && patch.ts >= this.lastFetchTs) return { ask: patch.ask, bid: patch.bid };
     const entry = this.marketData?.[itemHrid]?.[String(enhancementLevel)];
-    if (!entry) return null;
-    return {
-      ask: normalizePrice(entry.a),
-      bid: normalizePrice(entry.b),
-    };
+    return entry ? { ask: normalizePrice(entry.a), bid: normalizePrice(entry.b) } : null;
   }
 
   getOrderBook(itemHrid: string, enhancementLevel = 0): { asks: any[]; bids: any[] } | null {
@@ -303,44 +256,32 @@ class LiteMarketStore implements MarketStore {
     if (!itemHrid || itemHrid === "/items/") return null;
     const key = `${itemHrid}:${enhancementLevel}`;
     const mem = this.volumeMemCache.get(key);
-    if (mem && Date.now() - mem.ts < VOLUME_TTL_MS) {
-      return mem.stats;
-    }
-
+    if (mem && Date.now() - mem.ts < VOLUME_TTL_MS) return mem.stats;
     const inflight = this.volumePending.get(key);
     if (inflight) return inflight;
 
     const promise = (async (): Promise<MarketVolumeStats | null> => {
       try {
-        const cached = await this.idbGet<{ key: string; rows: any[]; ts: number }>(STORE_VOLUME, key);
+        const cached = await this.idbGet<{ rows: any[]; ts: number }>(STORE_VOLUME, key);
         let rows: any[] | null = null;
         if (cached && Array.isArray(cached.rows) && Date.now() - cached.ts < VOLUME_TTL_MS) {
           rows = cached.rows;
         } else {
-          const url = `${Q7_API_HOST}/api/market/history?item_id=${encodeURIComponent(itemHrid)}&variant=${enhancementLevel}&days=7`;
-          const raw = await requestJson(url, 6000);
-          if (Array.isArray(raw)) {
-            rows = raw;
-          } else if (raw && typeof raw === "object") {
-            if (Array.isArray(raw[itemHrid])) {
-              rows = raw[itemHrid];
-            } else {
-              const firstArr = Object.values(raw).find((v) => Array.isArray(v));
-              rows = Array.isArray(firstArr) ? firstArr : [];
-            }
+          const raw = await requestJson(
+            `${Q7_API_HOST}/api/market/history?item_id=${encodeURIComponent(itemHrid)}&variant=${enhancementLevel}&days=7`,
+            6000
+          );
+          if (Array.isArray(raw)) rows = raw;
+          else if (raw && typeof raw === "object") {
+            const first = Array.isArray(raw[itemHrid]) ? raw[itemHrid] : Object.values(raw).find(Array.isArray);
+            rows = Array.isArray(first) ? first : [];
           }
-          if (rows && rows.length > 0) {
-            void this.idbSet(STORE_VOLUME, { key, rows, ts: Date.now() });
-          }
+          if (rows?.length) void this.idbSet(STORE_VOLUME, { key, rows, ts: Date.now() });
         }
-
         if (!rows) return null;
         const stats = this.computeVolumeStats(itemHrid, enhancementLevel, rows);
         this.volumeMemCache.set(key, { stats, ts: Date.now() });
-        if (this.volumeMemCache.size > 200) {
-          const oldest = this.volumeMemCache.keys().next().value;
-          if (oldest) this.volumeMemCache.delete(oldest);
-        }
+        evictOldest(this.volumeMemCache, 200);
         return stats;
       } catch {
         return null;
@@ -348,7 +289,6 @@ class LiteMarketStore implements MarketStore {
         this.volumePending.delete(key);
       }
     })();
-
     this.volumePending.set(key, promise);
     return promise;
   }
@@ -366,33 +306,37 @@ class LiteMarketStore implements MarketStore {
       let pv = 0;
       let buyVolume = 0;
       let sellVolume = 0;
-
       const hourly = new Map<number, typeof slice>();
+      const priceList: Array<{ price: number; volume: number }> = [];
+
       for (const r of slice) {
         volume += r.v;
         pv += r.p * r.v;
+        if (r.p > 0) priceList.push({ price: r.p, volume: r.v });
         const hr = Math.floor(r.time / 3600);
         const list = hourly.get(hr);
         if (list) list.push(r);
         else hourly.set(hr, [r]);
       }
 
-      const sortedHrs = Array.from(hourly.keys()).sort((a, b) => a - b);
       let prevAsk = 0;
       let prevBid = 0;
-      for (const hr of sortedHrs) {
+      for (const hr of Array.from(hourly.keys()).sort((a, b) => a - b)) {
         const hrRows = hourly.get(hr)!;
-        const asks = hrRows.map((x) => x.a || 0).filter((a) => a > 0);
-        const bids = hrRows.map((x) => x.b || 0).filter((b) => b > 0);
-        const avgAsk = asks.length ? asks.reduce((s, x) => s + x, 0) / asks.length : prevAsk;
-        const avgBid = bids.length ? bids.reduce((s, x) => s + x, 0) / bids.length : prevBid;
-
+        let askSum = 0;
+        let askN = 0;
+        let bidSum = 0;
+        let bidN = 0;
+        for (const x of hrRows) {
+          if ((x.a || 0) > 0) { askSum += x.a!; askN++; }
+          if ((x.b || 0) > 0) { bidSum += x.b!; bidN++; }
+        }
+        const avgAsk = askN ? askSum / askN : prevAsk;
+        const avgBid = bidN ? bidSum / bidN : prevBid;
         for (const r of hrRows) {
-          if ((avgAsk > 0 && r.p >= avgAsk) || (prevAsk > 0 && r.p >= prevAsk)) {
-            buyVolume += r.v;
-          } else if ((avgBid > 0 && r.p <= avgBid) || (prevBid > 0 && r.p <= prevBid)) {
-            sellVolume += r.v;
-          } else if (avgAsk > avgBid && avgBid > 0) {
+          if ((avgAsk > 0 && r.p >= avgAsk) || (prevAsk > 0 && r.p >= prevAsk)) buyVolume += r.v;
+          else if ((avgBid > 0 && r.p <= avgBid) || (prevBid > 0 && r.p <= prevBid)) sellVolume += r.v;
+          else if (avgAsk > avgBid && avgBid > 0) {
             const ratio = Math.max(0, Math.min(1, (r.p - avgBid) / (avgAsk - avgBid)));
             buyVolume += r.v * ratio;
             sellVolume += r.v * (1 - ratio);
@@ -405,17 +349,10 @@ class LiteMarketStore implements MarketStore {
         if (avgBid > 0) prevBid = avgBid;
       }
 
-      // Volume-weighted median & min/max within this window
-      const priceList: Array<{ price: number; volume: number }> = [];
-      for (const r of slice) {
-        if (r.v > 0 && r.p > 0) {
-          priceList.push({ price: r.p, volume: r.v });
-        }
-      }
       priceList.sort((a, b) => a.price - b.price);
       let medianPrice = 0;
-      const midVol = volume / 2;
       let accum = 0;
+      const midVol = volume / 2;
       for (const entry of priceList) {
         accum += entry.volume;
         if (accum >= midVol) {
@@ -423,21 +360,25 @@ class LiteMarketStore implements MarketStore {
           break;
         }
       }
-      const winMin = priceList.length ? this.roundLegalPrice(priceList[0].price, "down") : 0;
-      const winMax = priceList.length ? this.roundLegalPrice(priceList[priceList.length - 1].price, "up") : 0;
-
       return {
         volume,
         avgPrice: volume > 0 ? pv / volume : 0,
         medianPrice,
         buyVolume: Math.round(buyVolume),
         sellVolume: Math.round(sellVolume),
-        minPrice: winMin,
-        maxPrice: winMax,
+        minPrice: priceList.length ? this.roundLegalPrice(priceList[0].price, "down") : 0,
+        maxPrice: priceList.length ? this.roundLegalPrice(priceList[priceList.length - 1].price, "up") : 0,
       };
     };
 
-    const validPrices = rows.map((r) => r.p).filter((p) => typeof p === "number" && p > 0);
+    let minP = Infinity;
+    let maxP = 0;
+    for (const r of rows) {
+      if (typeof r.p === "number" && r.p > 0) {
+        if (r.p < minP) minP = r.p;
+        if (r.p > maxP) maxP = r.p;
+      }
+    }
     return {
       itemHrid,
       enhancementLevel,
@@ -445,8 +386,8 @@ class LiteMarketStore implements MarketStore {
       d1: calcWindow(1),
       d3: calcWindow(3),
       d5: calcWindow(5),
-      minPrice: validPrices.length ? this.roundLegalPrice(Math.min(...validPrices), "down") : 0,
-      maxPrice: validPrices.length ? this.roundLegalPrice(Math.max(...validPrices), "up") : 0,
+      minPrice: minP < Infinity ? this.roundLegalPrice(minP, "down") : 0,
+      maxPrice: maxP > 0 ? this.roundLegalPrice(maxP, "up") : 0,
     };
   }
 
@@ -456,12 +397,8 @@ class LiteMarketStore implements MarketStore {
     const text = String(p);
     const digits = text.length;
     const lead = text[0];
-    if (lead === "1" || lead === "2") {
-      return digits >= 4 ? 5 * Math.pow(10, digits - 4) : 1;
-    }
-    if (lead === "3" || lead === "4") {
-      return digits >= 3 ? Math.pow(10, digits - 3) : 1;
-    }
+    if (lead === "1" || lead === "2") return digits >= 4 ? 5 * Math.pow(10, digits - 4) : 1;
+    if (lead === "3" || lead === "4") return digits >= 3 ? Math.pow(10, digits - 3) : 1;
     return digits >= 3 ? 2 * Math.pow(10, digits - 3) : 1;
   }
 
@@ -479,18 +416,12 @@ class LiteMarketStore implements MarketStore {
     let cur = this.roundLegalPrice(price, deltaSteps >= 0 ? "up" : "down");
     const steps = Math.abs(Math.trunc(deltaSteps));
     const dir = deltaSteps >= 0 ? 1 : -1;
-
     for (let i = 0; i < steps; i++) {
-      if (dir > 0) {
-        cur += this.getPriceStepAt(cur);
-      } else {
-        if (cur <= 1) {
-          cur = 1;
-          break;
-        }
-        const downCandidate = cur - 1;
-        const step = this.getPriceStepAt(downCandidate);
-        cur = Math.max(1, downCandidate - (downCandidate % step));
+      if (dir > 0) cur += this.getPriceStepAt(cur);
+      else if (cur <= 1) { cur = 1; break; }
+      else {
+        const down = cur - 1;
+        cur = Math.max(1, down - (down % this.getPriceStepAt(down)));
       }
     }
     return Math.max(1, cur);

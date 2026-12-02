@@ -5,7 +5,7 @@ interface DomTask {
   id: string;
   routes?: PanelRoute[];
   scope: number;
-  cb: (doc: Document, route: PanelRoute) => void;
+  cb: (doc: Document, route: PanelRoute, dirty: number) => void;
 }
 
 const ROUTE_SELECTORS: ReadonlyArray<[PanelRoute, string]> = [
@@ -170,7 +170,7 @@ class SingleRafDomScheduler implements DomScheduler {
   registerDomHandler(
     id: string,
     routes: PanelRoute[] | undefined,
-    cb: (doc: Document, route: PanelRoute) => void,
+    cb: (doc: Document, route: PanelRoute, dirty?: number) => void,
     scope: number = DOM_SCOPE.ROUTE
   ): () => void {
     this.tasks.set(id, { id, routes, scope, cb });
@@ -245,7 +245,7 @@ class SingleRafDomScheduler implements DomScheduler {
       if (task.routes && !task.routes.includes(nextRoute)) continue;
       if ((task.scope & dirty) === 0) continue;
       try {
-        task.cb(document, nextRoute);
+        task.cb(document, nextRoute, dirty);
       } catch (err) {
         console.error(`[MWI Lite domScheduler] task error (${task.id}):`, err);
       }

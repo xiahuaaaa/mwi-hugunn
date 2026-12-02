@@ -139,7 +139,7 @@ export interface DomScheduler {
   registerDomHandler(
     id: string,
     routes: PanelRoute[] | undefined,
-    cb: (doc: Document, route: PanelRoute) => void,
+    cb: (doc: Document, route: PanelRoute, dirty?: number) => void,
     scope?: number
   ): () => void;
   onRouteChange(cb: (route: PanelRoute, prevRoute: PanelRoute) => void): () => void;
@@ -169,5 +169,5 @@ export interface FeatureModule {
   routes?: PanelRoute[];
   domScope?: number;
   init(ctx: KernelContext): void | (() => void);
-  onDom?(doc: Document, route: PanelRoute): void;
+  onDom?(doc: Document, route: PanelRoute, dirty?: number): void;
 }

@@ -26,18 +26,12 @@ export const storage: StorageAPI = {
           return raw as T;
         }
       }
-    } catch {
-      // Fallback to localStorage below
-    }
+    } catch {}
 
     try {
       const ls = localStorage.getItem(LS_PREFIX + key);
-      if (ls !== null) {
-        return JSON.parse(ls) as T;
-      }
-    } catch {
-      // Ignore parse/storage errors
-    }
+      if (ls !== null) return JSON.parse(ls) as T;
+    } catch {}
     return fallback;
   },
 
@@ -53,30 +47,20 @@ export const storage: StorageAPI = {
         GM_setValue(key, serialized);
         return;
       }
-    } catch {
-      // Fallback to localStorage
-    }
+    } catch {}
 
     try {
       localStorage.setItem(LS_PREFIX + key, JSON.stringify(value));
-    } catch {
-      // Ignore quota errors
-    }
+    } catch {}
   },
 
   del(key: string): void {
     try {
-      if (typeof GM_deleteValue === "function") {
-        GM_deleteValue(key);
-      }
-    } catch {
-      // Ignore
-    }
+      if (typeof GM_deleteValue === "function") GM_deleteValue(key);
+    } catch {}
     try {
       localStorage.removeItem(LS_PREFIX + key);
-    } catch {
-      // Ignore
-    }
+    } catch {}
   },
 };
 

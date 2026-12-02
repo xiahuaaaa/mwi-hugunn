@@ -3,20 +3,14 @@ import { decompressFromUTF16 } from "./lz-utf16";
 import type { ActionTypeBuffSources, GameDataAPI, LabyrinthMeta } from "./types";
 import { wsBus } from "./ws-bus";
 
-function mergeMarketListings(currentListings: any[] = [], updatedListings: any[] = []): any[] {
-  if (!updatedListings.length) return [...currentListings];
+function mergeMarketListings(cur: any[] = [], upd: any[] = []): any[] {
+  if (!upd.length) return [...cur];
   const map = new Map<number | string, any>();
-  for (const item of currentListings) {
-    if (item && item.id != null) map.set(item.id, item);
-  }
-  for (const item of updatedListings) {
-    if (!item || item.id == null) continue;
-    map.set(item.id, item);
-  }
+  for (const l of cur) if (l?.id != null) map.set(l.id, l);
+  for (const l of upd) if (l?.id != null) map.set(l.id, l);
   const merged: any[] = [];
   for (const l of map.values()) {
-    if (!l) continue;
-    if (l.status === "/market_listing_status/cancelled" || l.status === "/market_listing_status/expired") continue;
+    if (!l || l.status === "/market_listing_status/cancelled" || l.status === "/market_listing_status/expired") continue;
     if (l.status === "/market_listing_status/filled" && (l.unclaimedCoinCount || 0) <= 0 && (l.unclaimedItemCount || 0) <= 0) {
       continue;
     }
@@ -24,6 +18,47 @@ function mergeMarketListings(currentListings: any[] = [], updatedListings: any[]
   }
   return merged;
 }
+
+function patchItems(target: any[], delta: any[]): void {
+  for (const item of delta) {
+    const idx = target.findIndex((i) => i.id === item.id);
+    if (idx !== -1) {
+      if (item.count === 0) target.splice(idx, 1);
+      else target[idx] = { ...target[idx], ...item };
+    } else if (item.count > 0) {
+      target.push(item);
+    }
+  }
+}
+
+function readCoreArray(st: any, mapKey: string, arrKey?: string): any[] {
+  if (st?.[mapKey] instanceof Map) return Array.from(st[mapKey].values());
+  return arrKey && Array.isArray(st?.[arrKey]) ? st[arrKey] : [];
+}
+
+function extractSkipThresholds(setting: Record<string, any> | null | undefined): Record<string, number> {
+  const out: Record<string, number> = {};
+  if (!setting || typeof setting !== "object") return out;
+  for (const [k, v] of Object.entries(setting)) {
+    if (!k.startsWith("labyrinthSkip") || typeof v !== "number" || !Number.isFinite(v)) continue;
+    const snake = k
+      .slice("labyrinthSkip".length)
+      .replace(/([A-Z])/g, "_$1")
+      .replace(/^_/, "")
+      .toLowerCase();
+    if (snake) out[snake] = v;
+  }
+  return out;
+}
+
+const BUFF_EVENTS: ReadonlyArray<[string, string, keyof InMemoryGameData, boolean?]> = [
+  ["personal_buffs_updated", "personalActionTypeBuffsMap", "personalBuffs", true],
+  ["moo_pass_buffs_updated", "mooPassActionTypeBuffsMap", "mooPassBuffs"],
+  ["community_buffs_updated", "communityActionTypeBuffsMap", "communityBuffs"],
+  ["guild_buffs_updated", "guildActionTypeBuffsMap", "guildActionBuffs"],
+  ["achievement_buffs_updated", "achievementActionTypeBuffsMap", "achievementBuffs"],
+  ["consumable_buffs_updated", "consumableActionTypeBuffsMap", "consumableBuffs"],
+];
 
 class InMemoryGameData implements GameDataAPI {
   private initialized = false;
@@ -38,14 +73,14 @@ class InMemoryGameData implements GameDataAPI {
   private characterAbilities: any[] = [];
   private abilityCombatTriggersMap: Record<string, any> = {};
   private drinkSlotsMap = new Map<string, any[]>();
-  private personalBuffs: Record<string, any> = {};
-  private guildActionBuffs: Record<string, any[]> = {};
-  private mooPassBuffs: Record<string, any[]> = {};
-  private communityBuffs: Record<string, any[]> = {};
-  private houseBuffs: Record<string, any[]> = {};
-  private achievementBuffs: Record<string, any[]> = {};
-  private consumableBuffs: Record<string, any[]> = {};
-  private equipmentBuffs: Record<string, any[]> = {};
+  personalBuffs: Record<string, any> = {};
+  guildActionBuffs: Record<string, any[]> = {};
+  mooPassBuffs: Record<string, any[]> = {};
+  communityBuffs: Record<string, any[]> = {};
+  houseBuffs: Record<string, any[]> = {};
+  achievementBuffs: Record<string, any[]> = {};
+  consumableBuffs: Record<string, any[]> = {};
+  equipmentBuffs: Record<string, any[]> = {};
   private equipmentTaskActionBuffs: any[] = [];
   private characterLoadouts: Record<string, any> = {};
   private hasInitCharBuffs = false;
@@ -60,15 +95,15 @@ class InMemoryGameData implements GameDataAPI {
   private listeners = new Map<string, Set<(data?: any) => void>>();
   private cachedCore: any | null = null;
   private cachedCoreEl: Element | null = null;
+  private lastCoreMissTs = 0;
 
   init(): void {
     if (this.initialized) return;
     this.initialized = true;
-
     this.tryDecodeLocalInitClientData();
 
     wsBus.on("init_client_data", (data) => {
-      if (data && data.itemDetailMap) {
+      if (data?.itemDetailMap) {
         this.clientData = data;
         this.emit("client_data_ready", data);
       }
@@ -86,11 +121,8 @@ class InMemoryGameData implements GameDataAPI {
 
       this.houseRooms.clear();
       if (data.characterHouseRoomMap) {
-        for (const [hrid, val] of Object.entries(data.characterHouseRoomMap)) {
-          this.houseRooms.set(hrid, val);
-        }
+        for (const [k, v] of Object.entries(data.characterHouseRoomMap)) this.houseRooms.set(k, v);
       }
-
       this.drinkSlotsMap.clear();
       if (data.actionTypeDrinkSlotsMap) {
         for (const [k, v] of Object.entries(data.actionTypeDrinkSlotsMap)) {
@@ -106,24 +138,18 @@ class InMemoryGameData implements GameDataAPI {
       this.achievementBuffs = data.achievementActionTypeBuffsMap || {};
       this.consumableBuffs = data.consumableActionTypeBuffsMap || {};
       this.equipmentBuffs = data.equipmentActionTypeBuffsMap || {};
-      this.equipmentTaskActionBuffs = Array.isArray(data.equipmentTaskActionBuffs)
-        ? data.equipmentTaskActionBuffs
-        : [];
+      this.equipmentTaskActionBuffs = Array.isArray(data.equipmentTaskActionBuffs) ? data.equipmentTaskActionBuffs : [];
       this.characterLoadouts = data.characterLoadoutMap || {};
       this.hasInitCharBuffs = true;
 
       this.labyrinthData = data.labyrinth ?? null;
-      this.labyrinthPathCap = 0;
+      this.labyrinthPathCap = Number(data.characterInfo?.labyrinthPathCap) || 0;
       this.labyrinthMaxAttempts = 0;
       this.labyrinthFullAutoFloor = 0;
       this.labyrinthSkipThresholds = {};
       this.hasLabyrinthSetting = false;
       this.labyrinthRev++;
-      const cap = data.characterInfo?.labyrinthPathCap;
-      if (typeof cap === "number" && cap > 0) this.labyrinthPathCap = cap;
-      if (data.characterSetting) {
-        this.applyLabyrinthSetting(data.characterSetting);
-      }
+      if (data.characterSetting) this.applyLabyrinthSetting(data.characterSetting);
 
       this.tryDecodeLocalInitClientData();
       this.emit("character_initialized", data);
@@ -131,11 +157,9 @@ class InMemoryGameData implements GameDataAPI {
 
     wsBus.on("actions_updated", (data) => {
       if (this.characterData && Array.isArray(data?.endCharacterActions)) {
-        for (const action of data.endCharacterActions) {
-          this.characterActions = this.characterActions.filter((a) => a.id !== action.id);
-          if (action.isDone === false) {
-            this.characterActions.push(action);
-          }
+        for (const act of data.endCharacterActions) {
+          this.characterActions = this.characterActions.filter((a) => a.id !== act.id);
+          if (act.isDone === false) this.characterActions.push(act);
         }
       }
       this.emit("actions_updated", data);
@@ -143,53 +167,24 @@ class InMemoryGameData implements GameDataAPI {
 
     wsBus.on("action_completed", (data) => {
       if (this.characterData) {
-        const action = data?.endCharacterAction;
-        if (action && action.isDone === false) {
-          const idx = this.characterActions.findIndex((a) => a.id === action.id);
-          if (idx !== -1) this.characterActions[idx] = action;
+        const act = data?.endCharacterAction;
+        if (act && act.isDone === false) {
+          const idx = this.characterActions.findIndex((a) => a.id === act.id);
+          if (idx !== -1) this.characterActions[idx] = act;
         }
-
-        if (Array.isArray(data?.endCharacterItems)) {
-          for (const endItem of data.endCharacterItems) {
-            const idx = this.characterItems.findIndex((i) => i.id === endItem.id);
-            if (idx !== -1) {
-              if (endItem.count === 0) this.characterItems.splice(idx, 1);
-              else this.characterItems[idx] = { ...this.characterItems[idx], ...endItem };
-            } else if (endItem.count > 0) {
-              this.characterItems.push(endItem);
-            }
-          }
-        }
-
-        if (Array.isArray(data?.endCharacterSkills)) {
-          for (const sk of data.endCharacterSkills) {
-            const existing = this.characterSkills.find((s) => s.skillHrid === sk.skillHrid);
-            if (existing) {
-              existing.experience = sk.experience;
-              if (sk.level !== undefined) existing.level = sk.level;
-            }
-          }
-        }
+        if (Array.isArray(data?.endCharacterItems)) patchItems(this.characterItems, data.endCharacterItems);
+        if (Array.isArray(data?.endCharacterSkills)) this.patchSkills(data.endCharacterSkills);
       }
-
       if (Array.isArray(data?.endCharacterItems)) this.emit("items_updated", data);
       if (Array.isArray(data?.endCharacterSkills)) this.emit("skills_updated", data);
       this.emit("action_completed", data);
     });
 
     wsBus.on("items_updated", (data) => {
-      if (this.characterData && Array.isArray(data?.endCharacterItems)) {
-        for (const item of data.endCharacterItems) {
-          const idx = this.characterItems.findIndex((i) => i.id === item.id);
-          if (idx !== -1) {
-            if (item.count === 0) this.characterItems.splice(idx, 1);
-            else this.characterItems[idx] = { ...this.characterItems[idx], ...item };
-          } else if (item.count > 0) {
-            this.characterItems.push(item);
-          }
-        }
+      if (Array.isArray(data?.endCharacterItems)) {
+        if (this.characterData) patchItems(this.characterItems, data.endCharacterItems);
+        this.emit("items_updated", data);
       }
-      if (Array.isArray(data?.endCharacterItems)) this.emit("items_updated", data);
     });
 
     wsBus.on("market_listings_updated", (data) => {
@@ -200,71 +195,29 @@ class InMemoryGameData implements GameDataAPI {
     });
 
     wsBus.on("action_type_consumable_slots_updated", (data) => {
-      if (data?.actionTypeDrinkSlotsMap) {
-        for (const [k, v] of Object.entries(data.actionTypeDrinkSlotsMap)) {
-          this.drinkSlotsMap.set(k, Array.isArray(v) ? v : []);
-        }
-        this.emit("consumables_updated", data);
+      if (!data?.actionTypeDrinkSlotsMap) return;
+      for (const [k, v] of Object.entries(data.actionTypeDrinkSlotsMap)) {
+        this.drinkSlotsMap.set(k, Array.isArray(v) ? v : []);
       }
+      this.emit("consumables_updated", data);
     });
 
-    wsBus.on("personal_buffs_updated", (data) => {
-      if (data?.personalActionTypeBuffsMap) {
-        this.personalBuffs = data.personalActionTypeBuffsMap;
+    for (const [ev, key, field, emitOwn] of BUFF_EVENTS) {
+      wsBus.on(ev, (data) => {
+        if (!data?.[key]) return;
+        (this as any)[field] = data[key];
         this.hasInitCharBuffs = true;
-        this.emit("personal_buffs_updated", data);
+        if (emitOwn) this.emit(ev, data);
         this.emit("buffs_updated", data);
-      }
-    });
-
-    wsBus.on("moo_pass_buffs_updated", (data) => {
-      if (data?.mooPassActionTypeBuffsMap) {
-        this.mooPassBuffs = data.mooPassActionTypeBuffsMap;
-        this.hasInitCharBuffs = true;
-        this.emit("buffs_updated", data);
-      }
-    });
-
-    wsBus.on("community_buffs_updated", (data) => {
-      if (data?.communityActionTypeBuffsMap) {
-        this.communityBuffs = data.communityActionTypeBuffsMap;
-        this.hasInitCharBuffs = true;
-        this.emit("buffs_updated", data);
-      }
-    });
-
-    wsBus.on("guild_buffs_updated", (data) => {
-      if (data?.guildActionTypeBuffsMap) {
-        this.guildActionBuffs = data.guildActionTypeBuffsMap;
-        this.hasInitCharBuffs = true;
-        this.emit("buffs_updated", data);
-      }
-    });
-
-    wsBus.on("achievement_buffs_updated", (data) => {
-      if (data?.achievementActionTypeBuffsMap) {
-        this.achievementBuffs = data.achievementActionTypeBuffsMap;
-        this.hasInitCharBuffs = true;
-        this.emit("buffs_updated", data);
-      }
-    });
-
-    wsBus.on("consumable_buffs_updated", (data) => {
-      if (data?.consumableActionTypeBuffsMap) {
-        this.consumableBuffs = data.consumableActionTypeBuffsMap;
-        this.hasInitCharBuffs = true;
-        this.emit("buffs_updated", data);
-      }
-    });
+      });
+    }
 
     wsBus.on("equipment_buffs_updated", (data) => {
       if (data?.equipmentActionTypeBuffsMap) {
         this.equipmentBuffs = data.equipmentActionTypeBuffsMap;
         this.hasInitCharBuffs = true;
       }
-      if (Array.isArray(data?.equipmentTaskActionBuffs)) {
-        this.equipmentTaskActionBuffs = data.equipmentTaskActionBuffs;
-      }
+      if (Array.isArray(data?.equipmentTaskActionBuffs)) this.equipmentTaskActionBuffs = data.equipmentTaskActionBuffs;
       this.emit("buffs_updated", data);
     });
 
@@ -277,9 +230,7 @@ class InMemoryGameData implements GameDataAPI {
 
     wsBus.on("house_rooms_updated", (data) => {
       if (this.characterData && data?.characterHouseRoomMap) {
-        for (const [k, v] of Object.entries(data.characterHouseRoomMap)) {
-          this.houseRooms.set(k, v);
-        }
+        for (const [k, v] of Object.entries(data.characterHouseRoomMap)) this.houseRooms.set(k, v);
       }
       if (data?.houseActionTypeBuffsMap) {
         this.houseBuffs = data.houseActionTypeBuffsMap;
@@ -291,12 +242,8 @@ class InMemoryGameData implements GameDataAPI {
 
     wsBus.on("abilities_updated", (data) => {
       if (this.characterData) {
-        if (Array.isArray(data?.characterAbilities)) {
-          this.characterAbilities = [...data.characterAbilities];
-        }
-        if (data?.abilityCombatTriggersMap) {
-          this.abilityCombatTriggersMap = { ...data.abilityCombatTriggersMap };
-        }
+        if (Array.isArray(data?.characterAbilities)) this.characterAbilities = [...data.characterAbilities];
+        if (data?.abilityCombatTriggersMap) this.abilityCombatTriggersMap = { ...data.abilityCombatTriggersMap };
       }
       this.emit("abilities_updated", data);
     });
@@ -308,14 +255,7 @@ class InMemoryGameData implements GameDataAPI {
           : Array.isArray(data?.characterSkills)
             ? data.characterSkills
             : null;
-        if (delta && delta.length > 0) {
-          for (const sk of delta) {
-            if (!sk?.skillHrid) continue;
-            const idx = this.characterSkills.findIndex((s) => s.skillHrid === sk.skillHrid);
-            if (idx !== -1) this.characterSkills[idx] = { ...this.characterSkills[idx], ...sk };
-            else this.characterSkills.push(sk);
-          }
-        }
+        if (delta?.length) this.patchSkills(delta);
       }
       this.emit("skills_updated", data);
     });
@@ -323,12 +263,8 @@ class InMemoryGameData implements GameDataAPI {
     wsBus.on("quests_updated", (data) => {
       if (this.characterData && Array.isArray(data?.endCharacterQuests)) {
         const map = new Map<number | string, any>();
-        for (const q of this.characterQuests) {
-          if (q?.id != null) map.set(q.id, q);
-        }
-        for (const q of data.endCharacterQuests) {
-          if (q?.id != null) map.set(q.id, q);
-        }
+        for (const q of this.characterQuests) if (q?.id != null) map.set(q.id, q);
+        for (const q of data.endCharacterQuests) if (q?.id != null) map.set(q.id, q);
         this.characterQuests = Array.from(map.values());
       }
       this.emit("quests_updated", data);
@@ -344,20 +280,15 @@ class InMemoryGameData implements GameDataAPI {
     });
 
     wsBus.on("setting_updated", (data) => {
-      const set = data?.characterSetting;
-      if (set) {
-        this.applyLabyrinthSetting(set);
+      if (data?.characterSetting) {
+        this.applyLabyrinthSetting(data.characterSetting);
         this.labyrinthRev++;
         this.emit("labyrinth_updated", data);
       }
     });
 
     wsBus.on("labyrinth_updated", (data) => {
-      if (data && typeof data === "object" && "labyrinth" in data) {
-        this.labyrinthData = data.labyrinth ?? null;
-      } else {
-        this.labyrinthData = data ?? null;
-      }
+      this.labyrinthData = data && typeof data === "object" && "labyrinth" in data ? (data.labyrinth ?? null) : (data ?? null);
       this.labyrinthRev++;
       this.emit("labyrinth_updated", data);
     });
@@ -366,10 +297,16 @@ class InMemoryGameData implements GameDataAPI {
       this.battleData = data;
       this.emit("new_battle", data);
     });
+    wsBus.on("battle_updated", (data) => this.emit("battle_updated", data));
+  }
 
-    wsBus.on("battle_updated", (data) => {
-      this.emit("battle_updated", data);
-    });
+  private patchSkills(delta: any[]): void {
+    for (const sk of delta) {
+      if (!sk?.skillHrid) continue;
+      const idx = this.characterSkills.findIndex((s) => s.skillHrid === sk.skillHrid);
+      if (idx !== -1) this.characterSkills[idx] = { ...this.characterSkills[idx], ...sk };
+      else this.characterSkills.push(sk);
+    }
   }
 
   private tryDecodeLocalInitClientData(): any | null {
@@ -378,35 +315,32 @@ class InMemoryGameData implements GameDataAPI {
       if (!raw) return null;
       if (this.clientData && this.lastInitClientRaw === raw) return this.clientData;
       const jsonStr = decompressFromUTF16(raw);
-      if (!jsonStr) return null;
-      const parsed = JSON.parse(jsonStr);
-      if (parsed && parsed.itemDetailMap) {
+      const parsed = jsonStr ? JSON.parse(jsonStr) : null;
+      if (parsed?.itemDetailMap) {
         this.lastInitClientRaw = raw;
         this.clientData = parsed;
         this.emit("client_data_ready", parsed);
         return parsed;
       }
-    } catch {
-      // Ignore partial write or invalid data
-    }
+    } catch {}
     return null;
   }
 
+  private applyLabyrinthSetting(setting: Record<string, any>): void {
+    this.labyrinthMaxAttempts = setting.labyrinthMaxAttemptsPerRoom ?? 1;
+    this.labyrinthFullAutoFloor = setting.labyrinthFullAutoFloor || 0;
+    this.labyrinthSkipThresholds = extractSkipThresholds(setting);
+    this.hasLabyrinthSetting = true;
+  }
+
   getClientData(): any | null {
-    if (!this.clientData) {
-      this.tryDecodeLocalInitClientData();
-    }
-    return this.clientData;
+    return this.clientData || this.tryDecodeLocalInitClientData();
   }
 
   getCharacterData(): any | null {
-    if (!this.characterData) {
-      const core = this.getReactGameCore();
-      if (core?.state?.character) {
-        return core.state;
-      }
-    }
-    return this.characterData;
+    if (this.characterData) return this.characterData;
+    const st = this.getReactGameCore()?.state;
+    return st?.character ? st : null;
   }
 
   getCharacterId(): number | string | null {
@@ -418,132 +352,77 @@ class InMemoryGameData implements GameDataAPI {
   }
 
   getCharacterItems(): any[] {
-    if (this.characterItems.length > 0) return this.characterItems;
-    const core = this.getReactGameCore();
-    if (core?.state?.characterItemMap instanceof Map) {
-      return Array.from(core.state.characterItemMap.values());
-    }
-    return [];
+    return this.characterItems.length ? this.characterItems : readCoreArray(this.getReactGameCore()?.state, "characterItemMap");
   }
 
   getCharacterActions(): any[] {
-    const core = this.getReactGameCore();
-    if (Array.isArray(core?.state?.characterActions) && core.state.characterActions.length > 0) {
-      return core.state.characterActions;
-    }
-    return this.characterActions;
+    const coreActs = this.getReactGameCore()?.state?.characterActions;
+    return Array.isArray(coreActs) && coreActs.length ? coreActs : this.characterActions;
   }
 
   getCharacterSkills(): any[] {
-    if (this.characterSkills.length > 0) return this.characterSkills;
-    const core = this.getReactGameCore();
-    if (core?.state?.characterSkillMap instanceof Map) {
-      return Array.from(core.state.characterSkillMap.values());
-    }
-    if (Array.isArray(core?.state?.characterSkills)) return core.state.characterSkills;
-    return [];
+    return this.characterSkills.length
+      ? this.characterSkills
+      : readCoreArray(this.getReactGameCore()?.state, "characterSkillMap", "characterSkills");
   }
 
   getCharacterQuests(): any[] {
-    if (this.characterData && this.characterQuests.length > 0) return this.characterQuests;
-    const core = this.getReactGameCore();
-    if (core?.state?.characterQuestMap instanceof Map) {
-      return Array.from(core.state.characterQuestMap.values());
-    }
-    if (Array.isArray(core?.state?.characterQuests)) return core.state.characterQuests;
-    return this.characterQuests;
+    if (this.characterData && this.characterQuests.length) return this.characterQuests;
+    const fromCore = readCoreArray(this.getReactGameCore()?.state, "characterQuestMap", "characterQuests");
+    return fromCore.length ? fromCore : this.characterQuests;
   }
 
   getMarketListings(): any[] {
     const data = this.getCharacterData();
     if (this.characterData && Array.isArray(data?.myMarketListings)) return data.myMarketListings;
-    const core = this.getReactGameCore();
-    if (core?.state?.myMarketListingMap instanceof Map) {
-      return Array.from(core.state.myMarketListingMap.values());
-    }
-    return [];
+    return readCoreArray(this.getReactGameCore()?.state, "myMarketListingMap");
   }
 
   getHouseRooms(): Map<string, any> {
-    if (this.houseRooms.size > 0) return this.houseRooms;
-    const core = this.getReactGameCore();
-    if (core?.state?.characterHouseRoomMap instanceof Map) {
-      return core.state.characterHouseRoomMap;
-    }
-    if (core?.state?.characterHouseRoomDict && typeof core.state.characterHouseRoomDict === "object") {
-      return new Map(Object.entries(core.state.characterHouseRoomDict));
+    if (this.houseRooms.size) return this.houseRooms;
+    const st = this.getReactGameCore()?.state;
+    if (st?.characterHouseRoomMap instanceof Map) return st.characterHouseRoomMap;
+    if (st?.characterHouseRoomDict && typeof st.characterHouseRoomDict === "object") {
+      return new Map(Object.entries(st.characterHouseRoomDict));
     }
     return this.houseRooms;
   }
 
   getCharacterAbilities(): any[] {
-    if (this.characterAbilities.length > 0) return this.characterAbilities;
-    const core = this.getReactGameCore();
-    if (core?.state?.characterAbilityMap instanceof Map) {
-      return Array.from(core.state.characterAbilityMap.values());
-    }
-    if (Array.isArray(core?.state?.characterAbilities)) return core.state.characterAbilities;
-    return this.characterAbilities;
+    if (this.characterAbilities.length) return this.characterAbilities;
+    const fromCore = readCoreArray(this.getReactGameCore()?.state, "characterAbilityMap", "characterAbilities");
+    return fromCore.length ? fromCore : this.characterAbilities;
   }
 
   getAbilityCombatTriggers(): Record<string, any> {
-    if (Object.keys(this.abilityCombatTriggersMap).length > 0) return this.abilityCombatTriggersMap;
-    const core = this.getReactGameCore();
-    if (core?.state?.abilityCombatTriggersDict && typeof core.state.abilityCombatTriggersDict === "object") {
-      return core.state.abilityCombatTriggersDict;
-    }
-    if (core?.state?.abilityCombatTriggersMap instanceof Map) {
-      return Object.fromEntries(core.state.abilityCombatTriggersMap);
-    }
-    if (core?.state?.abilityCombatTriggersMap && typeof core.state.abilityCombatTriggersMap === "object") {
-      return core.state.abilityCombatTriggersMap;
-    }
+    if (Object.keys(this.abilityCombatTriggersMap).length) return this.abilityCombatTriggersMap;
+    const st = this.getReactGameCore()?.state;
+    if (st?.abilityCombatTriggersDict && typeof st.abilityCombatTriggersDict === "object") return st.abilityCombatTriggersDict;
+    if (st?.abilityCombatTriggersMap instanceof Map) return Object.fromEntries(st.abilityCombatTriggersMap);
+    if (st?.abilityCombatTriggersMap && typeof st.abilityCombatTriggersMap === "object") return st.abilityCombatTriggersMap;
     return this.abilityCombatTriggersMap;
   }
 
   getActionTypeDrinkSlots(): Map<string, any[]> {
-    if (this.drinkSlotsMap.size > 0) return this.drinkSlotsMap;
-    const core = this.getReactGameCore();
-    if (core?.state?.actionTypeDrinkSlotsMap instanceof Map) {
-      return core.state.actionTypeDrinkSlotsMap;
-    }
-    if (core?.state?.actionTypeDrinkSlotsDict && typeof core.state.actionTypeDrinkSlotsDict === "object") {
-      const map = new Map<string, any[]>();
-      for (const [k, v] of Object.entries(core.state.actionTypeDrinkSlotsDict)) {
-        map.set(k, Array.isArray(v) ? v : []);
-      }
-      return map;
+    if (this.drinkSlotsMap.size) return this.drinkSlotsMap;
+    const st = this.getReactGameCore()?.state;
+    if (st?.actionTypeDrinkSlotsMap instanceof Map) return st.actionTypeDrinkSlotsMap;
+    if (st?.actionTypeDrinkSlotsDict && typeof st.actionTypeDrinkSlotsDict === "object") {
+      return new Map(Object.entries(st.actionTypeDrinkSlotsDict).map(([k, v]) => [k, Array.isArray(v) ? v : []]));
     }
     return this.drinkSlotsMap;
   }
 
   getPersonalBuffs(): Record<string, any> {
-    if (this.hasInitCharBuffs) return this.personalBuffs;
-    const core = this.getReactGameCore();
-    return core?.state?.personalActionTypeBuffsDict || this.personalBuffs;
+    return this.hasInitCharBuffs ? this.personalBuffs : this.getReactGameCore()?.state?.personalActionTypeBuffsDict || this.personalBuffs;
   }
 
   getGuildActionBuffs(): Record<string, any[]> {
-    if (this.hasInitCharBuffs) return this.guildActionBuffs;
-    const core = this.getReactGameCore();
-    return core?.state?.guildActionTypeBuffsDict || this.guildActionBuffs;
+    return this.hasInitCharBuffs ? this.guildActionBuffs : this.getReactGameCore()?.state?.guildActionTypeBuffsDict || this.guildActionBuffs;
   }
 
   getActionTypeBuffSources(): ActionTypeBuffSources {
-    if (this.hasInitCharBuffs) {
-      return {
-        mooPass: this.mooPassBuffs,
-        community: this.communityBuffs,
-        house: this.houseBuffs,
-        guild: this.guildActionBuffs,
-        achievement: this.achievementBuffs,
-        consumable: this.consumableBuffs,
-        equipment: this.equipmentBuffs,
-        personal: this.personalBuffs,
-        equipmentTaskActionBuffs: this.equipmentTaskActionBuffs,
-      };
-    }
-    const st = this.getReactGameCore()?.state;
+    const st = this.hasInitCharBuffs ? null : this.getReactGameCore()?.state;
     return {
       mooPass: st?.mooPassActionTypeBuffsDict || this.mooPassBuffs,
       community: st?.communityActionTypeBuffsDict || this.communityBuffs,
@@ -560,9 +439,9 @@ class InMemoryGameData implements GameDataAPI {
   }
 
   getCharacterLoadouts(): Record<string, any> {
-    if (Object.keys(this.characterLoadouts).length > 0) return this.characterLoadouts;
-    const st = this.getReactGameCore()?.state;
-    return st?.characterLoadoutDict || this.characterLoadouts;
+    return Object.keys(this.characterLoadouts).length
+      ? this.characterLoadouts
+      : this.getReactGameCore()?.state?.characterLoadoutDict || this.characterLoadouts;
   }
 
   getLabyrinthData(): any | null {
@@ -582,49 +461,13 @@ class InMemoryGameData implements GameDataAPI {
     return this.labyrinthData;
   }
 
-  private extractSkipThresholds(setting: Record<string, any> | null | undefined): Record<string, number> {
-    const out: Record<string, number> = {};
-    if (!setting || typeof setting !== "object") return out;
-    for (const [k, v] of Object.entries(setting)) {
-      if (!k.startsWith("labyrinthSkip") || typeof v !== "number" || !Number.isFinite(v)) continue;
-      const suffix = k.slice("labyrinthSkip".length);
-      if (!suffix) continue;
-      const snake = suffix
-        .replace(/([A-Z])/g, "_$1")
-        .replace(/^_/, "")
-        .toLowerCase();
-      if (snake) out[snake] = v;
-    }
-    return out;
-  }
-
-  private applyLabyrinthSetting(setting: Record<string, any>): void {
-    this.labyrinthMaxAttempts = setting.labyrinthMaxAttemptsPerRoom ?? 1;
-    this.labyrinthFullAutoFloor = setting.labyrinthFullAutoFloor || 0;
-    this.labyrinthSkipThresholds = this.extractSkipThresholds(setting);
-    this.hasLabyrinthSetting = true;
-  }
-
   getLabyrinthMeta(): LabyrinthMeta {
     const st = this.getReactGameCore()?.state;
-    const pathCap =
-      this.labyrinthPathCap > 0
-        ? this.labyrinthPathCap
-        : Number(st?.characterInfo?.labyrinthPathCap) || 3;
-    const maxAttempts = this.hasLabyrinthSetting
-      ? this.labyrinthMaxAttempts
-      : st?.characterSetting?.labyrinthMaxAttemptsPerRoom ?? 1;
-    const fullAutoFloor = this.hasLabyrinthSetting
-      ? this.labyrinthFullAutoFloor
-      : st?.characterSetting?.labyrinthFullAutoFloor || 0;
-    const skipThresholds = this.hasLabyrinthSetting
-      ? this.labyrinthSkipThresholds
-      : this.extractSkipThresholds(st?.characterSetting);
     return {
-      pathCap,
-      maxAttempts,
-      fullAutoFloor,
-      skipThresholds,
+      pathCap: this.labyrinthPathCap > 0 ? this.labyrinthPathCap : Number(st?.characterInfo?.labyrinthPathCap) || 3,
+      maxAttempts: this.hasLabyrinthSetting ? this.labyrinthMaxAttempts : st?.characterSetting?.labyrinthMaxAttemptsPerRoom ?? 1,
+      fullAutoFloor: this.hasLabyrinthSetting ? this.labyrinthFullAutoFloor : st?.characterSetting?.labyrinthFullAutoFloor || 0,
+      skipThresholds: this.hasLabyrinthSetting ? this.labyrinthSkipThresholds : extractSkipThresholds(st?.characterSetting),
       rev: this.labyrinthRev,
     };
   }
@@ -634,30 +477,33 @@ class InMemoryGameData implements GameDataAPI {
   }
 
   getReactGameCore(forceRefresh = false): any | null {
-    if (!forceRefresh && this.cachedCore && this.cachedCoreEl?.isConnected) {
-      return this.cachedCore;
+    if (!forceRefresh) {
+      if (this.cachedCore && this.cachedCoreEl?.isConnected) return this.cachedCore;
+      if (this.lastCoreMissTs > 0 && Date.now() - this.lastCoreMissTs < 500) return null;
     }
-    const el =
-      document.querySelector('[class^="GamePage_gamePage"], [class*="GamePage_gamePage"], [class^="GamePage"]');
-    if (!el) return null;
+    const el = document.querySelector('[class^="GamePage_gamePage"], [class*="GamePage_gamePage"], [class^="GamePage"]');
+    if (!el) {
+      this.lastCoreMissTs = Date.now();
+      return null;
+    }
     const found = walkReactFiber(
       el,
-      (fiber) => {
-        const sn = fiber.stateNode;
-        if (
-          sn &&
+      (f) => {
+        const sn = f.stateNode;
+        return sn &&
           typeof sn === "object" &&
           (sn.state?.character || sn.state?.skillingActionTypeBuffsDict || sn.props?.i18n || sn.handleMoveCharacterActionByOne)
-        ) {
-          return sn;
-        }
-        return null;
+          ? sn
+          : null;
       },
       24
     );
     if (found) {
       this.cachedCoreEl = el;
       this.cachedCore = found;
+      this.lastCoreMissTs = 0;
+    } else {
+      this.lastCoreMissTs = Date.now();
     }
     return found;
   }
@@ -669,7 +515,7 @@ class InMemoryGameData implements GameDataAPI {
       this.listeners.set(event, set);
     }
     set.add(handler);
-    return () => set?.delete(handler);
+    return () => set!.delete(handler);
   }
 
   private emit(event: string, data?: any): void {

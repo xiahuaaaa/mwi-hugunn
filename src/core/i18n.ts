@@ -2,103 +2,72 @@ import { gameData } from "./game-data";
 import type { I18nAPI } from "./types";
 
 class LiteI18n implements I18nAPI {
-  getLang(): "zh" | "en" {
+  private reverseItemMap: Map<string, string> | null = null;
+  private reverseSourceRef: unknown = null;
+
+  getLang = (): "zh" | "en" => {
     try {
-      const lng = localStorage.getItem("i18nextLng") || "";
-      if (lng.toLowerCase().startsWith("zh")) return "zh";
-      if (lng.toLowerCase().startsWith("en")) return "en";
-    } catch {
-      // Ignore
-    }
-    const htmlLang = document.documentElement?.lang?.toLowerCase() || "";
-    if (htmlLang.startsWith("zh")) return "zh";
+      const lng = (localStorage.getItem("i18nextLng") || "").toLowerCase();
+      if (lng.startsWith("zh")) return "zh";
+      if (lng.startsWith("en")) return "en";
+    } catch {}
+    if ((document.documentElement?.lang || "").toLowerCase().startsWith("zh")) return "zh";
     if (location.hostname.includes("milkywayidlecn")) return "zh";
     const reactLang = gameData.getReactGameCore()?.language;
-    if (typeof reactLang === "string" && reactLang.toLowerCase().startsWith("zh")) return "zh";
-    return "en";
-  }
+    return typeof reactLang === "string" && reactLang.toLowerCase().startsWith("zh") ? "zh" : "en";
+  };
 
-  isZh(): boolean {
-    return this.getLang() === "zh";
-  }
+  isZh = (): boolean => this.getLang() === "zh";
 
-  t(zh: string, en: string): string {
-    return this.isZh() ? zh : en;
-  }
+  t = (zh: string, en: string): string => (this.isZh() ? zh : en);
 
-  getName(hrid: string, category: string): string {
+  getName = (hrid: string, category: string): string => {
     if (!hrid) return "";
     const core = gameData.getReactGameCore();
     const lang = core?.language || this.getLang();
-    const dict = core?.props?.i18n?.options?.resources?.[lang]?.translation?.[category];
-    if (dict && typeof dict[hrid] === "string") {
-      return dict[hrid];
-    }
-    return "";
-  }
+    const val = core?.props?.i18n?.options?.resources?.[lang]?.translation?.[category]?.[hrid];
+    return typeof val === "string" ? val : "";
+  };
 
-  getItemName(itemHrid: string): string {
-    const translated = this.getName(itemHrid, "itemNames");
-    if (translated) return translated;
-    const detail = gameData.getClientData()?.itemDetailMap?.[itemHrid];
-    return detail?.name || itemHrid.replace("/items/", "").replace(/_/g, " ");
-  }
+  private resolve = (hrid: string, cat: string, mapKey: string, prefix: string): string =>
+    this.getName(hrid, cat) ||
+    gameData.getClientData()?.[mapKey]?.[hrid]?.name ||
+    hrid.replace(prefix, "").replace(/_/g, " ");
 
-  getActionName(actionHrid: string): string {
-    const translated = this.getName(actionHrid, "actionNames");
-    if (translated) return translated;
-    const detail = gameData.getClientData()?.actionDetailMap?.[actionHrid];
-    return detail?.name || actionHrid.replace("/actions/", "").replace(/_/g, " ");
-  }
+  getItemName = (h: string): string => this.resolve(h, "itemNames", "itemDetailMap", "/items/");
+  getActionName = (h: string): string => this.resolve(h, "actionNames", "actionDetailMap", "/actions/");
+  getSkillName = (h: string): string => this.resolve(h, "skillNames", "skillDetailMap", "/skills/");
+  getMonsterName = (h: string): string => this.resolve(h, "monsterNames", "monsterDetailMap", "/monsters/");
+  getHouseRoomName = (h: string): string => this.resolve(h, "houseRoomNames", "houseRoomDetailMap", "/house_rooms/");
 
-  getSkillName(skillHrid: string): string {
-    const translated = this.getName(skillHrid, "skillNames");
-    if (translated) return translated;
-    const detail = gameData.getClientData()?.skillDetailMap?.[skillHrid];
-    return detail?.name || skillHrid.replace("/skills/", "").replace(/_/g, " ");
-  }
-
-  getMonsterName(monsterHrid: string): string {
-    const translated = this.getName(monsterHrid, "monsterNames");
-    if (translated) return translated;
-    const detail = gameData.getClientData()?.monsterDetailMap?.[monsterHrid];
-    return detail?.name || monsterHrid.replace("/monsters/", "").replace(/_/g, " ");
-  }
-
-  getHouseRoomName(roomHrid: string): string {
-    const translated = this.getName(roomHrid, "houseRoomNames");
-    if (translated) return translated;
-    const detail = gameData.getClientData()?.houseRoomDetailMap?.[roomHrid];
-    return detail?.name || roomHrid.replace("/house_rooms/", "").replace(/_/g, " ");
-  }
-
-  getItemHridByName(name: string): string | null {
+  getItemHridByName = (name: string): string | null => {
     const target = name.trim().toLowerCase();
     if (!target) return null;
-
     const core = gameData.getReactGameCore();
     const resources = core?.props?.i18n?.options?.resources;
-    const langs = [core?.language, this.getLang(), "zh", "en"].filter(Boolean) as string[];
-    for (const lang of langs) {
-      const itemNames = resources?.[lang]?.translation?.itemNames;
-      if (!itemNames) continue;
-      for (const [hrid, label] of Object.entries(itemNames)) {
-        if (typeof label === "string" && label.trim().toLowerCase() === target) {
-          return hrid;
-        }
-      }
-    }
-
     const itemMap = gameData.getClientData()?.itemDetailMap;
-    if (itemMap) {
-      for (const [hrid, item] of Object.entries<any>(itemMap)) {
-        if (typeof item?.name === "string" && item.name.trim().toLowerCase() === target) {
-          return hrid;
+    const ref = resources || itemMap;
+    if (!this.reverseItemMap || this.reverseSourceRef !== ref) {
+      const idx = new Map<string, string>();
+      if (itemMap) {
+        for (const [hrid, item] of Object.entries<any>(itemMap)) {
+          if (typeof item?.name === "string") idx.set(item.name.trim().toLowerCase(), hrid);
         }
       }
+      if (resources) {
+        for (const lang of ["en", "zh", this.getLang(), core?.language].filter(Boolean) as string[]) {
+          const names = resources[lang]?.translation?.itemNames;
+          if (!names) continue;
+          for (const [hrid, label] of Object.entries(names)) {
+            if (typeof label === "string") idx.set(label.trim().toLowerCase(), hrid);
+          }
+        }
+      }
+      this.reverseItemMap = idx;
+      this.reverseSourceRef = ref;
     }
-    return null;
-  }
+    return this.reverseItemMap.get(target) ?? null;
+  };
 }
 
 export const i18n: I18nAPI = new LiteI18n();
