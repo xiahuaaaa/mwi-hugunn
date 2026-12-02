@@ -26515,16 +26515,17 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
   }
   function computeMergedQuickQueueCount(input) {
     const step = input.isBossMonster ? 10 : 1;
+    const applyMinusOne = input.autoMinusOne && !input.isBossMonster;
     if (input.mergedRemainingGoal !== null && Number.isFinite(input.mergedRemainingGoal) && input.mergedRemainingGoal > 0) {
       const totalGoals = Math.floor(input.mergedRemainingGoal);
-      const targetGoals = input.autoMinusOne && totalGoals > 1 ? totalGoals - 1 : totalGoals;
+      const targetGoals = applyMinusOne && totalGoals > 1 ? totalGoals - 1 : totalGoals;
       return targetGoals * step;
     }
     if (input.baseInputCount === null || !Number.isFinite(input.baseInputCount) || input.baseInputCount <= 0) {
       return null;
     }
     const normalized = Math.floor(input.baseInputCount);
-    if (input.autoMinusOne && normalized > step) return normalized - step;
+    if (applyMinusOne && normalized > step) return normalized - step;
     return normalized;
   }
   function collectBossMonsterHrids(clientData) {
@@ -27780,8 +27781,8 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
       const autoMinusOne = ctx.isFeatureEnabled(TASK_AUTO_N1_MODULE_ID);
       const baseText = ctx.i18n.t("添加到队列", "Add to Queue");
       const baseTitle = autoMinusOne ? ctx.i18n.t(
-        "后台静默前往，自动合并同类进行中任务并按 (N-1) 添加到队列后返回任务界面",
-        "Silently go, merge same-target active tasks, apply (N-1), add to queue, and return"
+        "后台静默前往，自动合并同类进行中任务并按 (N-1)（Boss 除外）添加到队列后返回任务界面",
+        "Silently go, merge same-target active tasks, apply (N-1) (except Boss), add to queue, and return"
       ) : ctx.i18n.t(
         "后台静默前往，自动合并同类进行中任务并添加到队列后返回任务界面",
         "Silently go, merge same-target active tasks, add to queue, and return"
@@ -28638,8 +28639,8 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
       id: TASK_AUTO_N1_MODULE_ID,
       nameZh: "任务一键入队自动 (N-1)",
       nameEn: "Task Quick-Queue: Auto (N-1)",
-      descriptionZh: "点击任务界面「添加到队列」时在合并同类任务后将总目标次数减 1（Boss 按总目标数减 1 再乘 10 场，N≤1 时保持不变，默认关闭）",
-      descriptionEn: "Apply (N-1) after merging same-target active tasks when using Quick-Queue (boss tasks reduce goal count by 1 then ×10 fights; keeps 1 if N≤1)",
+      descriptionZh: "点击任务界面「添加到队列」时在合并同类任务后将总目标次数减 1（战斗 Boss 任务不做 N-1，按满额 N×10 场入队；N≤1 时保持不变，默认关闭）",
+      descriptionEn: "Apply (N-1) after merging same-target active tasks when using Quick-Queue (skips N-1 for combat boss tasks so they queue full N×10 fights; keeps 1 if N≤1)",
       category: "planner",
       defaultEnabled: false,
       init() {
