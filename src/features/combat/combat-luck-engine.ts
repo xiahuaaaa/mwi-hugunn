@@ -3,285 +3,141 @@ import type { MarketStore } from "../../core/types";
 
 export type CombatPriceMode = "bid_net" | "ask";
 
-export interface CountedLootItem {
-  itemHrid: string;
-  count: number;
-  enhancementLevel?: number;
-}
+export interface CountedLootItem { itemHrid: string; count: number; enhancementLevel?: number; }
 
 export interface BattlePlayerSnapshot {
-  characterId: number | string;
-  name: string;
-  isCurrentPlayer?: boolean;
-  loot: CountedLootItem[];
-  skillExp: Record<string, number>;
+  characterId: number | string; name: string; isCurrentPlayer?: boolean;
+  loot: CountedLootItem[]; skillExp: Record<string, number>;
   consumables: Array<{ itemHrid: string; count: number }>;
-  combatDropQuantity: number;
-  combatDropRate: number;
-  combatRareFind: number;
-  drinkConcentration: number;
-  deathCount: number;
-  aura: string | null;
+  combatDropQuantity: number; combatDropRate: number; combatRareFind: number; drinkConcentration: number;
+  deathCount: number; aura: string | null;
 }
 
-export interface ItemDropModel {
-  hrid: string;
-  dropRate: number;
-  minCount: number;
-  maxCount: number;
-  price: number;
-}
+export interface ItemDropModel { hrid: string; dropRate: number; minCount: number; maxCount: number; price: number; }
+export interface SpawnEntry { hrid: string; strength: number; rate: number; difficultyTier: number; }
 
-export interface SpawnEntry {
-  hrid: string;
-  strength: number;
-  rate: number;
-  difficultyTier: number;
+interface RawMapDrop {
+  isRare: boolean; itemHrid: string; dropRate: number; dropRatePerDifficultyTier: number;
+  minCount: number; maxCount: number; minDifficultyTier: number;
 }
 
 export interface CombatMapEntry {
-  info: {
-    type: "solo" | "group" | "dungeon";
-    mapHrid: string;
-    name: string;
-    order: number;
-  };
-  spawnInfo: {
-    bossWave: number;
-    maxSpawnCount: number;
-    maxTotalStrength: number;
-    spawns: SpawnEntry[];
-    expectedSpawns: Record<string, number>;
-  };
-  monsterDrops: Record<string, Array<{
-    isRare: boolean;
-    itemHrid: string;
-    dropRate: number;
-    dropRatePerDifficultyTier: number;
-    minCount: number;
-    maxCount: number;
-    minDifficultyTier: number;
-  }>>;
-  bossDrops: Record<string, Array<{
-    isRare: boolean;
-    itemHrid: string;
-    dropRate: number;
-    dropRatePerDifficultyTier: number;
-    minCount: number;
-    maxCount: number;
-    minDifficultyTier: number;
-  }>>;
+  info: { type: "solo" | "group" | "dungeon"; mapHrid: string; name: string; order: number };
+  spawnInfo: { bossWave: number; maxSpawnCount: number; maxTotalStrength: number; spawns: SpawnEntry[]; expectedSpawns: Record<string, number> };
+  monsterDrops: Record<string, RawMapDrop[]>;
+  bossDrops: Record<string, RawMapDrop[]>;
 }
 
 export interface MapDropData {
   mapType: "solo" | "group" | "dungeon";
   spawnInfo: CombatMapEntry["spawnInfo"];
-  bossCount: number;
-  normalCount: number;
+  bossCount: number; normalCount: number;
   bossDrops: Record<string, ItemDropModel[]>;
   monsterDrops: Record<string, ItemDropModel[]>;
 }
 
 export interface AnalyzedLootEntry {
-  itemHrid: string;
-  count: number;
-  enhancementLevel: number;
-  unitPrice: number;
-  totalPrice: number;
-  expectedCount: number;
-  rarity: number;
+  itemHrid: string; count: number; enhancementLevel: number;
+  unitPrice: number; totalPrice: number; expectedCount: number; rarity: number;
 }
 
 export interface AnalyzedConsumableEntry {
-  itemHrid: string;
-  remainingCount: number;
-  askPrice: number;
-  dailyCount: number;
-  dailyCost: number;
+  itemHrid: string; remainingCount: number; askPrice: number; dailyCount: number; dailyCost: number;
 }
 
 export interface PlayerBattleAnalysis {
-  characterId: number | string;
-  name: string;
-  priceMode: CombatPriceMode;
-  durationSec: number;
-  runCount: number;
-  completedRuns: number;
-  eph: number;
-  currentIncome: number;
-  expectation: number;
-  variance: number;
-  stddev: number;
-  hourlyIncome: number;
-  dailyIncome: number;
-  dailyExpectation: number;
-  dailyStddev: number;
-  foodDailyCost: number;
-  currentProfit: number;
-  profitExpectation: number;
-  dailyProfit: number;
-  dailyProfitExpectation: number;
-  luck: number | null;
-  luckColor: string;
-  topSkillHrid: string | null;
-  topSkillXp: number;
-  topSkillXpPerHour: number;
-  totalXp: number;
-  totalXpPerHour: number;
+  characterId: number | string; name: string; priceMode: CombatPriceMode;
+  durationSec: number; runCount: number; completedRuns: number; eph: number;
+  currentIncome: number; expectation: number; variance: number; stddev: number;
+  hourlyIncome: number; dailyIncome: number; dailyExpectation: number; dailyStddev: number;
+  foodDailyCost: number; currentProfit: number; profitExpectation: number; dailyProfit: number; dailyProfitExpectation: number;
+  luck: number | null; luckColor: string;
+  topSkillHrid: string | null; topSkillXp: number; topSkillXpPerHour: number;
+  totalXp: number; totalXpPerHour: number;
   skillExpEntries: Array<{ skillHrid: string; xp: number; xpPerHour: number }>;
-  lootItems: AnalyzedLootEntry[];
-  consumables: AnalyzedConsumableEntry[];
-  aura: string | null;
-  deathCount: number;
-  hasMapModel: boolean;
+  lootItems: AnalyzedLootEntry[]; consumables: AnalyzedConsumableEntry[];
+  aura: string | null; deathCount: number; hasMapModel: boolean;
 }
 
-export const DUNGEON_ENTRY_KEYS: Record<string, string> = {
-  "/items/chimerical_chest": "/items/chimerical_entry_key",
-  "/items/sinister_chest": "/items/sinister_entry_key",
-  "/items/enchanted_chest": "/items/enchanted_entry_key",
-  "/items/pirate_chest": "/items/pirate_entry_key",
-};
-
-export const DUNGEON_CHEST_KEYS: Record<string, string> = {
-  "/items/chimerical_chest": "/items/chimerical_chest_key",
-  "/items/sinister_chest": "/items/sinister_chest_key",
-  "/items/enchanted_chest": "/items/enchanted_chest_key",
-  "/items/pirate_chest": "/items/pirate_chest_key",
-  "/items/chimerical_refinement_chest": "/items/chimerical_chest_key",
-  "/items/sinister_refinement_chest": "/items/sinister_chest_key",
-  "/items/enchanted_refinement_chest": "/items/enchanted_chest_key",
-  "/items/pirate_refinement_chest": "/items/pirate_chest_key",
-};
-
+const DUNGEON_PREFIXES = ["chimerical", "sinister", "enchanted", "pirate"] as const;
+export const DUNGEON_ENTRY_KEYS: Record<string, string> = Object.fromEntries(
+  DUNGEON_PREFIXES.map((p) => [`/items/${p}_chest`, `/items/${p}_entry_key`])
+);
+export const DUNGEON_CHEST_KEYS: Record<string, string> = Object.fromEntries(
+  DUNGEON_PREFIXES.flatMap((p) => [[`/items/${p}_chest`, `/items/${p}_chest_key`], [`/items/${p}_refinement_chest`, `/items/${p}_chest_key`]])
+);
 export const CHEST_COST_FALLBACKS: Record<string, { keyAsk: number; keyBid: number; entryAsk?: number; entryBid?: number }> = {
   "/items/chimerical_chest": { keyAsk: 3600e3, keyBid: 3400e3, entryAsk: 210e3, entryBid: 190e3 },
   "/items/sinister_chest": { keyAsk: 6700e3, keyBid: 6400e3, entryAsk: 330e3, entryBid: 300e3 },
   "/items/enchanted_chest": { keyAsk: 8200e3, keyBid: 7800e3, entryAsk: 400e3, entryBid: 370e3 },
   "/items/pirate_chest": { keyAsk: 9400e3, keyBid: 9200e3, entryAsk: 460e3, entryBid: 440e3 },
 };
-
 export const AURA_ABILITY_SUFFIXES = [
-  "revive",
-  "insanity",
-  "invincible",
-  "fierce_aura",
-  "aqua_aura",
-  "sylvan_aura",
-  "flame_aura",
-  "speed_aura",
-  "critical_aura",
+  "revive", "insanity", "invincible", "fierce_aura", "aqua_aura", "sylvan_aura", "flame_aura", "speed_aura", "critical_aura",
 ];
-
-// ===== Formatting & Colors (Kangkang Luck style) =====
-
-function hsvToRgb(h: number, s: number, v: number): string {
-  const i = Math.floor(h * 6);
-  const f = h * 6 - i;
-  const p = v * (1 - s);
-  const q = v * (1 - f * s);
-  const t = v * (1 - (1 - f) * s);
-  let r = 0;
-  let g = 0;
-  let b = 0;
-  switch (i % 6) {
-    case 0:
-      r = v; g = t; b = p; break;
-    case 1:
-      r = q; g = v; b = p; break;
-    case 2:
-      r = p; g = v; b = t; break;
-    case 3:
-      r = p; g = q; b = v; break;
-    case 4:
-      r = t; g = p; b = v; break;
-    case 5:
-      r = v; g = p; b = q; break;
-  }
-  return `rgb(${Math.round(r * 255)}, ${Math.round(g * 255)}, ${Math.round(b * 255)})`;
-}
 
 export function getLuckColor(luck: number | null): string {
   if (luck === null || !Number.isFinite(luck)) return "#cbd5e1";
-  const clamped = Math.min(Math.max(luck, 0), 1);
-  const h = clamped * 0.34;
-  const s = 0.9 - clamped * 0.25;
-  const v = 1 - clamped * 0.25;
-  return hsvToRgb(h, s, v);
+  const c = Math.min(Math.max(luck, 0), 1);
+  const h = c * 0.34, s = 0.9 - c * 0.25, v = 1 - c * 0.25;
+  const i = Math.floor(h * 6), f = h * 6 - i;
+  const p = v * (1 - s), q = v * (1 - f * s), t = v * (1 - (1 - f) * s);
+  const [r, g, b] = [[v, t, p], [q, v, p], [p, v, t], [p, q, v], [t, p, v], [v, p, q]][i % 6];
+  return `rgb(${Math.round(r * 255)}, ${Math.round(g * 255)}, ${Math.round(b * 255)})`;
 }
 
 export function formatLuckPercent(luck: number | null): string {
-  if (luck === null || !Number.isFinite(luck)) return "--";
-  return `${(Math.min(Math.max(luck, 0), 1) * 100).toFixed(2)}%`;
+  return luck === null || !Number.isFinite(luck) ? "--" : `${(Math.min(Math.max(luck, 0), 1) * 100).toFixed(2)}%`;
 }
+
+const PRICE_UNITS: readonly [number, string][] = [[1e12, "T"], [1e9, "B"], [1e6, "M"], [1e3, "K"]];
 
 export function formatCombatPrice(value: number): string {
   if (!Number.isFinite(value)) return "0";
-  const sign = value < 0 ? "-" : "";
-  const abs = Math.abs(value);
+  const sign = value < 0 ? "-" : "", abs = Math.abs(value);
   if (abs < 10000) return `${sign}${Math.round(abs)}`;
-  if (abs >= 1e12) return `${sign}${(abs / 1e12).toPrecision(4).replace(/\.?0+$/, "")}T`;
-  if (abs >= 1e9) return `${sign}${(abs / 1e9).toPrecision(4).replace(/\.?0+$/, "")}B`;
-  if (abs >= 1e6) return `${sign}${(abs / 1e6).toPrecision(4).replace(/\.?0+$/, "")}M`;
-  if (abs >= 1e3) return `${sign}${(abs / 1e3).toPrecision(4).replace(/\.?0+$/, "")}K`;
+  for (const [unit, suffix] of PRICE_UNITS) {
+    if (abs >= unit) return `${sign}${(abs / unit).toPrecision(4).replace(/\.?0+$/, "")}${suffix}`;
+  }
   return `${sign}${Math.round(abs)}`;
 }
 
 export function formatBattleDuration(seconds: number): string {
   const sec = Math.max(0, Math.floor(seconds));
-  const d = Math.floor(sec / 86400);
-  const h = Math.floor((sec % 86400) / 3600);
-  const m = Math.floor((sec % 3600) / 60);
-  const s = sec % 60;
+  const d = Math.floor(sec / 86400), h = Math.floor((sec % 86400) / 3600), m = Math.floor((sec % 3600) / 60);
   if (d > 0) return `${d}d ${h}h`;
   if (h > 0) return `${h}h ${String(m).padStart(2, "0")}m`;
-  return `${m}m ${String(s).padStart(2, "0")}s`;
+  return `${m}m ${String(sec % 60).padStart(2, "0")}s`;
 }
 
-export function formatChatSummary(
-  stat: PlayerBattleAnalysis,
-  mapName: string,
-  tier: number,
-  isZh: boolean
-): string {
-  const tierTag = tier > 0 ? ` T${tier}` : "";
+export function formatChatSummary(stat: PlayerBattleAnalysis, mapName: string, tier: number, isZh: boolean): string {
+  const tag = tier > 0 ? ` T${tier}` : "";
   const dur = formatBattleDuration(stat.durationSec);
-  const luckStr = formatLuckPercent(stat.luck);
-  if (isZh) {
-    return `${mapName}${tierTag} (${dur}, ${stat.eph.toFixed(1)} 场/h) | 总计价值: ${formatCombatPrice(stat.currentIncome)}   每天收入: ${formatCombatPrice(stat.dailyIncome)}/d   期望日入: ${formatCombatPrice(stat.dailyExpectation)}/d   预计日利: ${formatCombatPrice(stat.dailyProfit)}/d   当前运气: ${luckStr}`;
-  }
-  return `${mapName}${tierTag} (${dur}, ${stat.eph.toFixed(1)} EPH) | Income: ${formatCombatPrice(stat.currentIncome)}   Daily: ${formatCombatPrice(stat.dailyIncome)}/d   Expected: ${formatCombatPrice(stat.dailyExpectation)}/d   Profit: ${formatCombatPrice(stat.dailyProfit)}/d   Luck: ${luckStr}`;
+  const [inc, daily, exp, prof] = [stat.currentIncome, stat.dailyIncome, stat.dailyExpectation, stat.dailyProfit].map(formatCombatPrice);
+  const luck = formatLuckPercent(stat.luck);
+  return isZh
+    ? `${mapName}${tag} (${dur}, ${stat.eph.toFixed(1)} 场/h) | 总计价值: ${inc}   每天收入: ${daily}/d   期望日入: ${exp}/d   预计日利: ${prof}/d   当前运气: ${luck}`
+    : `${mapName}${tag} (${dur}, ${stat.eph.toFixed(1)} EPH) | Income: ${inc}   Daily: ${daily}/d   Expected: ${exp}/d   Profit: ${prof}/d   Luck: ${luck}`;
 }
-
-// ===== Pure TypeScript Radix-2 FFT & Characteristic Function Math =====
-
-type ComplexPair = [number, number];
 
 const fftTables = new Map<number, { rev: Uint32Array; cos: Float64Array; sin: Float64Array }>();
 
 function getFftTable(n: number) {
-  const existing = fftTables.get(n);
-  if (existing) return existing;
-  const bits = Math.round(Math.log2(n));
-  const rev = new Uint32Array(n);
+  let table = fftTables.get(n);
+  if (table) return table;
+  const bits = Math.round(Math.log2(n)), rev = new Uint32Array(n), half = n >>> 1;
   for (let i = 0; i < n; i++) {
-    let x = i;
-    let r = 0;
-    for (let b = 0; b < bits; b++) {
-      r = (r << 1) | (x & 1);
-      x >>>= 1;
-    }
+    let x = i, r = 0;
+    for (let b = 0; b < bits; b++) { r = (r << 1) | (x & 1); x >>>= 1; }
     rev[i] = r;
   }
-  const cos = new Float64Array(n / 2);
-  const sin = new Float64Array(n / 2);
-  for (let k = 0; k < n / 2; k++) {
+  const cos = new Float64Array(half), sin = new Float64Array(half);
+  for (let k = 0; k < half; k++) {
     const ang = (-2 * Math.PI * k) / n;
     cos[k] = Math.cos(ang);
     sin[k] = Math.sin(ang);
   }
-  const table = { rev, cos, sin };
-  fftTables.set(n, table);
+  fftTables.set(n, (table = { rev, cos, sin }));
   return table;
 }
 
@@ -290,366 +146,272 @@ export function fftInPlace(re: Float64Array, im: Float64Array): void {
   const n = re.length;
   if (n <= 1) return;
   const { rev, cos, sin } = getFftTable(n);
-
   for (let i = 0; i < n; i++) {
     const j = rev[i];
     if (i < j) {
-      const tr = re[i];
-      re[i] = re[j];
-      re[j] = tr;
-      const ti = im[i];
-      im[i] = im[j];
-      im[j] = ti;
+      const tr = re[i]; re[i] = re[j]; re[j] = tr;
+      const ti = im[i]; im[i] = im[j]; im[j] = ti;
     }
   }
-
   for (let size = 2; size <= n; size <<= 1) {
-    const half = size >>> 1;
-    const step = n / size;
+    const half = size >>> 1, step = n / size;
     for (let i = 0; i < n; i += size) {
       for (let j = 0; j < half; j++) {
-        const idx = j * step;
-        const wr = cos[idx];
-        const wi = sin[idx];
-        const k = i + j;
-        const l = k + half;
-        const tr = wr * re[l] - wi * im[l];
-        const ti = wr * im[l] + wi * re[l];
-        re[l] = re[k] - tr;
-        im[l] = im[k] - ti;
-        re[k] += tr;
-        im[k] += ti;
+        const wr = cos[j * step], wi = sin[j * step], k = i + j, l = k + half;
+        const tr = wr * re[l] - wi * im[l], ti = wr * im[l] + wi * re[l];
+        re[l] = re[k] - tr; im[l] = im[k] - ti;
+        re[k] += tr; im[k] += ti;
       }
     }
   }
 }
 
-function complexMul(a: ComplexPair, b: ComplexPair): ComplexPair {
-  return [a[0] * b[0] - a[1] * b[1], a[0] * b[1] + a[1] * b[0]];
+let rootCap = 0;
+let rootScratch: Float64Array[] = [];
+const cfPool: Array<{ re: Float64Array; im: Float64Array }> = [];
+let cfPoolDepth = 0;
+
+function getRootScratch(n: number): Float64Array[] {
+  if (rootCap < n) { rootCap = n; rootScratch = Array.from({ length: 6 }, () => new Float64Array(n)); }
+  return rootScratch;
 }
 
-function complexDiv(a: ComplexPair, b: ComplexPair): ComplexPair {
-  const mag = b[0] * b[0] + b[1] * b[1];
-  if (mag === 0) return [0, 0];
-  return [(a[0] * b[0] + a[1] * b[1]) / mag, (a[1] * b[0] - a[0] * b[1]) / mag];
-}
-
-function complexPow(c: ComplexPair, exp: number): ComplexPair {
-  const arg = Math.atan2(c[1], c[0]) * exp;
-  const mag = Math.pow(c[0] * c[0] + c[1] * c[1], exp / 2);
-  return [mag * Math.cos(arg), mag * Math.sin(arg)];
-}
-
-function getRoots(angleStep: number, samples: number): [Float64Array, Float64Array] {
-  const sin = new Float64Array(samples);
-  const cos = new Float64Array(samples);
-  sin[0] = 0;
-  cos[0] = 1;
-  if (samples > 1) {
-    sin[1] = Math.sin(angleStep);
-    cos[1] = Math.cos(angleStep);
-  }
+function fillRoots(angleStep: number, samples: number, cos: Float64Array, sin: Float64Array): void {
+  cos[0] = 1; sin[0] = 0;
+  if (samples > 1) { cos[1] = Math.cos(angleStep); sin[1] = Math.sin(angleStep); }
   for (let i = 2; i < samples; i++) {
-    const j = i >>> 1;
-    const k = i - j;
+    const j = i >>> 1, k = i - j;
     sin[i] = sin[j] * cos[k] + cos[j] * sin[k];
     cos[i] = cos[j] * cos[k] - sin[j] * sin[k];
   }
-  return [cos, sin];
 }
 
-export type CharaFunc = (samples: number, scale: number) => ComplexPair[];
+function borrowBuf(samples: number): { re: Float64Array; im: Float64Array } {
+  const idx = cfPoolDepth++;
+  let pair = cfPool[idx];
+  if (!pair || pair.re.length < samples) cfPool[idx] = pair = { re: new Float64Array(samples), im: new Float64Array(samples) };
+  return pair;
+}
+
+export type CharaFunc = (samples: number, scale: number, outRe: Float64Array, outIm: Float64Array) => void;
 
 export function constantCF(x: number): CharaFunc {
-  return (samples) => Array.from({ length: samples }, () => [x, 0] as ComplexPair);
-}
-
-function mulCF(cf1: CharaFunc, cf2: CharaFunc): CharaFunc {
-  return (samples, scale) => {
-    const z = cf1(samples, scale);
-    const y = cf2(samples, scale);
-    for (let i = 0; i < samples; i++) {
-      const a0 = z[i][0];
-      const a1 = z[i][1];
-      const b0 = y[i][0];
-      const b1 = y[i][1];
-      z[i] = [a0 * b0 - a1 * b1, a0 * b1 + a1 * b0];
-    }
-    return z;
-  };
+  return (samples, _scale, outRe, outIm) => { outRe.fill(x, 0, samples); outIm.fill(0, 0, samples); };
 }
 
 export function mulListCF(cfs: CharaFunc[]): CharaFunc {
   if (cfs.length === 0) return constantCF(1);
   if (cfs.length === 1) return cfs[0];
-  return (samples, scale) => {
-    const z = cfs[0](samples, scale);
-    for (let c = 1; c < cfs.length; c++) {
-      const y = cfs[c](samples, scale);
-      for (let i = 0; i < samples; i++) {
-        const a0 = z[i][0];
-        const a1 = z[i][1];
-        const b0 = y[i][0];
-        const b1 = y[i][1];
-        z[i] = [a0 * b0 - a1 * b1, a0 * b1 + a1 * b0];
+  return (samples, scale, outRe, outIm) => {
+    cfs[0](samples, scale, outRe, outIm);
+    const tmp = borrowBuf(samples);
+    try {
+      for (let c = 1; c < cfs.length; c++) {
+        cfs[c](samples, scale, tmp.re, tmp.im);
+        for (let i = 0; i < samples; i++) {
+          const ar = outRe[i], ai = outIm[i], br = tmp.re[i], bi = tmp.im[i];
+          outRe[i] = ar * br - ai * bi;
+          outIm[i] = ar * bi + ai * br;
+        }
       }
+    } finally {
+      cfPoolDepth--;
     }
-    return z;
   };
 }
 
 export function powCF(cf: CharaFunc, n: number): CharaFunc {
   if (n === 1) return cf;
   if (n <= 0) return constantCF(1);
-  return (samples, scale) => {
-    const z = cf(samples, scale);
+  if (Number.isInteger(n)) {
+    return (samples, scale, outRe, outIm) => {
+      cf(samples, scale, outRe, outIm);
+      for (let i = 0; i < samples; i++) {
+        let rr = 1, ri = 0, br = outRe[i], bi = outIm[i], e = n;
+        while (e > 0) {
+          if (e & 1) { const tr = rr * br - ri * bi; ri = rr * bi + ri * br; rr = tr; }
+          e >>>= 1;
+          if (e > 0) { const tr = br * br - bi * bi; bi = 2 * br * bi; br = tr; }
+        }
+        outRe[i] = rr; outIm[i] = ri;
+      }
+    };
+  }
+  return (samples, scale, outRe, outIm) => {
+    cf(samples, scale, outRe, outIm);
     for (let i = 0; i < samples; i++) {
-      z[i] = complexPow(z[i], n);
+      const r = outRe[i], im = outIm[i], arg = Math.atan2(im, r) * n, mag = Math.pow(r * r + im * im, n * 0.5);
+      outRe[i] = mag * Math.cos(arg);
+      outIm[i] = mag * Math.sin(arg);
     }
-    return z;
   };
 }
 
 export function itemCountExpt(item: { minCount: number; maxCount: number; dropRate: number }): number {
-  return (item.dropRate * (item.minCount + item.maxCount)) / 2;
+  return item.dropRate * (item.minCount + item.maxCount) * 0.5;
 }
 
 export function itemCountVar(item: { minCount: number; maxCount: number; dropRate: number }): number {
   const { minCount: l, maxCount: r, dropRate } = item;
-  const F = (x: number) => {
-    const a = Math.floor(x);
-    const p = x - a;
-    return a * ((a * a + 0.5) / 3 + p * (a + p)) + (p * p) / 2;
-  };
-  const EX2 = () => {
-    if (r > l + 1e-5) {
-      return (F(r) - F(l)) / (r - l);
-    }
-    const x = (l + r) / 2;
-    const a = Math.floor(x);
-    const p = x - a;
-    return a * a + 2 * a * p + p;
-  };
+  const F = (x: number) => { const a = Math.floor(x), p = x - a; return a * ((a * a + 0.5) / 3 + p * (a + p)) + p * p * 0.5; };
+  let ex2: number;
+  if (r > l + 1e-5) ex2 = (F(r) - F(l)) / (r - l);
+  else { const x = (l + r) * 0.5, a = Math.floor(x), p = x - a; ex2 = a * a + 2 * a * p + p; }
   const ex = itemCountExpt(item);
-  return Math.max(0, dropRate * EX2() - ex * ex);
+  return Math.max(0, dropRate * ex2 - ex * ex);
 }
 
 export function dropItemCharaFunc(item: ItemDropModel): CharaFunc {
   const { minCount: l, maxCount: r, dropRate, price } = item;
-  if (dropRate <= 0 || price <= 0 || r <= 0) {
-    return constantCF(1);
-  }
-  const eps = 1e-8;
-  const L = Math.ceil(l);
-  const R = Math.floor(r);
+  if (dropRate <= 0 || price <= 0 || r <= 0) return constantCF(1);
+  const eps = 1e-8, L = Math.ceil(l), R = Math.floor(r), mr = 1 - dropRate;
 
   if (L > R || r - l < eps) {
-    const p = (l + r) / 2 - R;
-    const pr = p * dropRate;
-    const mpr = (1 - p) * dropRate;
-    const mr = 1 - dropRate;
-
-    return (samples, scale) => {
-      const val: ComplexPair[] = new Array(samples);
+    const p = (l + r) * 0.5 - R, pr = p * dropRate, mpr = (1 - p) * dropRate;
+    return (samples, scale, outRe, outIm) => {
+      const [c1, s1, cR, sR] = getRootScratch(samples);
       const base = 2 * Math.PI * scale * price;
-      const [cosR1, sinR1] = getRoots(base * (R + 1), samples);
-      const [cosR, sinR] = getRoots(base * R, samples);
-      for (let T = 0; T < samples; T++) {
-        val[T] = [cosR1[T] * pr + cosR[T] * mpr + mr, sinR1[T] * pr + sinR[T] * mpr];
-      }
-      return val;
+      fillRoots(base * (R + 1), samples, c1, s1);
+      fillRoots(base * R, samples, cR, sR);
+      for (let T = 0; T < samples; T++) { outRe[T] = c1[T] * pr + cR[T] * mpr + mr; outIm[T] = s1[T] * pr + sR[T] * mpr; }
     };
   }
 
   if (L === R) {
     const pL = (dropRate * (L - l) * (L - l)) / ((r - l) * 2);
     const pR = (dropRate * (r - R) * (r - R)) / ((r - l) * 2);
-    const mr = 1 - dropRate;
-
-    return (samples, scale) => {
-      const val: ComplexPair[] = new Array(samples);
+    const sumP = pL + pR, diffP = pR - pL;
+    return (samples, scale, outRe, outIm) => {
+      const [c, s, cR, sR] = getRootScratch(samples);
       const base = 2 * Math.PI * scale * price;
-      const [cos, sin] = getRoots(base, samples);
-      const [cosR, sinR] = getRoots(base * R, samples);
+      fillRoots(base, samples, c, s);
+      fillRoots(base * R, samples, cR, sR);
       for (let T = 0; T < samples; T++) {
-        const a: ComplexPair = [dropRate + (pL + pR) * (cos[T] - 1), (-pL + pR) * sin[T]];
-        const c = complexMul([cosR[T], sinR[T]], a);
-        c[0] += mr;
-        val[T] = c;
+        const a0 = dropRate + sumP * (c[T] - 1), a1 = diffP * s[T];
+        outRe[T] = cR[T] * a0 - sR[T] * a1 + mr;
+        outIm[T] = cR[T] * a1 + sR[T] * a0;
       }
-      return val;
     };
   }
 
-  const dL = L - l;
-  const dR = r - R;
-  const dL2 = dL * dL;
-  const dR2 = dR * dR;
-  const mr = 1 - dropRate;
-  const invLen = dropRate / (r - l);
+  const dL = L - l, dR = r - R, dL2 = dL * dL, dR2 = dR * dR;
+  const span = R - L, invLen = dropRate / (r - l), hasFracEnds = dL !== 0 || dR !== 0;
 
-  return (samples, scale) => {
-    const val: ComplexPair[] = new Array(samples);
+  return (samples, scale, outRe, outIm) => {
+    const [c, s, cR, sR, cLBuf, sLBuf] = getRootScratch(samples);
     const base = 2 * Math.PI * scale * price;
-    const [cos, sin] = getRoots(base, samples);
-    const [cosR, sinR] = getRoots(base * R, samples);
-    const [cosL, sinL] = getRoots(base * L, samples);
+    fillRoots(base, samples, c, s);
+    fillRoots(base * R, samples, cR, sR);
+    const cL = L === 1 ? c : cLBuf, sL = L === 1 ? s : sLBuf;
+    if (L !== 1) fillRoots(base * L, samples, cL, sL);
+
     for (let T = 0; T < samples; T++) {
-      const ctm1d2 = (cos[T] - 1) / 2;
-      const std2 = sin[T] / 2;
-      const elt: ComplexPair = [cosL[T], sinL[T]];
-      const ert: ComplexPair = [cosR[T], sinR[T]];
-      const fL = complexMul([dL + dL2 * ctm1d2, -dL2 * std2], elt);
-      const fR = complexMul([dR + dR2 * ctm1d2, dR2 * std2], ert);
-      const irwin: ComplexPair =
-        ctm1d2 > -eps && std2 < eps && std2 > -eps
-          ? [(R - L) * elt[0], (R - L) * (elt[1] + std2 * (R - L - 1))]
-          : complexDiv([ert[0] - elt[0], ert[1] - elt[1]], [ctm1d2 * 2, std2 * 2]);
-      const fMid = complexMul(irwin, [1 + ctm1d2, std2]);
-      val[T] = [mr + invLen * (fL[0] + fR[0] + fMid[0]), invLen * (fL[1] + fR[1] + fMid[1])];
+      const ctm1d2 = (c[T] - 1) * 0.5, std2 = s[T] * 0.5;
+      const el0 = cL[T], el1 = sL[T], er0 = cR[T], er1 = sR[T];
+      let ir0: number, ir1: number;
+      if (ctm1d2 > -eps && std2 < eps && std2 > -eps) {
+        ir0 = span * el0; ir1 = span * (el1 + std2 * (span - 1));
+      } else {
+        const n0 = er0 - el0, n1 = er1 - el1, d0 = ctm1d2 * 2, d1 = std2 * 2, mag = d0 * d0 + d1 * d1;
+        ir0 = mag ? (n0 * d0 + n1 * d1) / mag : 0;
+        ir1 = mag ? (n1 * d0 - n0 * d1) / mag : 0;
+      }
+      const m0 = 1 + ctm1d2;
+      let sum0 = ir0 * m0 - ir1 * std2, sum1 = ir0 * std2 + ir1 * m0;
+      if (hasFracEnds) {
+        const kL0 = dL + dL2 * ctm1d2, kL1 = -dL2 * std2, kR0 = dR + dR2 * ctm1d2, kR1 = dR2 * std2;
+        sum0 += kL0 * el0 - kL1 * el1 + kR0 * er0 - kR1 * er1;
+        sum1 += kL0 * el1 + kL1 * el0 + kR0 * er1 + kR1 * er0;
+      }
+      outRe[T] = mr + invLen * sum0;
+      outIm[T] = invLen * sum1;
     }
-    return val;
   };
 }
 
+let scaledBuf: [Float64Array, Float64Array, Float64Array] = [new Float64Array(0), new Float64Array(0), new Float64Array(0)];
+
 function getScaledCDF(cf: CharaFunc, samples: number, scale: number): (x: number) => number {
-  const padding = 2;
-  const offset = 0.4;
-  const N = samples * padding;
-  const val = cf(samples, scale * (1 - offset));
+  const offset = 0.4, N = samples * 2;
+  if (scaledBuf[0].length < N) scaledBuf = [new Float64Array(N), new Float64Array(N), new Float64Array(N)];
+  const re = scaledBuf[0].subarray(0, N), im = scaledBuf[1].subarray(0, N), rawCdf = scaledBuf[2];
 
-  const re = new Float64Array(N);
-  const im = new Float64Array(N);
-  for (let i = 0; i < samples; i++) {
-    re[i] = val[i][0];
-    im[i] = val[i][1];
-  }
-
+  cf(samples, scale * (1 - offset), re, im);
+  re.fill(0, samples); im.fill(0, samples);
   fftInPlace(re, im);
 
   let sum = 0;
-  for (let i = 0; i < N; i++) {
-    re[i] -= 0.5;
-    sum += re[i];
-  }
-  if (sum <= 0 || !Number.isFinite(sum)) {
-    return () => 0.5;
-  }
-  for (let i = 0; i < N; i++) {
-    re[i] /= sum;
-  }
+  for (let i = 0; i < N; i++) { re[i] -= 0.5; sum += re[i]; }
+  if (sum <= 0 || !Number.isFinite(sum)) return () => 0.5;
+  const invSum = 1 / sum;
+  for (let i = 0; i < N; i++) re[i] *= invSum;
 
-  const rawCdf = new Float64Array(N);
-  rawCdf[0] = (re[0] + re[N - 1]) / 2;
-  for (let i = 1; i < N; i++) {
-    rawCdf[i] = rawCdf[i - 1] + (re[i] + re[i - 1]) / 2;
-  }
+  rawCdf[0] = (re[0] + re[N - 1]) * 0.5;
+  for (let i = 1; i < N; i++) rawCdf[i] = rawCdf[i - 1] + (re[i] + re[i - 1]) * 0.5;
 
-  // Moving median filter (window radius = padding)
+  // 4-point moving median: (sum - min - max) / 2 avoids per-sample sort().
   const cdf = new Float64Array(N);
-  const win = new Array<number>(2 * padding);
-  for (let i = 0; i < N; i++) {
-    let idx = 0;
-    for (let j = i - padding + 1; j <= i + padding; j++) {
-      const p = rawCdf[((j % N) + N) % N];
-      win[idx++] = j < 0 ? p - 1 : j >= N ? p + 1 : p;
-    }
-    win.sort((a, b) => a - b);
-    cdf[i] = (win[padding - 1] + win[padding]) / 2;
-  }
+  const med4 = (a: number, b: number, c: number, d: number) =>
+    (a + b + c + d - Math.min(a, b, c, d) - Math.max(a, b, c, d)) * 0.5;
+  cdf[0] = med4(rawCdf[N - 1] - 1, rawCdf[0], rawCdf[1], rawCdf[2]);
+  for (let i = 1; i < N - 2; i++) cdf[i] = med4(rawCdf[i - 1], rawCdf[i], rawCdf[i + 1], rawCdf[i + 2]);
+  cdf[N - 2] = med4(rawCdf[N - 3], rawCdf[N - 2], rawCdf[N - 1], rawCdf[0] + 1);
+  cdf[N - 1] = med4(rawCdf[N - 2], rawCdf[N - 1], rawCdf[0] + 1, rawCdf[1] + 1);
 
-  const baseIdx = Math.floor(N * (1 - offset));
-  const base = cdf[baseIdx] - 1;
-  for (let i = 0; i < N; i++) cdf[i] -= base;
-  for (let i = 1; i < N; i++) {
-    if (cdf[i] < cdf[i - 1]) cdf[i] = cdf[i - 1];
-  }
+  const base = cdf[Math.floor(N * (1 - offset))] - 1;
+  cdf[0] -= base;
+  for (let i = 1; i < N; i++) { const v = cdf[i] - base; cdf[i] = v < cdf[i - 1] ? cdf[i - 1] : v; }
 
   return (x: number) => {
     if (x < 0) return 0;
     if (x >= 1) return 1;
     const t = x * (1 - offset) * N - 0.5;
-    let i = Math.floor(t + 0.5);
-    if (i < 0) i = 0;
-    if (i >= N) i = N - 1;
-    const r = t - i;
-    const L = i - 1 < 0 ? cdf[i + N - 1] - 1 : cdf[i - 1];
-    const R = i + 1 >= N ? cdf[i - N + 1] + 1 : cdf[i + 1];
-    const A = (cdf[i] + L) / 2;
-    const B = (cdf[i] + R) / 2;
-    const kA = cdf[i] - L;
-    const kB = R - cdf[i];
+    const i = Math.min(N - 1, Math.max(0, Math.floor(t + 0.5)));
+    const r = t - i, ci = cdf[i];
+    const L = i === 0 ? cdf[N - 1] - 1 : cdf[i - 1];
+    const R = i + 1 === N ? cdf[0] + 1 : cdf[i + 1];
     const ret =
-      2 * (r + 1) * (r - 0.5) * (r - 0.5) * A +
-      2 * (1 - r) * (r + 0.5) * (r + 0.5) * B +
-      (r * r - 0.25) * ((r - 0.5) * kA + (r + 0.5) * kB);
+      (r + 1) * (r - 0.5) * (r - 0.5) * (ci + L) +
+      (1 - r) * (r + 0.5) * (r + 0.5) * (ci + R) +
+      (r * r - 0.25) * ((r - 0.5) * (ci - L) + (r + 0.5) * (R - ci));
     return ret < 0 ? 0 : ret > 1 ? 1 : ret;
   };
 }
 
-function binarySearchInverse(fn: (x: number) => number, left: number, right: number, target: number): number {
-  let l = left;
-  let r = right;
-  for (let i = 0; i < 48; i++) {
-    const mid = (l + r) / 2;
-    if (fn(mid) < target) l = mid;
-    else r = mid;
-  }
-  return (l + r) / 2;
-}
-
-export function getCharaFuncCDF(
-  cf: CharaFunc,
-  initialLimit: number,
-  samples = 1024
-): { limit: number; cdf: (x: number) => number } {
-  const eps = 1e-4;
-  const speed = 0.9;
-  const limitEps = 1e-4;
-  const maxIter = 20;
-  const rescaleSamples = 64;
+export function getCharaFuncCDF(cf: CharaFunc, initialLimit: number, samples = 1024): { limit: number; cdf: (x: number) => number } {
+  const eps = 1e-4, speed = 0.9;
   let limit = Math.max(100, initialLimit);
-
-  for (let i = 0; i < maxIter; i++) {
-    const rough = getScaledCDF(cf, rescaleSamples, 1 / limit);
+  for (let iter = 0; iter < 20; iter++) {
+    const rough = getScaledCDF(cf, 64, 1 / limit);
     if (rough(speed) < 1 - eps) break;
-    const x = binarySearchInverse(rough, 0, 1, 1 - eps);
-    if (x / speed > 1 - limitEps || x <= 1e-6) break;
+    let l = 0, r = 1;
+    for (let b = 0; b < 36; b++) { const mid = (l + r) * 0.5; if (rough(mid) < 1 - eps) l = mid; else r = mid; }
+    const x = (l + r) * 0.5;
+    if (x / speed > 1 - 1e-4 || x <= 1e-6) break;
     limit *= x / speed;
   }
-
   const finalCdf = getScaledCDF(cf, samples, 1 / limit);
-  return {
-    limit,
-    cdf: (x: number) => finalCdf(x / limit),
-  };
+  return { limit, cdf: (x: number) => finalCdf(x / limit) };
 }
 
-// ===== Spawn DP & DAG =====
 
-export function computeExpectedSpawns(
-  spawns: SpawnEntry[],
-  maxSpawnCount: number,
-  maxTotalStrength: number
-): Record<string, number> {
+export function computeExpectedSpawns(spawns: SpawnEntry[], maxSpawnCount: number, maxTotalStrength: number): Record<string, number> {
   const res: Record<string, number> = {};
   for (const m of spawns) res[m.hrid] = 0;
   if (!spawns.length || maxSpawnCount <= 0 || maxTotalStrength <= 0) return res;
 
-  const N = Math.min(200, Math.floor(maxTotalStrength));
-  const K = Math.min(50, Math.floor(maxSpawnCount));
-  const dp: number[][] = Array.from({ length: N + 1 }, () => new Array(K + 1).fill(0));
-  dp[0][0] = 1;
-
+  const N = Math.min(200, Math.floor(maxTotalStrength)), K = Math.min(50, Math.floor(maxSpawnCount)), stride = K + 1;
+  const dp = new Float64Array((N + 1) * stride);
+  dp[0] = 1;
   for (let i = 0; i <= N; i++) {
     for (let j = 0; j <= K; j++) {
-      if (dp[i][j] === 0) continue;
+      const cur = dp[i * stride + j];
+      if (!cur) continue;
       for (const m of spawns) {
-        const ni = i + Math.max(1, Math.round(m.strength || 1));
-        const nj = j + 1;
+        const ni = i + Math.max(1, Math.round(m.strength || 1)), nj = j + 1;
         if (ni > N || nj > K) continue;
-        const val = dp[i][j] * m.rate;
-        dp[ni][nj] += val;
+        const val = cur * m.rate;
+        dp[ni * stride + nj] += val;
         res[m.hrid] = (res[m.hrid] || 0) + val;
       }
     }
@@ -657,201 +419,128 @@ export function computeExpectedSpawns(
   return res;
 }
 
-interface SpawnGraphNode {
-  init: number;
-  edges: Array<{ to: number; hrid: string }>;
-}
+function normalWaveCF(spawnInfo: CombatMapEntry["spawnInfo"], monsterDrops: Record<string, ItemDropModel[]>): CharaFunc {
+  const { spawns, maxSpawnCount, maxTotalStrength } = spawnInfo;
+  if (!spawns.length || maxSpawnCount <= 0 || maxTotalStrength <= 0) return constantCF(1);
 
-function buildSpawnTransGraph(spawns: SpawnEntry[], maxSpawnCount: number, maxTotalStrength: number): SpawnGraphNode[] {
-  const K = Math.min(50, Math.floor(maxSpawnCount));
-  const N = Math.min(200, Math.floor(maxTotalStrength));
+  const spawnCfs = spawns.map((m) => mulListCF((monsterDrops[m.hrid] || []).map(dropItemCharaFunc)));
+  const K = Math.min(50, Math.floor(maxSpawnCount)), N = Math.min(200, Math.floor(maxTotalStrength));
   const idMap = new Map<number, number>();
-  const nodes: SpawnGraphNode[] = [];
-
-  const key = (i: number, j: number) => i * (K + 1) + j;
+  const graph: Array<{ init: number; edges: Array<{ to: number; spawnIdx: number }> }> = [];
   const getId = (i: number, j: number) => {
-    const k = key(i, j);
-    const existing = idMap.get(k);
-    if (existing !== undefined) return existing;
-    const id = nodes.length;
-    idMap.set(k, id);
-    nodes.push({ init: 0, edges: [] });
+    const k = i * (K + 1) + j;
+    let id = idMap.get(k);
+    if (id === undefined) { id = graph.length; idMap.set(k, id); graph.push({ init: 0, edges: [] }); }
     return id;
   };
-
   getId(0, 0);
-
   for (let i = 0; i <= N; i++) {
     for (let j = 0; j <= K; j++) {
-      const k = key(i, j);
-      const id = idMap.get(k);
+      const id = idMap.get(i * (K + 1) + j);
       if (id === undefined) continue;
-      for (const m of spawns) {
-        const ni = i + Math.max(1, Math.round(m.strength || 1));
-        const nj = j + 1;
-        if (ni > N || nj > K) {
-          nodes[id].init += m.rate;
-        } else {
-          nodes[id].edges.push({ to: getId(ni, nj), hrid: m.hrid });
-        }
+      for (let s = 0; s < spawns.length; s++) {
+        const ni = i + Math.max(1, Math.round(spawns[s].strength || 1)), nj = j + 1;
+        if (ni > N || nj > K) graph[id].init += spawns[s].rate;
+        else graph[id].edges.push({ to: getId(ni, nj), spawnIdx: s });
       }
     }
   }
-  return nodes;
-}
 
-function normalWaveCF(
-  spawnInfo: CombatMapEntry["spawnInfo"],
-  monsterDrops: Record<string, ItemDropModel[]>
-): CharaFunc {
-  const { spawns, maxSpawnCount, maxTotalStrength } = spawnInfo;
-  if (!spawns.length || maxSpawnCount <= 0 || maxTotalStrength <= 0) {
-    return constantCF(1);
-  }
-
-  const cfs: Record<string, CharaFunc> = {};
-  for (const m of spawns) {
-    cfs[m.hrid] = mulListCF((monsterDrops[m.hrid] || []).map((d) => dropItemCharaFunc(d)));
-  }
-
-  const transGraph = buildSpawnTransGraph(spawns, maxSpawnCount, maxTotalStrength);
-  return (samples, scale) => {
-    const cfTab: Record<string, ComplexPair[]> = {};
-    for (const m of spawns) {
-      const z = cfs[m.hrid](samples, scale);
-      for (let i = 0; i < samples; i++) {
-        z[i][0] *= m.rate;
-        z[i][1] *= m.rate;
-      }
-      cfTab[m.hrid] = z;
+  let tabRe = new Float64Array(0), tabIm = new Float64Array(0);
+  let dpRe = new Float64Array(0), dpIm = new Float64Array(0);
+  return (samples, scale, outRe, outIm) => {
+    if (tabRe.length < spawns.length * samples) { tabRe = new Float64Array(spawns.length * samples); tabIm = new Float64Array(spawns.length * samples); }
+    if (dpRe.length < graph.length * samples) { dpRe = new Float64Array(graph.length * samples); dpIm = new Float64Array(graph.length * samples); }
+    for (let s = 0; s < spawns.length; s++) {
+      const sRe = tabRe.subarray(s * samples, (s + 1) * samples), sIm = tabIm.subarray(s * samples, (s + 1) * samples);
+      spawnCfs[s](samples, scale, sRe, sIm);
+      const rate = spawns[s].rate;
+      for (let i = 0; i < samples; i++) { sRe[i] *= rate; sIm[i] *= rate; }
     }
-
-    const val: ComplexPair[][] = new Array(transGraph.length);
-    for (let u = transGraph.length - 1; u >= 0; u--) {
-      const cur: ComplexPair[] = Array.from({ length: samples }, () => [transGraph[u].init, 0] as ComplexPair);
-      for (const edge of transGraph[u].edges) {
-        const child = val[edge.to];
-        const mcf = cfTab[edge.hrid];
+    for (let u = graph.length - 1; u >= 0; u--) {
+      const node = graph[u];
+      const uRe = u === 0 ? outRe : dpRe.subarray(u * samples, (u + 1) * samples);
+      const uIm = u === 0 ? outIm : dpIm.subarray(u * samples, (u + 1) * samples);
+      uRe.fill(node.init, 0, samples); uIm.fill(0, 0, samples);
+      for (const edge of node.edges) {
+        const cOff = edge.to * samples, mOff = edge.spawnIdx * samples;
         for (let i = 0; i < samples; i++) {
-          cur[i][0] += child[i][0] * mcf[i][0] - child[i][1] * mcf[i][1];
-          cur[i][1] += child[i][0] * mcf[i][1] + child[i][1] * mcf[i][0];
+          const cr = dpRe[cOff + i], ci = dpIm[cOff + i], mr = tabRe[mOff + i], mi = tabIm[mOff + i];
+          uRe[i] += cr * mr - ci * mi;
+          uIm[i] += cr * mi + ci * mr;
         }
       }
-      val[u] = cur;
     }
-    return val[0];
   };
 }
 
-// ===== Drop Expectation, Variance & CDF =====
 
-export function computeDropExpectation(dropData: MapDropData): number {
-  let total = 0;
-  for (const drops of Object.values(dropData.bossDrops)) {
-    for (const item of drops) {
-      total += dropData.bossCount * itemCountExpt(item) * item.price;
-    }
-  }
+function forEachMapDrop(dropData: MapDropData, fn: (item: ItemDropModel, mult: number) => void): void {
+  for (const drops of Object.values(dropData.bossDrops)) for (const item of drops) fn(item, dropData.bossCount);
   const expSpawns = dropData.spawnInfo.expectedSpawns;
   for (const [hrid, drops] of Object.entries(dropData.monsterDrops)) {
     const cnt = (expSpawns[hrid] || 0) * dropData.normalCount;
-    if (cnt <= 0) continue;
-    for (const item of drops) {
-      total += cnt * itemCountExpt(item) * item.price;
-    }
+    if (cnt > 0) for (const item of drops) fn(item, cnt);
   }
+}
+
+export function computeDropExpectation(dropData: MapDropData): number {
+  let total = 0;
+  forEachMapDrop(dropData, (it, cnt) => { total += cnt * itemCountExpt(it) * it.price; });
   return total;
 }
 
 export function computeDropVariance(dropData: MapDropData): number {
   let total = 0;
-  for (const drops of Object.values(dropData.bossDrops)) {
-    for (const item of drops) {
-      total += dropData.bossCount * itemCountVar(item) * item.price * item.price;
-    }
-  }
-  const expSpawns = dropData.spawnInfo.expectedSpawns;
-  for (const [hrid, drops] of Object.entries(dropData.monsterDrops)) {
-    const cnt = (expSpawns[hrid] || 0) * dropData.normalCount;
-    if (cnt <= 0) continue;
-    for (const item of drops) {
-      total += cnt * itemCountVar(item) * item.price * item.price;
-    }
-  }
+  forEachMapDrop(dropData, (it, cnt) => { total += cnt * itemCountVar(it) * it.price * it.price; });
   return total;
 }
 
-export function computeBattleLuckCDF(
-  dropData: MapDropData,
-  expectation: number,
-  stddev: number,
-  samples = 1024
-): ((income: number) => number) | null {
+export function computeBattleLuckCDF(dropData: MapDropData, expectation: number, stddev: number, samples = 1024): ((income: number) => number) | null {
   const totalWaves = dropData.bossCount + dropData.normalCount;
   if (totalWaves <= 0 || expectation <= 0 || stddev <= 0) return null;
 
   const dungeonDrops = dropData.bossDrops["_dungeon"];
-  if (dropData.mapType === "dungeon" && dungeonDrops && dungeonDrops.length > 0) {
-    let deterministicOffset = 0;
+  if (dropData.mapType === "dungeon" && dungeonDrops?.length) {
+    let offset = 0;
     const randomCFs: CharaFunc[] = [];
-
     for (const drop of dungeonDrops) {
       if (drop.price <= 0 || drop.dropRate <= 0) continue;
       if (drop.dropRate >= 1 && Math.abs(drop.maxCount - drop.minCount) < 1e-8) {
-        const baseInt = Math.floor(drop.minCount);
-        const frac = drop.minCount - baseInt;
-        deterministicOffset += baseInt * drop.price * dropData.bossCount;
-        if (frac > 1e-6) {
-          randomCFs.push(
-            powCF(
-              dropItemCharaFunc({
-                hrid: drop.hrid,
-                dropRate: 1,
-                minCount: frac,
-                maxCount: frac,
-                price: drop.price,
-              }),
-              dropData.bossCount
-            )
-          );
-        }
+        const baseInt = Math.floor(drop.minCount), frac = drop.minCount - baseInt;
+        offset += baseInt * drop.price * dropData.bossCount;
+        if (frac > 1e-6) randomCFs.push(powCF(dropItemCharaFunc({ ...drop, dropRate: 1, minCount: frac, maxCount: frac }), dropData.bossCount));
       } else {
         randomCFs.push(powCF(dropItemCharaFunc(drop), dropData.bossCount));
       }
     }
-
-    if (randomCFs.length === 0) return null;
-    const cf = mulListCF(randomCFs);
-    const remainingExp = Math.max(100, expectation - deterministicOffset);
-    const initLimit = Math.max(1e6, remainingExp + 10 * stddev, 2e5 * dropData.bossCount);
-    const { cdf } = getCharaFuncCDF(cf, initLimit, samples);
-    return (income: number) => cdf(income - deterministicOffset);
+    if (!randomCFs.length) return null;
+    const initLimit = Math.max(1e6, Math.max(100, expectation - offset) + 10 * stddev, 2e5 * dropData.bossCount);
+    const { cdf } = getCharaFuncCDF(mulListCF(randomCFs), initLimit, samples);
+    return (income: number) => cdf(income - offset);
   }
 
-  const normalCF =
-    dropData.normalCount > 0 ? powCF(normalWaveCF(dropData.spawnInfo, dropData.monsterDrops), dropData.normalCount) : constantCF(1);
-  const bossWaveCF = mulListCF(
-    Object.values(dropData.bossDrops).map((drops) => mulListCF(drops.map((d) => dropItemCharaFunc(d))))
-  );
-  const bossCF = dropData.bossCount > 0 ? powCF(bossWaveCF, dropData.bossCount) : constantCF(1);
-  const fullCF = mulCF(normalCF, bossCF);
-
+  const parts: CharaFunc[] = [];
+  if (dropData.normalCount > 0) parts.push(powCF(normalWaveCF(dropData.spawnInfo, dropData.monsterDrops), dropData.normalCount));
+  if (dropData.bossCount > 0) {
+    const bossItems = Object.values(dropData.bossDrops).flat().map(dropItemCharaFunc);
+    if (bossItems.length) parts.push(powCF(mulListCF(bossItems), dropData.bossCount));
+  }
   const initLimit = Math.max(1e8, 2e5 * totalWaves, (expectation + 10 * stddev) * 1.5);
-  const { cdf } = getCharaFuncCDF(fullCF, initLimit, samples);
-  return cdf;
+  return getCharaFuncCDF(mulListCF(parts), initLimit, samples).cdf;
 }
 
-// ===== Price Resolver (Kangkang Luck style: special items + shop tokens + chests) =====
+
+interface PriceTriple { ask: number; bid: number; bidNet: number; }
+const scalePrice = (p: PriceTriple, div: number): PriceTriple => ({ ask: p.ask / div, bid: p.bid / div, bidNet: p.bidNet / div });
 
 export class CombatPriceResolver {
   private marketStore: MarketStore;
   private clientData: any | null = null;
-  private specialPrices = new Map<string, { ask: number; bid: number; bidNet: number }>();
+  private specialPrices = new Map<string, PriceTriple>();
   private cacheKey = "";
 
-  constructor(marketStore: MarketStore) {
-    this.marketStore = marketStore;
-  }
+  constructor(marketStore: MarketStore) { this.marketStore = marketStore; }
 
   private ensureCache(clientData: any | null, marketLoadedKey: string): void {
     const key = `${clientData ? "cd1" : "cd0"}:${marketLoadedKey}`;
@@ -859,142 +548,81 @@ export class CombatPriceResolver {
     this.cacheKey = key;
     this.clientData = clientData;
     this.specialPrices.clear();
-
     this.specialPrices.set("/items/coin", { ask: 1, bid: 1, bidNet: 1 });
     if (!clientData) return;
 
-    const bagP = this.readRawPrice("/items/bag_of_10_cowbells", 0);
-    if (bagP.ask > 0 || bagP.bid > 0) {
-      this.specialPrices.set("/items/cowbell", {
-        ask: bagP.ask / 10,
-        bid: bagP.bid / 10,
-        bidNet: bagP.bidNet / 10,
-      });
-    }
-
-    const mirrorP = this.readRawPrice("/items/mirror_of_protection", 0);
+    const bagP = this.readRawPrice("/items/bag_of_10_cowbells");
+    if (bagP.ask > 0 || bagP.bid > 0) this.specialPrices.set("/items/cowbell", scalePrice(bagP, 10));
+    const mirrorP = this.readRawPrice("/items/mirror_of_protection");
     if (mirrorP.ask > 0 || mirrorP.bid > 0) {
-      for (const hrid of ["/items/chimerical_quiver", "/items/sinister_cape", "/items/enchanted_cloak"]) {
-        this.specialPrices.set(hrid, mirrorP);
-      }
+      for (const h of ["/items/chimerical_quiver", "/items/sinister_cape", "/items/enchanted_cloak"]) this.specialPrices.set(h, mirrorP);
     }
 
-    // Shop tokens best exchange rate
-    const shopMap = clientData.shopItemDetailMap || {};
-    const costItemBest = new Map<string, { ask: number; bid: number; bidNet: number }>();
-    for (const detail of Object.values<any>(shopMap)) {
-      if (!detail?.itemHrid || !Array.isArray(detail.costs) || detail.costs.length === 0) continue;
-      const outP = this.getAllPriceModes(detail.itemHrid, 0);
+    const costBest = new Map<string, PriceTriple>();
+    for (const detail of Object.values<any>(clientData.shopItemDetailMap || {})) {
+      if (!detail?.itemHrid || !Array.isArray(detail.costs) || !detail.costs.length) continue;
+      const outP = this.getAllPriceModes(detail.itemHrid);
       for (const c of detail.costs) {
         if (!c?.itemHrid || c.itemHrid === "/items/coin" || !c.count) continue;
-        const div = detail.costs.length * c.count;
-        const ask = outP.ask / div;
-        const bid = outP.bid / div;
-        const bidNet = outP.bidNet / div;
-        const prev = costItemBest.get(c.itemHrid);
-        if (!prev || bidNet > prev.bidNet) {
-          costItemBest.set(c.itemHrid, { ask, bid, bidNet });
-        }
+        const next = scalePrice(outP, detail.costs.length * c.count);
+        const prev = costBest.get(c.itemHrid);
+        if (!prev || next.bidNet > prev.bidNet) costBest.set(c.itemHrid, next);
       }
     }
-    for (const [hrid, p] of costItemBest.entries()) {
-      this.specialPrices.set(hrid, p);
-    }
+    for (const [hrid, p] of costBest) this.specialPrices.set(hrid, p);
 
-    // Iterative chest expected value + task token valuation
-    const openables = clientData.openableLootDropMap || {};
-    const taskShop = clientData.taskShopItemDetailMap || {};
+    const openables = clientData.openableLootDropMap || {}, taskShop = clientData.taskShopItemDetailMap || {};
     for (let iter = 0; iter < 12; iter++) {
       for (const [boxHrid, items] of Object.entries<any[]>(openables)) {
         if (boxHrid === "/items/bag_of_10_cowbells" || !Array.isArray(items)) continue;
-        let totalAsk = 0;
-        let totalBid = 0;
-        let totalBidNet = 0;
+        let ask = 0, bid = 0, bidNet = 0;
         for (const drop of items) {
           if (!drop?.itemHrid) continue;
-          const p = this.getAllPriceModes(drop.itemHrid, 0);
-          const expCount = ((drop.dropRate || 0) * ((drop.minCount || 0) + (drop.maxCount ?? drop.minCount ?? 0))) / 2;
-          totalAsk += p.ask * expCount;
-          totalBid += p.bid * expCount;
-          totalBidNet += p.bidNet * expCount;
+          const p = this.getAllPriceModes(drop.itemHrid);
+          const ec = (drop.dropRate || 0) * ((drop.minCount || 0) + (drop.maxCount ?? drop.minCount ?? 0)) * 0.5;
+          ask += p.ask * ec; bid += p.bid * ec; bidNet += p.bidNet * ec;
         }
-
-        const entryKeyHrid = DUNGEON_ENTRY_KEYS[boxHrid];
-        const chestKeyHrid = DUNGEON_CHEST_KEYS[boxHrid];
-        if (chestKeyHrid) {
-          const fb = CHEST_COST_FALLBACKS[boxHrid];
-          const keyP = this.getAllPriceModes(chestKeyHrid, 0);
-          const keyAsk = keyP.ask || fb?.keyAsk || 0;
-          const keyBid = keyP.bidNet || fb?.keyBid || 0;
-          let entryAsk = 0;
-          let entryBid = 0;
-          if (entryKeyHrid) {
-            const ep = this.getAllPriceModes(entryKeyHrid, 0);
-            entryAsk = ep.ask || fb?.entryAsk || 0;
-            entryBid = ep.bidNet || fb?.entryBid || 0;
-          }
-          this.specialPrices.set(boxHrid, {
-            ask: Math.max(0, totalAsk - keyBid - entryBid),
-            bid: Math.max(0, totalBid - keyAsk - entryAsk),
-            bidNet: Math.max(0, totalBidNet - keyAsk - entryAsk),
-          });
+        const chestKey = DUNGEON_CHEST_KEYS[boxHrid];
+        if (chestKey) {
+          const fb = CHEST_COST_FALLBACKS[boxHrid], kp = this.getAllPriceModes(chestKey);
+          const ep = DUNGEON_ENTRY_KEYS[boxHrid] ? this.getAllPriceModes(DUNGEON_ENTRY_KEYS[boxHrid]) : null;
+          const cAsk = (kp.ask || fb?.keyAsk || 0) + (ep ? ep.ask || fb?.entryAsk || 0 : 0);
+          const cBid = (kp.bidNet || fb?.keyBid || 0) + (ep ? ep.bidNet || fb?.entryBid || 0 : 0);
+          this.specialPrices.set(boxHrid, { ask: Math.max(0, ask - cBid), bid: Math.max(0, bid - cAsk), bidNet: Math.max(0, bidNet - cAsk) });
         } else {
-          this.specialPrices.set(boxHrid, { ask: totalAsk, bid: totalBid, bidNet: totalBidNet });
+          this.specialPrices.set(boxHrid, { ask, bid, bidNet });
         }
       }
-
-      let tokenAsk = 0;
-      let tokenBid = 0;
-      let tokenBidNet = 0;
+      let tAsk = 0, tBid = 0, tBidNet = 0;
       for (const item of Object.values<any>(taskShop)) {
-        if (!item?.cost || item.cost.itemHrid !== "/items/task_token" || !item.cost.count) continue;
-        const targetHrid = item.itemHrid || `/items/${String(item.name || "").toLowerCase().replace(/\s+/g, "_")}`;
-        const p = this.getAllPriceModes(targetHrid, 0);
-        tokenAsk = Math.max(tokenAsk, p.ask / item.cost.count);
-        tokenBid = Math.max(tokenBid, p.bid / item.cost.count);
-        tokenBidNet = Math.max(tokenBidNet, p.bidNet / item.cost.count);
+        if (item?.cost?.itemHrid !== "/items/task_token" || !item.cost.count) continue;
+        const p = this.getAllPriceModes(item.itemHrid || `/items/${String(item.name || "").toLowerCase().replace(/\s+/g, "_")}`);
+        tAsk = Math.max(tAsk, p.ask / item.cost.count);
+        tBid = Math.max(tBid, p.bid / item.cost.count);
+        tBidNet = Math.max(tBidNet, p.bidNet / item.cost.count);
       }
-      if (tokenBidNet > 0 || tokenAsk > 0) {
-        this.specialPrices.set("/items/task_token", { ask: tokenAsk, bid: tokenBid, bidNet: tokenBidNet });
-      }
+      if (tBidNet > 0 || tAsk > 0) this.specialPrices.set("/items/task_token", { ask: tAsk, bid: tBid, bidNet: tBidNet });
     }
   }
 
-  private readRawPrice(itemHrid: string, enh = 0): { ask: number; bid: number; bidNet: number } {
+  private readRawPrice(itemHrid: string, enh = 0): PriceTriple {
     if (itemHrid === "/items/coin") return { ask: 1, bid: 1, bidNet: 1 };
     const m = this.marketStore.getPrice(itemHrid, enh);
-    const rawAsk = m?.ask && m.ask > 0 ? m.ask : 0;
-    const rawBid = m?.bid && m.bid > 0 ? m.bid : 0;
-
+    const rawAsk = m?.ask && m.ask > 0 ? m.ask : 0, rawBid = m?.bid && m.bid > 0 ? m.bid : 0;
     if (rawAsk > 0 || rawBid > 0) {
       const ask = rawAsk > 0 ? rawAsk : Math.ceil(rawBid / 0.98);
       const bid = rawBid > 0 ? rawBid : Math.floor(rawAsk * 0.98);
-      const bidNet =
-        itemHrid === "/items/bag_of_10_cowbells" ? Math.floor(bid * 0.82) : Math.floor(bid * 0.98);
-      return { ask, bid, bidNet };
+      return { ask, bid, bidNet: Math.floor(bid * (itemHrid === "/items/bag_of_10_cowbells" ? 0.82 : 0.98)) };
     }
-
-    const sellPrice = this.clientData?.itemDetailMap?.[itemHrid]?.sellPrice;
-    if (typeof sellPrice === "number" && sellPrice > 0) {
-      return { ask: sellPrice, bid: sellPrice, bidNet: sellPrice };
-    }
-    return { ask: 0, bid: 0, bidNet: 0 };
+    const sell = this.clientData?.itemDetailMap?.[itemHrid]?.sellPrice;
+    return typeof sell === "number" && sell > 0 ? { ask: sell, bid: sell, bidNet: sell } : { ask: 0, bid: 0, bidNet: 0 };
   }
 
-  private getAllPriceModes(itemHrid: string, enh = 0): { ask: number; bid: number; bidNet: number } {
-    if (enh === 0 && this.specialPrices.has(itemHrid)) {
-      return this.specialPrices.get(itemHrid)!;
-    }
-    return this.readRawPrice(itemHrid, enh);
+  private getAllPriceModes(itemHrid: string, enh = 0): PriceTriple {
+    return (enh === 0 ? this.specialPrices.get(itemHrid) : undefined) ?? this.readRawPrice(itemHrid, enh);
   }
 
-  getUnitPrice(
-    itemHrid: string,
-    mode: CombatPriceMode,
-    enh = 0,
-    clientData: any | null = null,
-    marketEpoch = "0"
-  ): number {
+  getUnitPrice(itemHrid: string, mode: CombatPriceMode, enh = 0, clientData: any | null = null, marketEpoch = "0"): number {
     this.ensureCache(clientData, marketEpoch);
     const all = this.getAllPriceModes(itemHrid, enh);
     return mode === "ask" ? all.ask : all.bidNet;
@@ -1006,7 +634,13 @@ export class CombatPriceResolver {
   }
 }
 
-// ===== Combat Map Model & Rarity Registry =====
+
+const mapRawDrop = (d: any, isRare: boolean): RawMapDrop => ({
+  isRare, itemHrid: d.itemHrid, dropRate: Number(d.dropRate) || 0,
+  dropRatePerDifficultyTier: Number(d.dropRatePerDifficultyTier) || 0,
+  minCount: Number(d.minCount) || 0, maxCount: Number(d.maxCount ?? d.minCount) || 0,
+  minDifficultyTier: Number(d.minDifficultyTier ?? d.minEliteTier ?? 0) || 0,
+});
 
 export class CombatMapRegistry {
   private clientDataRef: any | null = null;
@@ -1020,147 +654,59 @@ export class CombatMapRegistry {
     this.itemFreq.clear();
 
     const monsterMap = clientData.combatMonsterDetailMap || {};
-    const actionMap = clientData.actionDetailMap || {};
+    const collectDrops = (hrid: string): RawMapDrop[] => {
+      const md = monsterMap[hrid];
+      return md ? [...(md.dropTable || []).map((d: any) => mapRawDrop(d, false)), ...(md.rareDropTable || []).map((d: any) => mapRawDrop(d, true))] : [];
+    };
 
-    for (const [actionHrid, detail] of Object.entries<any>(actionMap)) {
+    for (const [actionHrid, detail] of Object.entries<any>(clientData.actionDetailMap || {})) {
       if (!actionHrid.startsWith("/actions/combat/") || !detail?.combatZoneInfo) continue;
-
       if (detail.combatZoneInfo.isDungeon) {
-        const rewardDropTable = detail.combatZoneInfo.dungeonInfo?.rewardDropTable || [];
+        const rewardTable = detail.combatZoneInfo.dungeonInfo?.rewardDropTable || [];
         this.maps.set(actionHrid, {
-          info: {
-            type: "dungeon",
-            mapHrid: actionHrid,
-            name: detail.name || actionHrid,
-            order: detail.sortIndex || 0,
-          },
-          spawnInfo: {
-            bossWave: 1,
-            maxSpawnCount: 0,
-            maxTotalStrength: 0,
-            spawns: [],
-            expectedSpawns: {},
-          },
-          monsterDrops: {},
-          bossDrops: {
-            _dungeon: rewardDropTable.map((d: any) => ({
-              isRare: false,
-              itemHrid: d.itemHrid,
-              dropRate: Number(d.dropRate) || 0,
-              dropRatePerDifficultyTier: Number(d.dropRatePerDifficultyTier) || 0,
-              minCount: Number(d.minCount) || 0,
-              maxCount: Number(d.maxCount ?? d.minCount) || 0,
-              minDifficultyTier: Number(d.minDifficultyTier ?? d.minEliteTier ?? 0) || 0,
-            })),
-          },
+          info: { type: "dungeon", mapHrid: actionHrid, name: detail.name || actionHrid, order: detail.sortIndex || 0 },
+          spawnInfo: { bossWave: 1, maxSpawnCount: 0, maxTotalStrength: 0, spawns: [], expectedSpawns: {} },
+          monsterDrops: {}, bossDrops: { _dungeon: rewardTable.map((d: any) => mapRawDrop(d, false)) },
         });
         continue;
       }
 
-      const fightInfo = detail.combatZoneInfo.fightInfo;
-      const rawSpawnInfo = fightInfo?.randomSpawnInfo;
-      const rawSpawns = Array.isArray(rawSpawnInfo?.spawns) ? rawSpawnInfo.spawns : [];
-      if (rawSpawns.length === 0) continue;
-
+      const fightInfo = detail.combatZoneInfo.fightInfo, rawSpawn = fightInfo?.randomSpawnInfo;
+      const rawSpawns = Array.isArray(rawSpawn?.spawns) ? rawSpawn.spawns : [];
       const totalRate = rawSpawns.reduce((s: number, x: any) => s + (Number(x.rate) || 0), 0);
-      if (totalRate <= 0) continue;
+      if (!rawSpawns.length || totalRate <= 0) continue;
 
       const spawns: SpawnEntry[] = rawSpawns.map((s: any) => ({
-        hrid: s.combatMonsterHrid,
-        strength: Number(s.strength) || 1,
-        rate: (Number(s.rate) || 0) / totalRate,
-        difficultyTier: Number(s.difficultyTier ?? s.eliteTier ?? 0) || 0,
+        hrid: s.combatMonsterHrid, strength: Number(s.strength) || 1,
+        rate: (Number(s.rate) || 0) / totalRate, difficultyTier: Number(s.difficultyTier ?? s.eliteTier ?? 0) || 0,
       }));
-
-      const bossSpawns: any[] = Array.isArray(fightInfo.bossSpawns) ? fightInfo.bossSpawns : [];
       const bossWave = Number(fightInfo.battlesPerBoss) || 0;
-      const mapType: "solo" | "group" = spawns.length > 1 || bossWave > 0 ? "group" : "solo";
-
-      const collectDrops = (monsterHrid: string) => {
-        const md = monsterMap[monsterHrid];
-        if (!md) return [];
-        const normal = (md.dropTable || []).map((d: any) => ({
-          isRare: false,
-          itemHrid: d.itemHrid,
-          dropRate: Number(d.dropRate) || 0,
-          dropRatePerDifficultyTier: Number(d.dropRatePerDifficultyTier) || 0,
-          minCount: Number(d.minCount) || 0,
-          maxCount: Number(d.maxCount ?? d.minCount) || 0,
-          minDifficultyTier: Number(d.minDifficultyTier ?? d.minEliteTier ?? 0) || 0,
-        }));
-        const rare = (md.rareDropTable || []).map((d: any) => ({
-          isRare: true,
-          itemHrid: d.itemHrid,
-          dropRate: Number(d.dropRate) || 0,
-          dropRatePerDifficultyTier: Number(d.dropRatePerDifficultyTier) || 0,
-          minCount: Number(d.minCount) || 0,
-          maxCount: Number(d.maxCount ?? d.minCount) || 0,
-          minDifficultyTier: Number(d.minDifficultyTier ?? d.minEliteTier ?? 0) || 0,
-        }));
-        return [...normal, ...rare];
-      };
-
-      const monsterDrops: CombatMapEntry["monsterDrops"] = {};
-      for (const s of spawns) {
-        if (!monsterDrops[s.hrid]) monsterDrops[s.hrid] = collectDrops(s.hrid);
+      const monsterDrops: Record<string, RawMapDrop[]> = {};
+      for (const s of spawns) monsterDrops[s.hrid] ??= collectDrops(s.hrid);
+      const bossDrops: Record<string, RawMapDrop[]> = {};
+      for (const bs of Array.isArray(fightInfo.bossSpawns) ? fightInfo.bossSpawns : []) {
+        if (bs?.combatMonsterHrid) bossDrops[bs.combatMonsterHrid] ??= collectDrops(bs.combatMonsterHrid);
       }
-
-      const bossDrops: CombatMapEntry["bossDrops"] = {};
-      for (const bs of bossSpawns) {
-        if (bs?.combatMonsterHrid && !bossDrops[bs.combatMonsterHrid]) {
-          bossDrops[bs.combatMonsterHrid] = collectDrops(bs.combatMonsterHrid);
-        }
-      }
-
-      const maxSpawnCount = Number(rawSpawnInfo.maxSpawnCount) || 1;
-      const maxTotalStrength = Number(rawSpawnInfo.maxTotalStrength) || 1;
-      const expectedSpawns = computeExpectedSpawns(spawns, maxSpawnCount, maxTotalStrength);
-
+      const maxSpawnCount = Number(rawSpawn.maxSpawnCount) || 1, maxTotalStrength = Number(rawSpawn.maxTotalStrength) || 1;
       this.maps.set(actionHrid, {
-        info: {
-          type: mapType,
-          mapHrid: actionHrid,
-          name: detail.name || actionHrid,
-          order: detail.sortIndex || 0,
-        },
-        spawnInfo: {
-          bossWave,
-          maxSpawnCount,
-          maxTotalStrength,
-          spawns,
-          expectedSpawns,
-        },
-        monsterDrops,
-        bossDrops,
+        info: { type: spawns.length > 1 || bossWave > 0 ? "group" : "solo", mapHrid: actionHrid, name: detail.name || actionHrid, order: detail.sortIndex || 0 },
+        spawnInfo: { bossWave, maxSpawnCount, maxTotalStrength, spawns, expectedSpawns: computeExpectedSpawns(spawns, maxSpawnCount, maxTotalStrength) },
+        monsterDrops, bossDrops,
       });
     }
 
-    // Build global item frequency table for rarity coloring
-    const itemTotal = new Map<string, number>();
-    const itemNum = new Map<string, number>();
+    const itemTotal = new Map<string, number>(), itemNum = new Map<string, number>();
+    const acc = (drops: RawMapDrop[], mult: number) => {
+      for (const d of drops) {
+        itemTotal.set(d.itemHrid, (itemTotal.get(d.itemHrid) || 0) + (d.minCount + d.maxCount) * 0.5 * d.dropRate * mult);
+        itemNum.set(d.itemHrid, (itemNum.get(d.itemHrid) || 0) + 1);
+      }
+    };
     for (const entry of this.maps.values()) {
-      for (const [mHrid, drops] of Object.entries(entry.monsterDrops)) {
-        const expSpawn = entry.spawnInfo.expectedSpawns[mHrid] || 0;
-        for (const d of drops) {
-          const expt = ((d.minCount + d.maxCount) / 2) * d.dropRate * expSpawn;
-          itemTotal.set(d.itemHrid, (itemTotal.get(d.itemHrid) || 0) + expt);
-          itemNum.set(d.itemHrid, (itemNum.get(d.itemHrid) || 0) + 1);
-        }
-      }
-      if (entry.spawnInfo.bossWave > 0) {
-        for (const drops of Object.values(entry.bossDrops)) {
-          for (const d of drops) {
-            const expt = (((d.minCount + d.maxCount) / 2) * d.dropRate) / entry.spawnInfo.bossWave;
-            itemTotal.set(d.itemHrid, (itemTotal.get(d.itemHrid) || 0) + expt);
-            itemNum.set(d.itemHrid, (itemNum.get(d.itemHrid) || 0) + 1);
-          }
-        }
-      }
+      for (const [h, drops] of Object.entries(entry.monsterDrops)) acc(drops, entry.spawnInfo.expectedSpawns[h] || 0);
+      if (entry.spawnInfo.bossWave > 0) for (const drops of Object.values(entry.bossDrops)) acc(drops, 1 / entry.spawnInfo.bossWave);
     }
-    for (const [hrid, tot] of itemTotal.entries()) {
-      const cnt = itemNum.get(hrid) || 1;
-      this.itemFreq.set(hrid, tot / cnt);
-    }
+    for (const [hrid, tot] of itemTotal) this.itemFreq.set(hrid, tot / (itemNum.get(hrid) || 1));
   }
 
   getMapEntry(clientData: any | null, mapHrid: string | null): CombatMapEntry | null {
@@ -1170,324 +716,109 @@ export class CombatMapRegistry {
   }
 
   buildDropData(
-    clientData: any | null,
-    mapHrid: string,
-    difficultyTier: number,
-    runCount: number,
-    playerCount: number,
-    player: BattlePlayerSnapshot,
-    priceResolver: CombatPriceResolver,
-    priceMode: CombatPriceMode,
-    marketEpoch: string
+    clientData: any | null, mapHrid: string, difficultyTier: number, runCount: number, playerCount: number,
+    player: BattlePlayerSnapshot, priceResolver: CombatPriceResolver, priceMode: CombatPriceMode, marketEpoch: string
   ): MapDropData | null {
     const entry = this.getMapEntry(clientData, mapHrid);
     if (!entry) return null;
 
-    const completed = Math.max(0, runCount - 1);
-    const bossWave = entry.spawnInfo.bossWave;
+    const completed = Math.max(0, runCount - 1), bossWave = entry.spawnInfo.bossWave;
     const bossCount = bossWave > 0 ? Math.floor(completed / bossWave) : 0;
     const normalCount = bossWave > 0 ? bossCount * (bossWave - 1) + (completed % bossWave) : completed;
-
-    const partySize = Math.max(1, playerCount);
-    const dq = Math.max(0, player.combatDropQuantity || 0);
-    const dr = Math.max(0, player.combatDropRate || 0);
-    const rf = Math.max(0, player.combatRareFind || 0);
-    const tier = Math.max(0, difficultyTier || 0);
-
-    const resolveItemPrice = (hrid: string) => priceResolver.getUnitPrice(hrid, priceMode, 0, clientData, marketEpoch);
+    const partySize = Math.max(1, playerCount), tier = Math.max(0, difficultyTier || 0);
+    const dq = Math.max(0, player.combatDropQuantity || 0), dr = Math.max(0, player.combatDropRate || 0), rf = Math.max(0, player.combatRareFind || 0);
+    const priceOf = (hrid: string) => priceResolver.getUnitPrice(hrid, priceMode, 0, clientData, marketEpoch);
 
     if (entry.info.type === "dungeon") {
-      const chestDrops = entry.bossDrops["_dungeon"] || [];
+      const chestsPerRun = (5 / partySize) * (1 + dq);
       const dungeonModels: ItemDropModel[] = [];
-      for (const drop of chestDrops) {
+      for (const drop of entry.bossDrops["_dungeon"] || []) {
         if (drop.minDifficultyTier > tier) continue;
-        const baseRate = drop.dropRate + drop.dropRatePerDifficultyTier * tier;
-        const adjustedRate = Math.min(1, Math.max(0, baseRate));
-        if (adjustedRate <= 0) continue;
-
-        const price = resolveItemPrice(drop.itemHrid);
-        if (adjustedRate >= 1) {
-          const chestsPerRun = (5 / partySize) * (1 + dq);
-          dungeonModels.push({
-            hrid: drop.itemHrid,
-            dropRate: 1,
-            minCount: drop.minCount * chestsPerRun,
-            maxCount: drop.maxCount * chestsPerRun,
-            price,
-          });
-        } else {
-          dungeonModels.push({
-            hrid: drop.itemHrid,
-            dropRate: adjustedRate,
-            minCount: drop.minCount,
-            maxCount: drop.maxCount,
-            price,
-          });
-        }
+        const rate = Math.min(1, Math.max(0, drop.dropRate + drop.dropRatePerDifficultyTier * tier));
+        if (rate <= 0) continue;
+        const mult = rate >= 1 ? chestsPerRun : 1;
+        dungeonModels.push({ hrid: drop.itemHrid, dropRate: rate >= 1 ? 1 : rate, minCount: drop.minCount * mult, maxCount: drop.maxCount * mult, price: priceOf(drop.itemHrid) });
       }
-      return {
-        mapType: "dungeon",
-        spawnInfo: entry.spawnInfo,
-        bossCount: completed,
-        normalCount: 0,
-        bossDrops: { _dungeon: dungeonModels },
-        monsterDrops: {},
-      };
+      return { mapType: "dungeon", spawnInfo: entry.spawnInfo, bossCount: completed, normalCount: 0, bossDrops: { _dungeon: dungeonModels }, monsterDrops: {} };
     }
 
-    const tierMultiplier = 1 + 0.1 * tier;
-    const quantityMult = (1 + dq) / partySize;
-    const convertDrops = (drops: CombatMapEntry["monsterDrops"][string]): ItemDropModel[] => {
+    const tierMult = 1 + 0.1 * tier, qtyMult = (1 + dq) / partySize;
+    const convert = (drops: RawMapDrop[]): ItemDropModel[] => {
       const list: ItemDropModel[] = [];
       for (const drop of drops) {
         if (drop.minDifficultyTier > tier) continue;
-        let adjustedRate = 0;
-        if (drop.isRare) {
-          adjustedRate = Math.min(1, Math.max(0, drop.dropRate * (1 + rf)));
-        } else {
-          const baseRate = drop.dropRate + drop.dropRatePerDifficultyTier * tier;
-          adjustedRate = Math.min(1, Math.max(0, tierMultiplier * baseRate * (1 + dr)));
-        }
-        if (adjustedRate <= 0) continue;
-        list.push({
-          hrid: drop.itemHrid,
-          dropRate: adjustedRate,
-          minCount: drop.minCount * quantityMult,
-          maxCount: drop.maxCount * quantityMult,
-          price: resolveItemPrice(drop.itemHrid),
-        });
+        const rate = Math.min(1, Math.max(0, drop.isRare ? drop.dropRate * (1 + rf) : tierMult * (drop.dropRate + drop.dropRatePerDifficultyTier * tier) * (1 + dr)));
+        if (rate > 0) list.push({ hrid: drop.itemHrid, dropRate: rate, minCount: drop.minCount * qtyMult, maxCount: drop.maxCount * qtyMult, price: priceOf(drop.itemHrid) });
       }
       return list;
     };
-
-    const monsterDrops: Record<string, ItemDropModel[]> = {};
-    for (const [mHrid, drops] of Object.entries(entry.monsterDrops)) {
-      monsterDrops[mHrid] = convertDrops(drops);
-    }
-
-    const bossDrops: Record<string, ItemDropModel[]> = {};
-    for (const [bHrid, drops] of Object.entries(entry.bossDrops)) {
-      bossDrops[bHrid] = convertDrops(drops);
-    }
-
     return {
-      mapType: entry.info.type,
-      spawnInfo: entry.spawnInfo,
-      bossCount,
-      normalCount,
-      bossDrops,
-      monsterDrops,
+      mapType: entry.info.type, spawnInfo: entry.spawnInfo, bossCount, normalCount,
+      bossDrops: Object.fromEntries(Object.entries(entry.bossDrops).map(([h, d]) => [h, convert(d)])),
+      monsterDrops: Object.fromEntries(Object.entries(entry.monsterDrops).map(([h, d]) => [h, convert(d)])),
     };
   }
 
   getItemRarity(itemHrid: string, unitPrice: number): number {
     const freq = this.itemFreq.get(itemHrid) ?? 0;
-    if (freq >= 1 || unitPrice <= 1000) {
-      if (itemHrid.includes("_chest")) return 0;
-      return -1;
-    }
-    if (
-      itemHrid.includes("_aura") ||
-      itemHrid === "/items/revive" ||
-      itemHrid === "/items/insanity" ||
-      itemHrid === "/items/invincible"
-    ) {
-      return 6;
-    }
+    if (freq >= 1 || unitPrice <= 1000) return itemHrid.includes("_chest") ? 0 : -1;
+    if (itemHrid.includes("_aura") || itemHrid === "/items/revive" || itemHrid === "/items/insanity" || itemHrid === "/items/invincible") return 6;
     if (unitPrice >= 2e6) return 5;
     if (unitPrice >= 8e5) return 4;
     if (unitPrice >= 2.5e5) return 3;
-    if (unitPrice >= 2e5) return 2;
-    if (unitPrice >= 1e5 && freq <= 0.02) return 2;
-    if (unitPrice >= 5e4 && freq <= 7e-3) return 2;
-    if (unitPrice >= 3e4) return 1;
-    return 0;
+    if (unitPrice >= 2e5 || (unitPrice >= 1e5 && freq <= 0.02) || (unitPrice >= 5e4 && freq <= 7e-3)) return 2;
+    return unitPrice >= 3e4 ? 1 : 0;
   }
 }
 
-export function getRarityColor(rarity: number): string {
-  switch (rarity) {
-    case 6: return "#64dbff";
-    case 5: return "#ff8888";
-    case 4: return "#ffa844";
-    case 3: return "#e586ff";
-    case 2: return "#a9d5ff";
-    case 1: return "#b9f1be";
-    case 0: return "#f8fafc";
-    default: return "#94a3b8";
-  }
-}
+const RARITY_COLORS = ["#f8fafc", "#b9f1be", "#a9d5ff", "#e586ff", "#ffa844", "#ff8888", "#64dbff"];
+export const getRarityColor = (rarity: number): string => RARITY_COLORS[rarity] ?? "#94a3b8";
 
-// ===== Consumables Cost Estimator =====
 
 export function estimateConsumablesCost(
-  player: BattlePlayerSnapshot,
-  clientData: any | null,
-  priceResolver: CombatPriceResolver,
-  marketEpoch: string
+  player: BattlePlayerSnapshot, clientData: any | null, priceResolver: CombatPriceResolver, marketEpoch: string
 ): { costPerSec: number; dailyCost: number; items: AnalyzedConsumableEntry[] } {
   let costPerSec = 0;
   const items: AnalyzedConsumableEntry[] = [];
   const drinkConc = Math.max(0, player.drinkConcentration || 0);
-
   for (const cons of player.consumables) {
     if (!cons?.itemHrid) continue;
     const hrid = cons.itemHrid;
     const askPrice = priceResolver.getAskPrice(hrid, 0, clientData, marketEpoch) || 500;
     const detail = clientData?.itemDetailMap?.[hrid];
     const cdRaw = Number(detail?.consumableDetail?.cooldownDuration) || 0;
-    let cooldownSec = 0;
-    if (cdRaw > 1e6) {
-      cooldownSec = cdRaw / 1e9;
-    } else if (cdRaw > 0) {
-      cooldownSec = cdRaw;
-    }
-
-    const lower = hrid.toLowerCase();
-    const isDrink =
-      detail?.categoryHrid === "/item_categories/drink" ||
-      lower.includes("coffee") ||
-      lower.includes("tea");
-    if (cooldownSec <= 0) {
-      cooldownSec = isDrink ? 300 : 60;
-    }
-    const effectiveCooldown = isDrink ? cooldownSec / (1 + drinkConc) : cooldownSec;
-    const perSec = askPrice / Math.max(1, effectiveCooldown);
+    const isDrink = detail?.categoryHrid === "/item_categories/drink" || /coffee|tea/i.test(hrid);
+    const cdSec = cdRaw > 1e6 ? cdRaw / 1e9 : cdRaw > 0 ? cdRaw : isDrink ? 300 : 60;
+    const effCd = Math.max(1, isDrink ? cdSec / (1 + drinkConc) : cdSec);
+    const perSec = askPrice / effCd;
     costPerSec += perSec;
-    items.push({
-      itemHrid: hrid,
-      remainingCount: cons.count,
-      askPrice,
-      dailyCount: 86400 / Math.max(1, effectiveCooldown),
-      dailyCost: perSec * 86400,
-    });
+    items.push({ itemHrid: hrid, remainingCount: cons.count, askPrice, dailyCount: 86400 / effCd, dailyCost: perSec * 86400 });
   }
-
-  return {
-    costPerSec,
-    dailyCost: costPerSec * 86400,
-    items,
-  };
+  return { costPerSec, dailyCost: costPerSec * 86400, items };
 }
-
-// ===== Session Analysis + Caching =====
 
 export class CombatLuckEngine {
   private priceResolver: CombatPriceResolver;
   private mapRegistry = new CombatMapRegistry();
-  private analysisCache = new Map<string, PlayerBattleAnalysis>();
+  private coreCache = new Map<string, { expectation: number; variance: number; cdfFn: ((income: number) => number) | null }>();
 
-  constructor(marketStore: MarketStore) {
-    this.priceResolver = new CombatPriceResolver(marketStore);
-  }
-
-  getMapRegistry(): CombatMapRegistry {
-    return this.mapRegistry;
-  }
-
-  clearCache(): void {
-    this.analysisCache.clear();
-  }
+  constructor(marketStore: MarketStore) { this.priceResolver = new CombatPriceResolver(marketStore); }
+  getMapRegistry(): CombatMapRegistry { return this.mapRegistry; }
+  clearCache(): void { this.coreCache.clear(); }
 
   analyzePlayer(params: {
-    clientData: any | null;
-    mapHrid: string | null;
-    difficultyTier: number;
-    durationSec: number;
-    runCount: number;
-    playerCount: number;
-    player: BattlePlayerSnapshot;
-    priceMode: CombatPriceMode;
-    marketEpoch: string;
+    clientData: any | null; mapHrid: string | null; difficultyTier: number; durationSec: number;
+    runCount: number; playerCount: number; player: BattlePlayerSnapshot; priceMode: CombatPriceMode; marketEpoch: string;
   }): PlayerBattleAnalysis {
-    const {
-      clientData,
-      mapHrid,
-      difficultyTier,
-      durationSec,
-      runCount,
-      playerCount,
-      player,
-      priceMode,
-      marketEpoch,
-    } = params;
+    const { clientData, mapHrid, difficultyTier, durationSec, runCount, playerCount, player, priceMode, marketEpoch } = params;
+    const safeDuration = Math.max(1, durationSec), completedRuns = Math.max(0, runCount - 1);
+    const dropData = mapHrid && completedRuns > 0
+      ? this.mapRegistry.buildDropData(clientData, mapHrid, difficultyTier, runCount, playerCount, player, this.priceResolver, priceMode, marketEpoch)
+      : null;
 
-    const safeDuration = Math.max(1, durationSec);
-    const completedRuns = Math.max(0, runCount - 1);
-    const eph = completedRuns > 0 ? (3600 * completedRuns) / safeDuration : 0;
-
-    // Cache heavy drop model + FFT CDF by (mapHrid, difficultyTier, runCount, player stats, priceMode, marketEpoch)
-    const lootSig = player.loot.map((l) => `${l.itemHrid}:${l.enhancementLevel || 0}:${l.count}`).join(",");
-    const xpSig = Object.entries(player.skillExp)
-      .map(([k, v]) => `${k}:${v}`)
-      .join(",");
-    const consSig = player.consumables.map((c) => `${c.itemHrid}:${c.count}`).join(",");
-    const cacheKey = [
-      mapHrid || "",
-      difficultyTier,
-      runCount,
-      playerCount,
-      player.characterId,
-      player.combatDropQuantity.toFixed(4),
-      player.combatDropRate.toFixed(4),
-      player.combatRareFind.toFixed(4),
-      player.drinkConcentration.toFixed(4),
-      priceMode,
-      marketEpoch,
-      lootSig,
-      xpSig,
-      consSig,
-    ].join("|");
-
-    // Recompute time-derived metrics cleanly on durationSec change without re-running FFT when cached core matches
-    const coreKey = [
-      mapHrid || "",
-      difficultyTier,
-      runCount,
-      playerCount,
-      player.characterId,
-      player.combatDropQuantity.toFixed(4),
-      player.combatDropRate.toFixed(4),
-      player.combatRareFind.toFixed(4),
-      priceMode,
-      marketEpoch,
-    ].join("|");
-
-    const dropData =
-      mapHrid && completedRuns > 0
-        ? this.mapRegistry.buildDropData(
-            clientData,
-            mapHrid,
-            difficultyTier,
-            runCount,
-            playerCount,
-            player,
-            this.priceResolver,
-            priceMode,
-            marketEpoch
-          )
-        : null;
-
-    // Build expected item counts map for detail breakdown
     const expectedCountByHrid = new Map<string, number>();
-    if (dropData) {
-      for (const drops of Object.values(dropData.bossDrops)) {
-        for (const d of drops) {
-          expectedCountByHrid.set(d.hrid, (expectedCountByHrid.get(d.hrid) || 0) + dropData.bossCount * itemCountExpt(d));
-        }
-      }
-      for (const [mHrid, drops] of Object.entries(dropData.monsterDrops)) {
-        const expSpawn = dropData.spawnInfo.expectedSpawns[mHrid] || 0;
-        for (const d of drops) {
-          expectedCountByHrid.set(
-            d.hrid,
-            (expectedCountByHrid.get(d.hrid) || 0) + expSpawn * dropData.normalCount * itemCountExpt(d)
-          );
-        }
-      }
-    }
+    if (dropData) forEachMapDrop(dropData, (d, mult) => expectedCountByHrid.set(d.hrid, (expectedCountByHrid.get(d.hrid) || 0) + mult * itemCountExpt(d)));
 
-    // Loot valuation
     let currentIncome = 0;
     const lootItems: AnalyzedLootEntry[] = [];
     for (const item of player.loot) {
@@ -1498,128 +829,51 @@ export class CombatLuckEngine {
       currentIncome += totalPrice;
       const bidRef = this.priceResolver.getUnitPrice(item.itemHrid, "bid_net", enh, clientData, marketEpoch);
       lootItems.push({
-        itemHrid: item.itemHrid,
-        count: item.count,
-        enhancementLevel: enh,
-        unitPrice,
-        totalPrice,
+        itemHrid: item.itemHrid, count: item.count, enhancementLevel: enh, unitPrice, totalPrice,
         expectedCount: expectedCountByHrid.get(item.itemHrid) || 0,
         rarity: this.mapRegistry.getItemRarity(item.itemHrid, bidRef),
       });
     }
 
-    // Core statistical moments & luck CDF (memoized by wave/coreKey so UI ticks never redo FFT)
-    let expectation = 0;
-    let variance = 0;
-    let luck: number | null = null;
-
-    const cachedCore = this.analysisCache.get(coreKey);
+    let expectation = 0, variance = 0, luck: number | null = null;
     if (dropData) {
-      if (cachedCore && Math.abs(cachedCore.currentIncome - currentIncome) < 1e-6 && cacheKey === coreKey) {
-        expectation = cachedCore.expectation;
-        variance = cachedCore.variance;
-        luck = cachedCore.luck;
-      } else {
-        expectation = computeDropExpectation(dropData);
-        variance = computeDropVariance(dropData);
-        const stddev = Math.sqrt(Math.max(0, variance));
-        const cdfFn = this.getOrBuildCdf(coreKey, dropData, expectation, stddev);
-        if (cdfFn) {
-          const val = cdfFn(currentIncome);
-          if (Number.isFinite(val)) {
-            luck = Math.min(Math.max(val, 0), 1);
-          }
-        }
+      const coreKey = [
+        mapHrid || "", difficultyTier, runCount, playerCount, player.characterId,
+        player.combatDropQuantity.toFixed(4), player.combatDropRate.toFixed(4), player.combatRareFind.toFixed(4), priceMode, marketEpoch,
+      ].join("|");
+      let entry = this.coreCache.get(coreKey);
+      if (!entry) {
+        const exp = computeDropExpectation(dropData), vari = computeDropVariance(dropData);
+        entry = { expectation: exp, variance: vari, cdfFn: computeBattleLuckCDF(dropData, exp, Math.sqrt(Math.max(0, vari)), 1024) };
+        if (this.coreCache.size > 24) { const oldest = this.coreCache.keys().next().value; if (oldest) this.coreCache.delete(oldest); }
+        this.coreCache.set(coreKey, entry);
       }
+      expectation = entry.expectation;
+      variance = entry.variance;
+      if (entry.cdfFn) { const val = entry.cdfFn(currentIncome); if (Number.isFinite(val)) luck = Math.min(Math.max(val, 0), 1); }
     }
 
-    const stddev = Math.sqrt(Math.max(0, variance));
-    const hourlyIncome = (3600 * currentIncome) / safeDuration;
-    const dailyIncome = (86400 * currentIncome) / safeDuration;
-    const dailyExpectation = (86400 * expectation) / safeDuration;
-    const dailyStddev = Math.sqrt(Math.max(0, (86400 * variance) / safeDuration));
-
+    const dailyIncome = (86400 * currentIncome) / safeDuration, dailyExpectation = (86400 * expectation) / safeDuration;
     const cons = estimateConsumablesCost(player, clientData, this.priceResolver, marketEpoch);
-    const currentProfit = currentIncome - cons.costPerSec * safeDuration;
-    const profitExpectation = expectation - cons.costPerSec * safeDuration;
-    const dailyProfit = dailyIncome - cons.dailyCost;
-    const dailyProfitExpectation = dailyExpectation - cons.dailyCost;
-
-    // Skills XP
     const skillExpEntries = Object.entries(player.skillExp)
-      .map(([skillHrid, xp]) => ({
-        skillHrid,
-        xp: Number(xp) || 0,
-        xpPerHour: (3600 * (Number(xp) || 0)) / safeDuration,
-      }))
+      .map(([skillHrid, xp]) => ({ skillHrid, xp: Number(xp) || 0, xpPerHour: (3600 * (Number(xp) || 0)) / safeDuration }))
       .filter((e) => e.xp > 0)
       .sort((a, b) => b.xp - a.xp);
+    const totalXp = skillExpEntries.reduce((s, e) => s + e.xp, 0), topSkill = skillExpEntries[0] || null;
 
-    const totalXp = skillExpEntries.reduce((s, e) => s + e.xp, 0);
-    const totalXpPerHour = (3600 * totalXp) / safeDuration;
-    const topSkill = skillExpEntries[0] || null;
-
-    const result: PlayerBattleAnalysis = {
-      characterId: player.characterId,
-      name: player.name,
-      priceMode,
-      durationSec: safeDuration,
-      runCount,
-      completedRuns,
-      eph,
-      currentIncome,
-      expectation,
-      variance,
-      stddev,
-      hourlyIncome,
-      dailyIncome,
-      dailyExpectation,
-      dailyStddev,
-      foodDailyCost: cons.dailyCost,
-      currentProfit,
-      profitExpectation,
-      dailyProfit,
-      dailyProfitExpectation,
-      luck,
-      luckColor: getLuckColor(luck),
-      topSkillHrid: topSkill?.skillHrid ?? null,
-      topSkillXp: topSkill?.xp ?? 0,
-      topSkillXpPerHour: topSkill?.xpPerHour ?? 0,
-      totalXp,
-      totalXpPerHour,
-      skillExpEntries,
-      lootItems,
-      consumables: cons.items,
-      aura: player.aura,
-      deathCount: player.deathCount,
-      hasMapModel: Boolean(dropData),
+    return {
+      characterId: player.characterId, name: player.name, priceMode, durationSec: safeDuration, runCount, completedRuns,
+      eph: completedRuns > 0 ? (3600 * completedRuns) / safeDuration : 0,
+      currentIncome, expectation, variance, stddev: Math.sqrt(Math.max(0, variance)),
+      hourlyIncome: (3600 * currentIncome) / safeDuration, dailyIncome, dailyExpectation,
+      dailyStddev: Math.sqrt(Math.max(0, (86400 * variance) / safeDuration)),
+      foodDailyCost: cons.dailyCost, currentProfit: currentIncome - cons.costPerSec * safeDuration,
+      profitExpectation: expectation - cons.costPerSec * safeDuration,
+      dailyProfit: dailyIncome - cons.dailyCost, dailyProfitExpectation: dailyExpectation - cons.dailyCost,
+      luck, luckColor: getLuckColor(luck),
+      topSkillHrid: topSkill?.skillHrid ?? null, topSkillXp: topSkill?.xp ?? 0, topSkillXpPerHour: topSkill?.xpPerHour ?? 0,
+      totalXp, totalXpPerHour: (3600 * totalXp) / safeDuration, skillExpEntries,
+      lootItems, consumables: cons.items, aura: player.aura, deathCount: player.deathCount, hasMapModel: Boolean(dropData),
     };
-
-    if (this.analysisCache.size > 40) {
-      const oldest = this.analysisCache.keys().next().value;
-      if (oldest) this.analysisCache.delete(oldest);
-    }
-    this.analysisCache.set(cacheKey, result);
-    return result;
-  }
-
-  private cdfCache = new Map<string, ((income: number) => number) | null>();
-
-  private getOrBuildCdf(
-    coreKey: string,
-    dropData: MapDropData,
-    expectation: number,
-    stddev: number
-  ): ((income: number) => number) | null {
-    if (this.cdfCache.has(coreKey)) {
-      return this.cdfCache.get(coreKey) ?? null;
-    }
-    const cdfFn = computeBattleLuckCDF(dropData, expectation, stddev, 1024);
-    if (this.cdfCache.size > 24) {
-      const oldest = this.cdfCache.keys().next().value;
-      if (oldest) this.cdfCache.delete(oldest);
-    }
-    this.cdfCache.set(coreKey, cdfFn);
-    return cdfFn;
   }
 }

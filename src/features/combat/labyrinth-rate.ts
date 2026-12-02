@@ -3,34 +3,16 @@ import type { FeatureModule, KernelContext, PanelRoute } from "../../core/types"
 import { createLabyrinthEngine, type LabyrinthEngineController } from "./labyrinth-engine";
 
 const IDLE_TERMINATE_MS = 60_000;
-
 let activeEngine: LabyrinthEngineController | null = null;
 
-export function isLabyrinthWorkerActive(): boolean {
-  return activeEngine?.isWorkerActive() ?? false;
-}
+export const isLabyrinthWorkerActive = (): boolean => activeEngine?.isWorkerActive() ?? false;
 
 export function createLabyrinthRateModule(): FeatureModule {
   let ctx: KernelContext | null = null;
-  let unregWs: (() => void) | null = null;
-  let unregRoute: (() => void) | null = null;
   let idleTimer: number | null = null;
-  let unloadHandler: (() => void) | null = null;
 
-  const clearIdleTimer = () => {
-    if (idleTimer !== null) {
-      clearTimeout(idleTimer);
-      idleTimer = null;
-    }
-  };
-
-  const scheduleWorkerTermination = () => {
-    if (idleTimer !== null || !activeEngine?.isWorkerActive()) return;
-    idleTimer = window.setTimeout(() => {
-      idleTimer = null;
-      activeEngine?.terminateWorker("Left Labyrinth for 60s");
-    }, IDLE_TERMINATE_MS);
-  };
+  const clearIdle = () => { if (idleTimer !== null) { clearTimeout(idleTimer); idleTimer = null; } };
+  const activate = () => { clearIdle(); activeEngine?.start(); activeEngine?.refresh(); };
 
   return {
     id: "combat-labyrinth-rate",
@@ -44,55 +26,34 @@ export function createLabyrinthRateModule(): FeatureModule {
 
     init(context) {
       ctx = context;
-
       activeEngine = createLabyrinthEngine({
         decompressFromUTF16,
         getClientData: () => ctx?.gameData.getClientData() ?? null,
       });
 
-      unregWs = ctx.wsBus.on("labyrinth_room_progress", (msg) => {
-        activeEngine?.onWsMessage(msg);
-      });
-
-      unregRoute = ctx.domScheduler.onRouteChange((nextRoute: PanelRoute) => {
-        if (nextRoute === "labyrinth") {
-          clearIdleTimer();
-          activeEngine?.start();
-          activeEngine?.refresh();
-        } else {
-          scheduleWorkerTermination();
-        }
-      });
-
-      unloadHandler = () => {
-        activeEngine?.terminateWorker("Page unload");
-      };
-      window.addEventListener("beforeunload", unloadHandler);
-
-      if (ctx.domScheduler.getActiveRoute() === "labyrinth") {
-        activeEngine.start();
-      }
+      const onUnload = () => activeEngine?.terminateWorker("Page unload");
+      window.addEventListener("beforeunload", onUnload);
+      const unsubs = [
+        ctx.wsBus.on("labyrinth_room_progress", (msg) => activeEngine?.onWsMessage(msg)),
+        ctx.domScheduler.onRouteChange((nextRoute: PanelRoute) => {
+          if (nextRoute === "labyrinth") activate();
+          else if (idleTimer === null && activeEngine?.isWorkerActive()) {
+            idleTimer = window.setTimeout(() => { idleTimer = null; activeEngine?.terminateWorker("Left Labyrinth for 60s"); }, IDLE_TERMINATE_MS);
+          }
+        }),
+      ];
+      if (ctx.domScheduler.getActiveRoute() === "labyrinth") activeEngine.start();
 
       return () => {
-        clearIdleTimer();
-        unregWs?.();
-        unregWs = null;
-        unregRoute?.();
-        unregRoute = null;
-        if (unloadHandler) {
-          window.removeEventListener("beforeunload", unloadHandler);
-          unloadHandler = null;
-        }
+        clearIdle();
+        unsubs.forEach((u) => u());
+        window.removeEventListener("beforeunload", onUnload);
         activeEngine?.dispose();
         activeEngine = null;
+        ctx = null;
       };
     },
 
-    onDom(_doc, route) {
-      if (route !== "labyrinth" || !activeEngine) return;
-      clearIdleTimer();
-      activeEngine.start();
-      activeEngine.refresh();
-    },
+    onDom(_doc, route) { if (route === "labyrinth" && activeEngine) activate(); },
   };
 }
