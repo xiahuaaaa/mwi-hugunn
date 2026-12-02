@@ -1,12 +1,11 @@
-// Credit: Quick Input Buttons inspired by Toolasha (Celasha, CC-BY-NC-SA-4.0).
+import { createEl } from "../../core/dom-utils";
 import type { FeatureModule, KernelContext } from "../../core/types";
 import { estimateActionTiming } from "./action-time-math";
 import { computeMaterialLimit } from "./material-limit";
 import {
-  buildLocalizedNameLookup,
   findSelectedLoadout,
   formatActionCount,
-  type LocalizedNameLookup,
+  getLocalizedNameLookup,
   parsePositiveActionCount,
   resolveDetailAction,
   setReactInputValue,
@@ -15,232 +14,124 @@ import {
 const QUICK_INPUTS_ID = "mwi-lite-quick-inputs";
 const ADD_MODE_STORAGE_KEY = "planner_quick_inputs_add_mode_v1";
 const HOUR_PRESETS = [0.5, 1, 2, 4, 8, 12, 24] as const;
-const COUNT_PRESETS = [
-  { label: "1", value: 1 },
-  { label: "10", value: 10 },
-  { label: "100", value: 100 },
-  { label: "1K", value: 1000 },
-  { label: "10K", value: 10000 },
-] as const;
-
-interface MaxCraftResult {
-  isInfinite: boolean;
-  max: number;
-  bottleneck: string;
-}
-
-function computeMaxCraftable(
-  ctx: KernelContext,
-  action: any,
-  selectedLoadout: any | null,
-  lookup: LocalizedNameLookup,
-  activeConsumableBuffs?: readonly any[]
-): MaxCraftResult {
-  const res = computeMaterialLimit({
-    actionDetail: action,
-    clientData: ctx.gameData.getClientData(),
-    characterItems: ctx.gameData.getCharacterItems(),
-    drinkSlotsMap: ctx.gameData.getActionTypeDrinkSlots(),
-    loadout: selectedLoadout,
-    activeConsumableBuffs,
-  });
-  return {
-    isInfinite: res.isInfinite,
-    max: res.max,
-    bottleneck: res.bottleneckHrid ? lookup.getItemName(res.bottleneckHrid) : "",
-  };
-}
+const COUNT_PRESETS = [["1", 1], ["10", 10], ["100", 100], ["1K", 1000], ["10K", 10000]] as const;
+const BTN_BASE = "Button_button__1Fe9z Button_small__3fqC7 mwi-px-btn mwi-lite-qi-btn";
 
 export function createQuickInputsModule(): FeatureModule {
   let ctx: KernelContext | null = null;
   let addMode = false;
   let refreshTimer: number | null = null;
-  let cachedClientRef: any = null;
-  let cachedLookup: LocalizedNameLookup | null = null;
-
-  const getLookup = (): LocalizedNameLookup | null => {
-    if (!ctx) return null;
-    const clientData = ctx.gameData.getClientData();
-    if (!clientData) return null;
-    if (!cachedLookup || cachedClientRef !== clientData) {
-      cachedClientRef = clientData;
-      cachedLookup = buildLocalizedNameLookup(ctx);
-    }
-    return cachedLookup;
-  };
 
   const injectOrRefresh = () => {
     if (!ctx) return;
     const detail = document.querySelector<HTMLElement>('[class*="SkillActionDetail_skillActionDetail"]');
-    if (!detail) return;
-
-    const firstSection = detail.querySelector<HTMLElement>('[class*="maxActionCountInput"]');
+    const firstSection = detail?.querySelector<HTMLElement>('[class*="maxActionCountInput"]');
     const mainInput = firstSection?.querySelector<HTMLInputElement>('input[class*="Input_input"]');
-    if (!firstSection || !mainInput) return;
+    if (!detail || !firstSection || !mainInput) return;
 
-    const clientData = ctx.gameData.getClientData();
-    const lookup = getLookup();
+    const clientData = ctx.gameData.getClientData(), lookup = getLocalizedNameLookup(ctx);
     const resolved = clientData && lookup ? resolveDetailAction(detail, clientData, lookup) : null;
-    const actionHrid = resolved?.actionHrid || "";
-    const action = resolved?.action || null;
-    const isCombat = resolved
-      ? resolved.isCombat
-      : Boolean(detail.closest('[class*="CombatPanel_combatPanel"]'));
-
+    const actionHrid = resolved?.actionHrid || "", action = resolved?.action || null;
+    const isCombat = resolved ? resolved.isCombat : Boolean(detail.closest('[class*="CombatPanel_combatPanel"]'));
     const characterLoadouts = ctx.gameData.getCharacterLoadouts();
     const { loadoutId, loadout } = findSelectedLoadout(detail, action?.type || "", characterLoadouts);
     const buffSources = ctx.gameData.getActionTypeBuffSources();
 
     let effectiveSecPerCount = 0;
     if (!isCombat && actionHrid && clientData) {
-      const currentActions = [...ctx.gameData.getCharacterActions()].sort(
-        (a, b) => (a.ordinal ?? 0) - (b.ordinal ?? 0)
-      );
-      const currentFirstLoadoutId = currentActions[0]?.characterLoadoutID ?? null;
-      const est = estimateActionTiming({
+      const currentActions = [...ctx.gameData.getCharacterActions()].sort((a, b) => (a.ordinal ?? 0) - (b.ordinal ?? 0));
+      effectiveSecPerCount = estimateActionTiming({
         action: loadoutId ? { actionHrid, characterLoadoutID: loadoutId } : { actionHrid },
         actionIndex: loadoutId ? 1 : 0,
-        currentActionLoadoutId: currentFirstLoadoutId,
-        clientData,
-        buffSources,
-        characterSkills: ctx.gameData.getCharacterSkills(),
-        characterItems: ctx.gameData.getCharacterItems(),
-        characterQuests: ctx.gameData.getCharacterQuests(),
-        characterLoadouts,
+        currentActionLoadoutId: currentActions[0]?.characterLoadoutID ?? null,
+        clientData, buffSources,
+        characterSkills: ctx.gameData.getCharacterSkills(), characterItems: ctx.gameData.getCharacterItems(),
+        characterQuests: ctx.gameData.getCharacterQuests(), characterLoadouts,
         drinkSlotsMap: ctx.gameData.getActionTypeDrinkSlots(),
-      });
-      effectiveSecPerCount = est.effectiveSecPerCount;
+      }).effectiveSecPerCount;
     }
 
-    const maxResult =
-      action && !isCombat && lookup
-        ? computeMaxCraftable(ctx, action, loadout, lookup, buffSources.consumable?.[action.type || ""])
-        : ({ isInfinite: true, max: Infinity, bottleneck: "" } satisfies MaxCraftResult);
+    const maxLimit = action && !isCombat && lookup
+      ? computeMaterialLimit({
+          actionDetail: action, clientData, characterItems: ctx.gameData.getCharacterItems(),
+          drinkSlotsMap: ctx.gameData.getActionTypeDrinkSlots(), loadout,
+          activeConsumableBuffs: buffSources.consumable?.[action.type || ""],
+        })
+      : { isInfinite: true, max: Infinity, bottleneckHrid: "" };
+    const bottleneck = maxLimit.bottleneckHrid && lookup ? lookup.getItemName(maxLimit.bottleneckHrid) : "";
 
-    const sig = `${actionHrid}|${loadoutId ?? ""}|${effectiveSecPerCount.toFixed(3)}|${maxResult.isInfinite ? "inf" : maxResult.max}|${addMode ? 1 : 0}|${ctx.i18n.getLang()}`;
+    const sig = `${actionHrid}|${loadoutId ?? ""}|${effectiveSecPerCount.toFixed(3)}|${maxLimit.isInfinite ? "inf" : maxLimit.max}|${addMode ? 1 : 0}|${ctx.i18n.getLang()}`;
     let container = detail.querySelector<HTMLElement>(`#${QUICK_INPUTS_ID}`);
-    if (container && container.dataset.mwiSig === sig) {
-      return;
-    }
-
+    if (container && container.dataset.mwiSig === sig) return;
     if (!container) {
-      container = document.createElement("div");
-      container.id = QUICK_INPUTS_ID;
-      container.setAttribute("data-mwi-lite", "1");
+      container = createEl("div", { id: QUICK_INPUTS_ID, "data-mwi-lite": "1" });
       firstSection.insertAdjacentElement("afterend", container);
     }
     container.dataset.mwiSig = sig;
     container.textContent = "";
 
-    const applyValue = (deltaOrTarget: number) => {
-      const target = addMode ? (parsePositiveActionCount(mainInput) ?? 0) + deltaOrTarget : deltaOrTarget;
+    const applyValue = (val: number) => {
+      const target = addMode ? (parsePositiveActionCount(mainInput) ?? 0) + val : val;
       setReactInputValue(mainInput, Math.max(0, Math.floor(target)), false);
     };
 
-    // Row 1: Hours presets (only for non-combat timed actions)
-    if (!isCombat && effectiveSecPerCount > 0) {
-      const hoursRow = document.createElement("div");
-      hoursRow.className = "mwi-lite-qi-row";
-      for (const h of HOUR_PRESETS) {
-        const count = Math.max(1, Math.round((h * 3600) / effectiveSecPerCount));
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = "Button_button__1Fe9z Button_small__3fqC7 mwi-lite-qi-btn mwi-lite-qi-hour";
-        btn.textContent = `${h}h`;
-        btn.title = `${h}h ≈ ${count.toLocaleString()} ${ctx.i18n.t("次", "acts")} (${effectiveSecPerCount.toFixed(2)}s/${ctx.i18n.t("次", "act")})`;
-        btn.addEventListener("click", (e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          applyValue(count);
-        });
-        hoursRow.appendChild(btn);
-      }
-      container.appendChild(hoursRow);
-    }
-
-    // Row 2: Add-mode (+) toggle + Count presets + Max
-    const countRow = document.createElement("div");
-    countRow.className = "mwi-lite-qi-row";
-
-    const addToggle = document.createElement("button");
-    addToggle.type = "button";
-    addToggle.className = "Button_button__1Fe9z Button_small__3fqC7 mwi-lite-qi-btn mwi-lite-qi-add";
-    addToggle.textContent = "+";
-    addToggle.dataset.active = addMode ? "1" : "0";
-    addToggle.title = addMode
-      ? ctx.i18n.t("累加模式已开启：点击按钮累加数量", "Add Mode ON: click presets to add to current value")
-      : ctx.i18n.t("点击开启累加模式 (+)", "Click to enable Add Mode (+)");
-    addToggle.addEventListener("click", (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      addMode = !addMode;
-      ctx?.storage.set(ADD_MODE_STORAGE_KEY, addMode);
-      injectOrRefresh();
-    });
-    countRow.appendChild(addToggle);
-
-    for (const preset of COUNT_PRESETS) {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "Button_button__1Fe9z Button_small__3fqC7 mwi-lite-qi-btn";
-      btn.textContent = addMode ? `+${preset.label}` : preset.label;
-      btn.title = `${addMode ? "+" : ""}${preset.value.toLocaleString()}`;
-      btn.addEventListener("click", (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        applyValue(preset.value);
+    const makeBtn = (extraCls: string, textContent: string, title: string, onRun: () => void, dataset?: Record<string, string>) =>
+      createEl("button", {
+        type: "button", className: extraCls ? `${BTN_BASE} ${extraCls}` : BTN_BASE, textContent, title, dataset,
+        onClick: (e: MouseEvent) => { e.preventDefault(); e.stopPropagation(); onRun(); },
       });
-      countRow.appendChild(btn);
+
+    if (!isCombat && effectiveSecPerCount > 0) {
+      container.appendChild(
+        createEl(
+          "div",
+          { className: "mwi-lite-qi-row" },
+          ...HOUR_PRESETS.map((h) => {
+            const count = Math.max(1, Math.round((h * 3600) / effectiveSecPerCount));
+            return makeBtn("mwi-lite-qi-hour", `${h}h`, `${h}h ≈ ${count.toLocaleString()} ${ctx!.i18n.t("次", "acts")} (${effectiveSecPerCount.toFixed(2)}s/${ctx!.i18n.t("次", "act")})`, () => applyValue(count));
+          })
+        )
+      );
     }
 
-    const maxBtn = document.createElement("button");
-    maxBtn.type = "button";
-    maxBtn.className = "Button_button__1Fe9z Button_small__3fqC7 mwi-lite-qi-btn mwi-lite-qi-max";
-    if (maxResult.isInfinite) {
-      maxBtn.textContent = "∞";
-      maxBtn.title = ctx.i18n.t("设为无限次 (∞)", "Set unlimited (∞)");
-    } else {
-      const formatted = formatActionCount(maxResult.max);
-      maxBtn.textContent = `Max(${formatted})`;
-      maxBtn.title = maxResult.bottleneck
-        ? `${ctx.i18n.t("最大可做", "Max craftable")}: ${maxResult.max.toLocaleString()} · ${ctx.i18n.t("受限材料", "Bottleneck")}: ${maxResult.bottleneck}`
-        : `${ctx.i18n.t("最大可做", "Max craftable")}: ${maxResult.max.toLocaleString()}`;
-    }
-    maxBtn.addEventListener("click", (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      if (maxResult.isInfinite) {
-        const infBtn = firstSection.querySelector<HTMLButtonElement>('button:has([aria-label="Unlimited"])');
-        if (infBtn && !infBtn.disabled) {
-          infBtn.click();
-        } else {
-          setReactInputValue(mainInput, "∞", false);
-        }
-        return;
-      }
-      applyValue(maxResult.max);
-    });
-    countRow.appendChild(maxBtn);
+    const { t } = ctx.i18n;
+    const addTitle = addMode ? t("累加模式已开启：点击按钮累加数量", "Add Mode ON: click presets to add to current value") : t("点击开启累加模式 (+)", "Click to enable Add Mode (+)");
+    const maxText = maxLimit.isInfinite ? "∞" : `Max(${formatActionCount(maxLimit.max)})`;
+    const maxTitle = maxLimit.isInfinite
+      ? t("设为无限次 (∞)", "Set unlimited (∞)")
+      : `${t("最大可做", "Max craftable")}: ${maxLimit.max.toLocaleString()}${bottleneck ? ` · ${t("受限材料", "Bottleneck")}: ${bottleneck}` : ""}`;
 
-    container.appendChild(countRow);
+    container.appendChild(
+      createEl(
+        "div",
+        { className: "mwi-lite-qi-row" },
+        makeBtn(addMode ? "mwi-lite-qi-add mwi-px-btn-green" : "mwi-lite-qi-add", "+", addTitle, () => {
+          addMode = !addMode;
+          ctx?.storage.set(ADD_MODE_STORAGE_KEY, addMode);
+          injectOrRefresh();
+        }, { active: addMode ? "1" : "0" }),
+        ...COUNT_PRESETS.map(([lbl, val]) => makeBtn("", addMode ? `+${lbl}` : lbl, `${addMode ? "+" : ""}${val.toLocaleString()}`, () => applyValue(val))),
+        makeBtn("mwi-lite-qi-max mwi-px-btn-gold", maxText, maxTitle, () => {
+          if (!maxLimit.isInfinite) return applyValue(maxLimit.max);
+          const infBtn = firstSection.querySelector<HTMLButtonElement>('button:has([aria-label="Unlimited"])');
+          if (infBtn && !infBtn.disabled) infBtn.click();
+          else setReactInputValue(mainInput, "∞", false);
+        })
+      )
+    );
   };
 
   const scheduleRefresh = () => {
     if (refreshTimer !== null) return;
-    refreshTimer = window.setTimeout(() => {
-      refreshTimer = null;
-      injectOrRefresh();
-    }, 60);
+    refreshTimer = window.setTimeout(() => { refreshTimer = null; injectOrRefresh(); }, 60);
   };
 
   return {
     id: "planner-quick-inputs",
     nameZh: "动作快捷数量输入",
     nameEn: "Quick Input Buttons",
-    descriptionZh:
-      "在技能/战斗详情数量框下方添加快捷小时(0.5h~24h)、固定次数(1~10K)、累加(+)与最大可做(Max)按钮。",
-    descriptionEn:
-      "Adds preset hour (0.5h–24h), count (1–10K), add (+) mode, and Max craftable buttons to action details.",
+    descriptionZh: "在技能/战斗详情数量框下方添加快捷小时(0.5h~24h)、固定次数(1~10K)、累加(+)与最大可做(Max)按钮。",
+    descriptionEn: "Adds preset hour (0.5h–24h), count (1–10K), add (+) mode, and Max craftable buttons to action details.",
     category: "planner",
     defaultEnabled: true,
     routes: ["production", "combat", "tasks"],
@@ -250,81 +141,28 @@ export function createQuickInputsModule(): FeatureModule {
       addMode = context.storage.get<boolean>(ADD_MODE_STORAGE_KEY, false);
       const unregStyle = context.addStyle(
         "planner-quick-inputs-css",
-        `
-        #${QUICK_INPUTS_ID} {
-          display: flex;
-          flex-direction: column;
-          gap: 4px;
-          margin: 4px 0 6px 0;
-        }
-        #${QUICK_INPUTS_ID} .mwi-lite-qi-row {
-          display: flex;
-          flex-wrap: wrap;
-          align-items: center;
-          gap: 4px;
-        }
-        #${QUICK_INPUTS_ID} .mwi-lite-qi-btn {
-          height: 22px !important;
-          min-width: 26px !important;
-          padding: 0 7px !important;
-          font-size: 11px !important;
-          font-weight: 700 !important;
-          font-family: var(--mwi-px-mono, monospace) !important;
-          line-height: 20px !important;
-          border-radius: 0 !important;
-          border: 1px solid var(--mwi-px-border, #9dbbff) !important;
-          background: var(--mwi-px-btn-bg, linear-gradient(180deg, #324a8f 0%, #22356b 100%)) !important;
-          color: var(--mwi-px-text, #e2e8f0) !important;
-          box-shadow: 0 0 0 1px #080d1a !important;
-          cursor: pointer !important;
-        }
-        #${QUICK_INPUTS_ID} .mwi-lite-qi-btn:hover {
-          background: var(--mwi-px-btn-hover, linear-gradient(180deg, #405eb3 0%, #2b4385 100%)) !important;
-          border-color: var(--mwi-px-border-bright, #d5e5ff) !important;
-        }
-        #${QUICK_INPUTS_ID} .mwi-lite-qi-hour {
-          border-color: #60a5fa !important;
-          color: #dbeafe !important;
-        }
-        #${QUICK_INPUTS_ID} .mwi-lite-qi-add[data-active="1"] {
-          background: var(--mwi-px-btn-green, linear-gradient(180deg, #1f6d43 0%, #165132 100%)) !important;
-          border-color: var(--mwi-px-green, #4ade80) !important;
-          color: #f0fdf4 !important;
-        }
-        #${QUICK_INPUTS_ID} .mwi-lite-qi-max {
-          background: var(--mwi-px-btn-gold, linear-gradient(180deg, #7c580c 0%, #523907 100%)) !important;
-          border-color: var(--mwi-px-gold, #fde047) !important;
-          color: #fef08a !important;
-        }
-        `
+        `#${QUICK_INPUTS_ID}{display:flex;flex-direction:column;gap:4px;margin:4px 0 6px}
+#${QUICK_INPUTS_ID} .mwi-lite-qi-row{display:flex;flex-wrap:wrap;align-items:center;gap:4px}
+#${QUICK_INPUTS_ID} .mwi-lite-qi-btn{height:22px!important;min-width:26px!important;padding:0 7px!important;font-size:11px!important;line-height:20px!important;border-radius:0!important;box-shadow:0 0 0 1px #080d1a!important}
+#${QUICK_INPUTS_ID} .mwi-lite-qi-hour{border-color:#60a5fa!important;color:#dbeafe!important}
+#${QUICK_INPUTS_ID} .mwi-lite-qi-add[data-active="1"]{background:var(--mwi-px-btn-green)!important;border-color:var(--mwi-px-green,#4ade80)!important;color:#f0fdf4!important}
+#${QUICK_INPUTS_ID} .mwi-lite-qi-max{background:var(--mwi-px-btn-gold)!important;border-color:var(--mwi-px-gold,#fde047)!important;color:#fef08a!important}`
       );
-
       const unsubs = [
         context.gameData.on("items_updated", scheduleRefresh),
-        context.gameData.on("character_initialized", () => {
-          cachedLookup = null;
-          scheduleRefresh();
-        }),
+        context.gameData.on("character_initialized", scheduleRefresh),
         context.wsBus.on("actions_updated", scheduleRefresh),
         context.wsBus.on("consumable_buffs_updated", scheduleRefresh),
       ];
-
       return () => {
-        if (refreshTimer !== null) {
-          window.clearTimeout(refreshTimer);
-          refreshTimer = null;
-        }
+        if (refreshTimer !== null) { window.clearTimeout(refreshTimer); refreshTimer = null; }
         unsubs.forEach((u) => u());
         unregStyle();
-        cachedClientRef = null;
-        cachedLookup = null;
         document.getElementById(QUICK_INPUTS_ID)?.remove();
         ctx = null;
       };
     },
 
-    onDom() {
-      injectOrRefresh();
-    },
+    onDom() { injectOrRefresh(); },
   };
 }

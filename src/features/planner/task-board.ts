@@ -1,26 +1,18 @@
-// Credit: Task board helpers, icons, sorting & quick-queue inspired by MWI_Toolkit (zqzhang1996, MIT) & MWI Queue Planner.
+import { buildInventoryMap, createEl, findReactFiber, walkReactFiber } from "../../core/dom-utils";
 import type { FeatureModule, KernelContext } from "../../core/types";
 import {
-  buildInventoryCountMap,
-  formatActionCount,
-  resolveActionOutputHrids,
-  setReactInputValue,
+  buildQuestByIdMap, findRealGameElement, findTaskPanelElement, formatActionCount, FREEZE_OVERLAY_ID,
+  isProgressTextNode, readDomCardProgress, readQuestFromCardFiber, resolveActionOutputHrids, setReactInputValue,
+  SLOT_COUNT_SEL, TASK_ACTION_SEL, TASK_CARD_SEL, TASK_INFO_SEL, TASK_LIST_SEL, TASK_NAME_SEL,
+  TASK_PROGRESS_TEXT_RE, TASK_REWARDS_SEL,
 } from "./planner-utils";
 
 export const TASK_AUTO_N1_MODULE_ID = "planner-task-auto-n1";
 
 const TASK_SORT_PREF_KEY = "task_board_sort_pref_v1";
-const TASK_LIST_SEL = '[class*="TasksPanel_taskList"]';
 const UNREAD_TASKS_SEL = '[class*="TasksPanel_unreadTasks"]';
-const TASK_CARD_SEL = '[class*="RandomTask_randomTask"]';
-const TASK_INFO_SEL = '[class*="RandomTask_taskInfo"]';
-const TASK_ACTION_SEL = '[class*="RandomTask_action"]';
-const TASK_NAME_SEL = '[class*="RandomTask_name"]';
-const TASK_REWARDS_SEL = '[class*="RandomTask_rewards"]';
 const TASK_PROGRESS_BAR_SEL = '[class*="RandomTask_progressBar"]';
-const TASK_COMPLETED_BAR_SEL = '[class*="RandomTask_completed"]';
 const TASK_BUTTONS_SEL = '[class*="RandomTask_buttonsContainer"]';
-const SLOT_COUNT_SEL = '[class*="TasksPanel_taskSlotCount"]';
 const SKILL_DETAIL_SEL = '[class*="SkillActionDetail_skillActionDetail"]';
 const MAIN_PANEL_SEL = '[class*="MainPanel_mainPanel"]';
 const TASKS_PANEL_SEL = '[class*="TasksPanel_tasksPanel"]';
@@ -31,8 +23,9 @@ const TASK_N1_ID = "mwi-lite-task-n1";
 const TASK_QUEUE_BTN_CLASS = "mwi-lite-task-queue-btn";
 const TASK_PROGRESS_CLASS = "mwi-lite-task-progress";
 const TASK_QUEUED_BADGE_CLASS = "mwi-lite-task-queued-badge";
-const FREEZE_OVERLAY_ID = "mwi-lite-task-freeze-overlay";
-const TASK_PROGRESS_TEXT_RE = /(\d[\d,]*)\s*\/\s*(\d[\d,]*)/;
+const ACTION_DETAIL_MOUNTED_SEL =
+  '[class*="enhancingComponent"], [class*="alchemyComponent"], [class*="primaryItemSelectorContainer"], [class*="buttonsContainer"]';
+
 const CLAIM_REWARD_BTN_RE = /领取奖励|Claim\s*Reward/i;
 const REROLL_ENTRY_BTN_RE = /^(重置|Reroll)$/i;
 const REROLL_BACK_BTN_RE = /^(返回|Back)$/i;
@@ -42,93 +35,69 @@ const ADD_TO_QUEUE_BTN_RE = /添加到队列|Add\s*(?:to\s*)?Queue/i;
 const UPGRADE_QUEUE_BTN_RE = /升级(?:行动)?队列|解锁(?:行动)?队列|Upgrade\s*Queue|Unlock\s*Queue/i;
 const START_ONLY_BTN_RE = /^(开始|Start)$/i;
 const STOP_BTN_RE = /^(停止|Stop)$/i;
-const ACTION_DETAIL_MOUNTED_SEL =
-  '[class*="enhancingComponent"], [class*="alchemyComponent"], [class*="primaryItemSelectorContainer"], [class*="buttonsContainer"]';
 const QUICK_QUEUE_ASYNC_TIMEOUT_MS = 600;
 const QUEUE_FEEDBACK_TTL_MS = 1200;
 
-function findAnyClaimButton(card: Element): HTMLButtonElement | null {
-  const btns = card.querySelectorAll<HTMLButtonElement>("button");
-  for (const btn of btns) {
-    if (CLAIM_REWARD_BTN_RE.test(btn.textContent || "")) return btn;
+export interface TaskQuestLike {
+  readonly id?: number | string; readonly status?: string; readonly category?: string;
+  readonly actionHrid?: string; readonly monsterHrid?: string; readonly goalCount?: number; readonly currentCount?: number;
+}
+export type TaskProgressTone = "zero" | "mid" | "near" | "done";
+export interface TaskProgressMetrics {
+  readonly current: number; readonly goal: number; readonly remaining: number; readonly rawPct: number;
+  readonly displayPct: number; readonly fillPct: number; readonly tone: TaskProgressTone; readonly exact: boolean;
+}
+export interface CharacterActionLike {
+  readonly id?: number | string; readonly actionHrid?: string; readonly isDone?: boolean;
+  readonly hasMaxCount?: boolean; readonly maxCount?: number; readonly currentCount?: number;
+}
+export interface QueuedActionEntry {
+  readonly slotIndex: number; readonly isRunning: boolean; readonly isInfinite: boolean;
+  readonly remainingCount: number | null; readonly maxCount: number | null;
+}
+export interface TaskQueueStatus { readonly actionHrid: string; readonly isRunning: boolean; readonly primarySlot: number; readonly entries: readonly QueuedActionEntry[]; }
+export interface MergedTaskGoalSummary { readonly hrid: string; readonly isCombat: boolean; readonly questCount: number; readonly totalRemainingGoal: number; }
+export interface QuickQueueMergeInput {
+  readonly baseInputCount: number | null; readonly mergedRemainingGoal: number | null;
+  readonly isBossMonster: boolean; readonly autoMinusOne: boolean;
+}
+
+type TaskSortMode = "skill" | "name";
+type SpriteType = "items" | "actions" | "monsters";
+interface TaskSortPref { mode: TaskSortMode; autoSort: boolean; }
+interface ParsedCard { nameEl: Element; fullText: string; skillType: string; taskTarget: string; isCombat: boolean; isCompleted: boolean; }
+interface QueueFeedback { label: string; tone: "ok" | "err"; }
+
+const SKILL_ORDER: Record<string, number> = {
+  Milking: 1, "挤奶": 1, Foraging: 2, "采摘": 2, "采集": 2, Woodcutting: 3, "伐木": 3,
+  Cheesesmithing: 4, "奶酪锻造": 4, Crafting: 5, "制作": 5, "锻造": 5, Tailoring: 6, "缝纫": 6, "裁缝": 6,
+  Cooking: 7, "烹饪": 7, Brewing: 8, "冲泡": 8, "酿造": 8, Alchemy: 9, "炼金": 9, Enhancing: 10, "强化": 10,
+  Defeat: 99, "击败": 99,
+};
+
+function findButtonByTextRe(root: ParentNode, re: RegExp, skipClass?: string): HTMLButtonElement | null {
+  for (const btn of root.querySelectorAll<HTMLButtonElement>("button")) {
+    if (skipClass && btn.classList.contains(skipClass)) continue;
+    if (re.test((btn.textContent || "").trim())) return btn;
   }
   return null;
 }
 
-function isClaimButtonReady(btn: HTMLButtonElement): boolean {
-  return !btn.disabled && !btn.className.includes("Button_disabled");
-}
-
-function findReadyClaimButton(card: Element): HTMLButtonElement | null {
+const isBtnReady = (btn: HTMLButtonElement) => !btn.disabled && !btn.className.includes("Button_disabled");
+const findAnyClaimButton = (card: Element) => findButtonByTextRe(card, CLAIM_REWARD_BTN_RE);
+const findReadyClaimButton = (card: Element) => {
   const btn = findAnyClaimButton(card);
-  return btn && isClaimButtonReady(btn) ? btn : null;
-}
+  return btn && isBtnReady(btn) ? btn : null;
+};
 
 function parseActionCount(raw: string | null | undefined): number | null {
   if (raw == null) return null;
   const cleaned = String(raw).trim().toLowerCase().replace(/[\s,]/g, "");
   if (!cleaned || cleaned === "\u221e") return null;
-  let mul = 1;
-  let numStr = cleaned;
-  if (numStr.endsWith("k")) {
-    mul = 1e3;
-    numStr = numStr.slice(0, -1);
-  } else if (numStr.endsWith("m")) {
-    mul = 1e6;
-    numStr = numStr.slice(0, -1);
-  } else if (numStr.endsWith("b")) {
-    mul = 1e9;
-    numStr = numStr.slice(0, -1);
-  }
-  const n = Number(numStr);
+  const u = cleaned.slice(-1);
+  const mul = u === "k" ? 1e3 : u === "m" ? 1e6 : u === "b" ? 1e9 : 1;
+  const n = Number(mul > 1 ? cleaned.slice(0, -1) : cleaned);
   return Number.isFinite(n) ? Math.floor(n * mul) : null;
-}
-
-export interface TaskQuestLike {
-  readonly id?: number | string;
-  readonly status?: string;
-  readonly category?: string;
-  readonly actionHrid?: string;
-  readonly monsterHrid?: string;
-  readonly goalCount?: number;
-  readonly currentCount?: number;
-}
-
-export type TaskProgressTone = "zero" | "mid" | "near" | "done";
-
-export interface TaskProgressMetrics {
-  readonly current: number;
-  readonly goal: number;
-  readonly remaining: number;
-  readonly rawPct: number;
-  readonly displayPct: number;
-  readonly fillPct: number;
-  readonly tone: TaskProgressTone;
-  readonly exact: boolean;
-}
-
-export interface CharacterActionLike {
-  readonly id?: number | string;
-  readonly actionHrid?: string;
-  readonly isDone?: boolean;
-  readonly hasMaxCount?: boolean;
-  readonly maxCount?: number;
-  readonly currentCount?: number;
-}
-
-export interface QueuedActionEntry {
-  readonly slotIndex: number;
-  readonly isRunning: boolean;
-  readonly isInfinite: boolean;
-  readonly remainingCount: number | null;
-  readonly maxCount: number | null;
-}
-
-export interface TaskQueueStatus {
-  readonly actionHrid: string;
-  readonly isRunning: boolean;
-  readonly primarySlot: number;
-  readonly entries: readonly QueuedActionEntry[];
 }
 
 export function buildQueuedActionMap(actions: readonly unknown[]): Map<string, TaskQueueStatus> {
@@ -141,7 +110,7 @@ export function buildQueuedActionMap(actions: readonly unknown[]): Map<string, T
     const actionHrid = typeof action.actionHrid === "string" ? action.actionHrid.trim() : "";
     if (!actionHrid) continue;
     slotIndex += 1;
-    // Combat tasks are intentionally excluded; still advance slotIndex so non-combat queue numbers stay accurate.
+    // Combat actions still consume a slot index so non-combat queue numbers match the game UI.
     if (actionHrid.startsWith("/actions/combat/")) continue;
 
     const rawMax = Number(action.maxCount);
@@ -149,39 +118,25 @@ export function buildQueuedActionMap(actions: readonly unknown[]): Map<string, T
     const maxCount = finiteLimit ? Math.floor(rawMax) : null;
     const curCount = finiteLimit ? Math.max(0, Math.floor(Number(action.currentCount ?? 0))) : null;
     const remainingCount = maxCount !== null && curCount !== null ? Math.max(0, maxCount - curCount) : null;
-
     let list = buckets.get(actionHrid);
-    if (!list) {
-      list = [];
-      buckets.set(actionHrid, list);
-    }
-    list.push({
-      slotIndex,
-      isRunning: slotIndex === 1,
-      isInfinite: !finiteLimit,
-      remainingCount,
-      maxCount,
-    });
+    if (!list) buckets.set(actionHrid, (list = []));
+    list.push({ slotIndex, isRunning: slotIndex === 1, isInfinite: !finiteLimit, remainingCount, maxCount });
   }
-
   const out = new Map<string, TaskQueueStatus>();
   for (const [actionHrid, entries] of buckets.entries()) {
-    const first = entries[0];
-    out.set(actionHrid, {
-      actionHrid,
-      isRunning: first.isRunning,
-      primarySlot: first.slotIndex,
-      entries,
-    });
+    out.set(actionHrid, { actionHrid, isRunning: entries[0].isRunning, primarySlot: entries[0].slotIndex, entries });
   }
   return out;
 }
 
-export function computeTaskProgress(
-  currentCount: number,
-  goalCount: number,
-  isCompleted = false
-): TaskProgressMetrics | null {
+function buildProgressMetrics(rawPct: number, completed: boolean, current: number, goal: number, remaining: number, exact: boolean): TaskProgressMetrics {
+  const displayPct = completed ? 100 : rawPct <= 0 ? 0 : Math.min(99, Math.max(1, Math.floor(rawPct)));
+  const fillPct = completed ? 100 : rawPct <= 0 ? 0 : Number(Math.max(2, Math.min(99.5, rawPct)).toFixed(2));
+  const tone: TaskProgressTone = completed ? "done" : displayPct === 0 ? "zero" : displayPct >= 80 ? "near" : "mid";
+  return { current, goal, remaining, rawPct, displayPct, fillPct, tone, exact };
+}
+
+export function computeTaskProgress(currentCount: number, goalCount: number, isCompleted = false): TaskProgressMetrics | null {
   if (!Number.isFinite(goalCount) || !Number.isFinite(currentCount)) return null;
   const goal = Math.floor(goalCount);
   if (goal <= 0) return null;
@@ -190,139 +145,44 @@ export function computeTaskProgress(
   const current = completed ? Math.max(rawCurrent, goal) : rawCurrent;
   const remaining = completed ? 0 : Math.max(0, goal - current);
   const rawPct = completed ? 100 : Math.max(0, Math.min(100, (current / goal) * 100));
-  let displayPct: number;
-  let fillPct: number;
-  if (completed) {
-    displayPct = 100;
-    fillPct = 100;
-  } else if (current <= 0) {
-    displayPct = 0;
-    fillPct = 0;
-  } else {
-    displayPct = Math.min(99, Math.max(1, Math.floor(rawPct)));
-    fillPct = Number(Math.max(2, Math.min(99.5, rawPct)).toFixed(2));
-  }
-  const tone: TaskProgressTone = completed
-    ? "done"
-    : displayPct === 0
-      ? "zero"
-      : displayPct >= 80
-        ? "near"
-        : "mid";
-  return {
-    current,
-    goal,
-    remaining,
-    rawPct,
-    displayPct,
-    fillPct,
-    tone,
-    exact: true,
-  };
+  return buildProgressMetrics(rawPct, completed, current, goal, remaining, true);
 }
 
 function computeTaskProgressFromPct(rawPctInput: number, isCompleted = false): TaskProgressMetrics | null {
   if (!Number.isFinite(rawPctInput)) return null;
   const clamped = isCompleted ? 100 : Math.max(0, Math.min(100, rawPctInput));
-  const completed = isCompleted || clamped >= 100;
-  let displayPct: number;
-  let fillPct: number;
-  if (completed) {
-    displayPct = 100;
-    fillPct = 100;
-  } else if (clamped <= 0) {
-    displayPct = 0;
-    fillPct = 0;
-  } else {
-    displayPct = Math.min(99, Math.max(1, Math.floor(clamped)));
-    fillPct = Number(Math.max(2, Math.min(99.5, clamped)).toFixed(2));
-  }
-  const tone: TaskProgressTone = completed
-    ? "done"
-    : displayPct === 0
-      ? "zero"
-      : displayPct >= 80
-        ? "near"
-        : "mid";
-  return {
-    current: 0,
-    goal: 0,
-    remaining: 0,
-    rawPct: clamped,
-    displayPct,
-    fillPct,
-    tone,
-    exact: false,
-  };
-}
-
-export interface MergedTaskGoalSummary {
-  readonly hrid: string;
-  readonly isCombat: boolean;
-  readonly questCount: number;
-  readonly totalRemainingGoal: number;
-}
-
-export interface QuickQueueMergeInput {
-  readonly baseInputCount: number | null;
-  readonly mergedRemainingGoal: number | null;
-  readonly isBossMonster: boolean;
-  readonly autoMinusOne: boolean;
+  return buildProgressMetrics(clamped, isCompleted || clamped >= 100, 0, 0, 0, false);
 }
 
 export function computeQuickQueueCount(baseCount: number | null, autoMinusOne: boolean): number | null {
-  return computeMergedQuickQueueCount({
-    baseInputCount: baseCount,
-    mergedRemainingGoal: null,
-    isBossMonster: false,
-    autoMinusOne,
-  });
+  return computeMergedQuickQueueCount({ baseInputCount: baseCount, mergedRemainingGoal: null, isBossMonster: false, autoMinusOne });
 }
 
 export function computeMergedQuickQueueCount(input: QuickQueueMergeInput): number | null {
   const step = input.isBossMonster ? 10 : 1;
   const applyMinusOne = input.autoMinusOne && !input.isBossMonster;
-  if (
-    input.mergedRemainingGoal !== null &&
-    Number.isFinite(input.mergedRemainingGoal) &&
-    input.mergedRemainingGoal > 0
-  ) {
+  if (input.mergedRemainingGoal !== null && Number.isFinite(input.mergedRemainingGoal) && input.mergedRemainingGoal > 0) {
     const totalGoals = Math.floor(input.mergedRemainingGoal);
-    const targetGoals = applyMinusOne && totalGoals > 1 ? totalGoals - 1 : totalGoals;
-    return targetGoals * step;
+    return (applyMinusOne && totalGoals > 1 ? totalGoals - 1 : totalGoals) * step;
   }
-  if (
-    input.baseInputCount === null ||
-    !Number.isFinite(input.baseInputCount) ||
-    input.baseInputCount <= 0
-  ) {
-    return null;
-  }
+  if (input.baseInputCount === null || !Number.isFinite(input.baseInputCount) || input.baseInputCount <= 0) return null;
   const normalized = Math.floor(input.baseInputCount);
-  if (applyMinusOne && normalized > step) return normalized - step;
-  return normalized;
+  return applyMinusOne && normalized > step ? normalized - step : normalized;
 }
 
 export function collectBossMonsterHrids(clientData: any): Set<string> {
   const bossSet = new Set<string>();
-  const actionMap = clientData?.actionDetailMap || {};
-  for (const detail of Object.values<any>(actionMap)) {
-    if (detail?.type !== "/action_types/combat") continue;
-    const zi = detail.combatZoneInfo;
+  for (const detail of Object.values<any>(clientData?.actionDetailMap || {})) {
+    const zi = detail?.type === "/action_types/combat" ? detail.combatZoneInfo : null;
     if (!zi || zi.isDungeon) continue;
     for (const spawn of zi.fightInfo?.bossSpawns || []) {
-      if (typeof spawn?.combatMonsterHrid === "string" && spawn.combatMonsterHrid) {
-        bossSet.add(spawn.combatMonsterHrid);
-      }
+      if (typeof spawn?.combatMonsterHrid === "string" && spawn.combatMonsterHrid) bossSet.add(spawn.combatMonsterHrid);
     }
   }
   return bossSet;
 }
 
-function isMatchingActiveRandomQuest(
-  quest: unknown,
-  target: { readonly hrid: string; readonly isCombat: boolean }
-): quest is TaskQuestLike {
+function isMatchingActiveRandomQuest(quest: unknown, target: { readonly hrid: string; readonly isCombat: boolean }): quest is TaskQuestLike {
   if (!quest || typeof quest !== "object") return false;
   const q = quest as TaskQuestLike;
   if (q.status && q.status !== "/quest_status/in_progress") return false;
@@ -335,330 +195,134 @@ export function resolveMergedTaskGoal(
   quests: readonly unknown[],
   clickedQuest?: TaskQuestLike | null
 ): MergedTaskGoalSummary {
-  const byId = new Map<string, TaskQuestLike>();
-  const anonymous: TaskQuestLike[] = [];
-
-  const addQuest = (q: TaskQuestLike) => {
-    if (q.id !== undefined && q.id !== null) {
-      byId.set(String(q.id), q);
-    } else {
-      anonymous.push(q);
-    }
+  const byId = new Map<string, TaskQuestLike>(), anonymous: TaskQuestLike[] = [];
+  const add = (q: TaskQuestLike) => {
+    if (q.id !== undefined && q.id !== null) byId.set(String(q.id), q);
+    else anonymous.push(q);
   };
+  for (const q of quests) if (isMatchingActiveRandomQuest(q, target)) add(q);
+  if (clickedQuest && isMatchingActiveRandomQuest(clickedQuest, target)) add(clickedQuest);
 
-  for (const q of quests) {
-    if (isMatchingActiveRandomQuest(q, target)) {
-      addQuest(q);
-    }
-  }
-  if (clickedQuest && isMatchingActiveRandomQuest(clickedQuest, target)) {
-    addQuest(clickedQuest);
-  }
-
-  let questCount = 0;
-  let totalRemainingGoal = 0;
-  const mergedList = [...byId.values(), ...anonymous];
-  for (const q of mergedList) {
-    const goal = Number(q.goalCount);
-    const current = Number(q.currentCount ?? 0);
+  let questCount = 0, totalRemainingGoal = 0;
+  for (const q of [...byId.values(), ...anonymous]) {
+    const goal = Number(q.goalCount), current = Number(q.currentCount ?? 0);
     if (!Number.isFinite(goal) || goal <= 0) continue;
     const rem = Math.max(0, Math.floor(goal - (Number.isFinite(current) ? current : 0)));
     if (rem <= 0) continue;
     questCount++;
     totalRemainingGoal += rem;
   }
-
-  return {
-    hrid: target.hrid,
-    isCombat: target.isCombat,
-    questCount,
-    totalRemainingGoal,
-  };
-}
-
-function isTaskQuestLike(val: unknown): val is TaskQuestLike {
-  if (!val || typeof val !== "object") return false;
-  const q = val as Record<string, unknown>;
-  return typeof q.actionHrid === "string" || typeof q.monsterHrid === "string";
-}
-
-function readQuestFromCardFiber(card: Element): TaskQuestLike | null {
-  const candidates: Array<Element | null> = [
-    card,
-    card.firstElementChild,
-    card.querySelector(TASK_NAME_SEL),
-    card.querySelector("button"),
-  ];
-  const visited = new Set<Element>();
-  for (const el of candidates) {
-    if (!el || visited.has(el)) continue;
-    visited.add(el);
-    const key = Reflect.ownKeys(el).find(
-      (k) => typeof k === "string" && (k.startsWith("__reactFiber$") || k.startsWith("__reactInternalInstance$"))
-    );
-    if (!key) continue;
-    let fiber: any = (el as any)[key];
-    for (let depth = 0; fiber && depth < 16; depth++, fiber = fiber.return) {
-      if (isTaskQuestLike(fiber.memoizedProps?.characterQuest)) {
-        return fiber.memoizedProps.characterQuest;
-      }
-      if (isTaskQuestLike(fiber.stateNode?.props?.characterQuest)) {
-        return fiber.stateNode.props.characterQuest;
-      }
-    }
-  }
-  return null;
-}
-
-function findRealGameElement<T extends Element = HTMLElement>(doc: Document, selector: string): T | null {
-  const els = doc.querySelectorAll<T>(selector);
-  for (const el of els) {
-    if (!el.closest(`#${FREEZE_OVERLAY_ID}`) && !el.closest("[data-mwi-lite]")) {
-      return el;
-    }
-  }
-  return null;
-}
-
-function findGoButton(card: Element): HTMLButtonElement | null {
-  const btns = card.querySelectorAll<HTMLButtonElement>("button");
-  for (const btn of btns) {
-    if (btn.classList.contains(TASK_QUEUE_BTN_CLASS)) continue;
-    if (GO_BTN_RE.test((btn.textContent || "").trim())) return btn;
-  }
-  return null;
-}
-
-function findButtonByTextRe(root: ParentNode, re: RegExp): HTMLButtonElement | null {
-  const btns = root.querySelectorAll<HTMLButtonElement>("button");
-  for (const btn of btns) {
-    if (re.test((btn.textContent || "").trim())) return btn;
-  }
-  return null;
+  return { hrid: target.hrid, isCombat: target.isCombat, questCount, totalRemainingGoal };
 }
 
 function findTasksNavButton(doc: Document): HTMLElement | null {
   const links = Array.from(doc.querySelectorAll<HTMLElement>(NAV_LINK_SEL));
-  const iconMatches = links.filter((el) => {
-    if (el.querySelector('svg[aria-label="navigationBar.tasks"]')) return true;
-    const useEl = el.querySelector("use");
-    const href = useEl?.getAttribute("href") || useEl?.getAttribute("xlink:href") || "";
-    return href.endsWith("#tasks");
-  });
-  const visibleIcon = iconMatches.find((el) => el.offsetParent !== null);
-  if (visibleIcon) return visibleIcon;
-  if (iconMatches.length > 0) return iconMatches[0];
-
+  const iconMatches = links.filter((el) =>
+    Boolean(el.querySelector('svg[aria-label="navigationBar.tasks"]')) ||
+    (el.querySelector("use")?.getAttribute("href") || el.querySelector("use")?.getAttribute("xlink:href") || "").endsWith("#tasks")
+  );
+  if (iconMatches.length) return iconMatches.find((el) => el.offsetParent !== null) || iconMatches[0];
   const textMatches = links.filter((el) => /^(任务|Tasks)(\s*\d+)?$/i.test((el.textContent || "").trim()));
   return textMatches.find((el) => el.offsetParent !== null) || textMatches[0] || null;
 }
 
 function findReactNavCore(doc: Document): { handleChangeNavTarget?: (target: string) => void } | null {
-  const root = doc.getElementById("root") || doc.body;
-  if (!root) return null;
-  const key = Reflect.ownKeys(root).find(
-    (k) => typeof k === "string" && (k.startsWith("__reactContainer$") || k.startsWith("__reactFiber$"))
-  );
-  const start = key ? (root as any)[key] : null;
+  const start = findReactFiber(doc.getElementById("root") || doc.body);
   if (!start) return null;
   const queue: any[] = [start];
-  let visited = 0;
-  while (queue.length > 0 && visited++ < 2000) {
-    const cur = queue.shift();
-    if (!cur) continue;
-    const inst = cur.stateNode;
-    if (inst && inst.state && "navTarget" in inst.state && typeof inst.handleChangeNavTarget === "function") {
-      return inst;
-    }
-    if (cur.child) queue.push(cur.child);
-    if (cur.sibling) queue.push(cur.sibling);
+  for (let visited = 0; queue.length > 0 && visited < 2000; visited++) {
+    const cur = queue.shift(), inst = cur?.stateNode;
+    if (inst?.state && "navTarget" in inst.state && typeof inst.handleChangeNavTarget === "function") return inst;
+    if (cur?.child) queue.push(cur.child);
+    if (cur?.sibling) queue.push(cur.sibling);
   }
   return null;
 }
 
 function getDetailActionCount(detail: Element): number | null {
-  const key = Reflect.ownKeys(detail).find(
-    (k) => typeof k === "string" && (k.startsWith("__reactFiber$") || k.startsWith("__reactInternalInstance$"))
-  );
-  let fiber: any = key ? (detail as any)[key] : null;
-  for (let depth = 0; fiber && depth < 16; depth++, fiber = fiber.return) {
-    const inst = fiber.stateNode;
-    if (inst && typeof inst.getActionCount === "function") {
-      try {
-        const count = Number(inst.getActionCount());
-        if (Number.isFinite(count)) return count;
-      } catch {
-        return null;
-      }
+  return walkReactFiber<number>(detail, (f) => {
+    if (typeof f.stateNode?.getActionCount !== "function") return null;
+    try {
+      const n = Number(f.stateNode.getActionCount());
+      return Number.isFinite(n) ? n : null;
+    } catch {
+      return null;
     }
-  }
-  return null;
+  }, 16);
 }
 
-type TaskSortMode = "skill" | "name";
-
-interface TaskSortPref {
-  mode: TaskSortMode;
-  autoSort: boolean;
-}
-
-const SKILL_ORDER: Record<string, number> = {
-  Milking: 1,
-  "挤奶": 1,
-  Foraging: 2,
-  "采摘": 2,
-  "采集": 2,
-  Woodcutting: 3,
-  "伐木": 3,
-  Cheesesmithing: 4,
-  "奶酪锻造": 4,
-  Crafting: 5,
-  "制作": 5,
-  "锻造": 5,
-  Tailoring: 6,
-  "缝纫": 6,
-  "裁缝": 6,
-  Cooking: 7,
-  "烹饪": 7,
-  Brewing: 8,
-  "冲泡": 8,
-  "酿造": 8,
-  Alchemy: 9,
-  "炼金": 9,
-  Enhancing: 10,
-  "强化": 10,
-  Defeat: 99,
-  "击败": 99,
-};
-
-/**
- * Build monster sort keys grouped by combat zone category order, then zone action sortIndex,
- * keeping zone bosses right behind their zone's regular monsters and dungeon-exclusive monsters
- * ordered cleanly under Dungeons.
- */
 function buildMonsterZoneOrderMap(clientData: any): Map<string, number> {
   const orderMap = new Map<string, number>();
   const catMap = clientData?.actionCategoryDetailMap || {};
-  const actionMap = clientData?.actionDetailMap || {};
   const monsterMap = clientData?.combatMonsterDetailMap || clientData?.monsterDetailMap || {};
-
-  const combatActions = Object.values<any>(actionMap)
+  const combatActions = Object.values<any>(clientData?.actionDetailMap || {})
     .filter((d) => d?.type === "/action_types/combat" && d?.combatZoneInfo)
     .sort((a, b) => (a.sortIndex ?? 999) - (b.sortIndex ?? 999));
 
-  const register = (monsterHrid: string | undefined, zoneOrder: number, actionOrder: number, subOrder: number) => {
-    if (!monsterHrid || orderMap.has(monsterHrid)) return;
-    orderMap.set(monsterHrid, zoneOrder * 1_000_000 + actionOrder * 1_000 + subOrder);
+  const reg = (hrid: string | undefined, zOrd: number, aOrd: number, sub: number) => {
+    if (hrid && !orderMap.has(hrid)) orderMap.set(hrid, zOrd * 1_000_000 + aOrd * 1_000 + sub);
   };
 
-  // 1) Single-monster combat spots in non-dungeon zones give each monster its exact zone placement
-  for (const detail of combatActions) {
-    const zi = detail.combatZoneInfo;
-    if (zi.isDungeon) continue;
-    const fi = zi.fightInfo || {};
-    const spawns = [
-      ...(fi.randomSpawnInfo?.spawns || []),
-      ...(fi.fixedSpawns || []),
-      ...(fi.bossSpawns || []),
-    ]
-      .map((s: any) => s?.combatMonsterHrid)
-      .filter((h): h is string => typeof h === "string" && h.length > 0);
-    const uniq = Array.from(new Set(spawns));
-    if (uniq.length !== 1) continue;
-    const zoneOrder = catMap[detail.category]?.sortIndex ?? 999;
-    register(uniq[0], zoneOrder, detail.sortIndex ?? 999, 0);
-  }
-
-  // 2) Multi-monster non-dungeon zone encounters assign zone bosses & zone-only monsters to their zone
-  for (const detail of combatActions) {
-    const zi = detail.combatZoneInfo;
-    if (zi.isDungeon) continue;
-    const fi = zi.fightInfo || {};
-    const zoneOrder = catMap[detail.category]?.sortIndex ?? 999;
-    const actionOrder = detail.sortIndex ?? 999;
-    let sub = 0;
-    for (const s of fi.randomSpawnInfo?.spawns || []) {
-      register(s?.combatMonsterHrid, zoneOrder, actionOrder, sub++);
-    }
-    for (const s of fi.fixedSpawns || []) {
-      register(s?.combatMonsterHrid, zoneOrder, actionOrder, sub++);
-    }
-    for (const s of fi.bossSpawns || []) {
-      register(s?.combatMonsterHrid, zoneOrder, actionOrder, 500 + sub++);
-    }
-  }
-
-  // 3) Dungeon encounters assign remaining dungeon-exclusive monsters by dungeon & wave order
-  for (const detail of combatActions) {
-    const zi = detail.combatZoneInfo;
-    if (!zi.isDungeon) continue;
-    const di = zi.dungeonInfo || {};
-    const zoneOrder = catMap[detail.category]?.sortIndex ?? 999;
-    const actionOrder = detail.sortIndex ?? 999;
-    let sub = 0;
-    const randomWaves = Object.entries<any>(di.randomSpawnInfoMap || {}).sort(
-      (a, b) => Number(a[0]) - Number(b[0])
+  for (const d of combatActions) {
+    if (d.combatZoneInfo.isDungeon) continue;
+    const fi = d.combatZoneInfo.fightInfo || {};
+    const uniq = new Set(
+      [...(fi.randomSpawnInfo?.spawns || []), ...(fi.fixedSpawns || []), ...(fi.bossSpawns || [])]
+        .map((s: any) => s?.combatMonsterHrid)
+        .filter((h): h is string => typeof h === "string" && h.length > 0)
     );
-    for (const [, waveInfo] of randomWaves) {
-      for (const s of waveInfo?.spawns || []) {
-        register(s?.combatMonsterHrid, zoneOrder, actionOrder, sub++);
-      }
-    }
-    const fixedWaves = Object.entries<any>(di.fixedSpawnsMap || {}).sort((a, b) => Number(a[0]) - Number(b[0]));
-    for (const [, spawns] of fixedWaves) {
-      for (const s of spawns || []) {
-        register(s?.combatMonsterHrid, zoneOrder, actionOrder, 500 + sub++);
-      }
+    if (uniq.size === 1) reg(Array.from(uniq)[0], catMap[d.category]?.sortIndex ?? 999, d.sortIndex ?? 999, 0);
+  }
+
+  for (const d of combatActions) {
+    const zi = d.combatZoneInfo, zOrd = catMap[d.category]?.sortIndex ?? 999, aOrd = d.sortIndex ?? 999;
+    let sub = 0;
+    if (!zi.isDungeon) {
+      const fi = zi.fightInfo || {};
+      for (const s of [...(fi.randomSpawnInfo?.spawns || []), ...(fi.fixedSpawns || [])]) reg(s?.combatMonsterHrid, zOrd, aOrd, sub++);
+      for (const s of fi.bossSpawns || []) reg(s?.combatMonsterHrid, zOrd, aOrd, 500 + sub++);
+    } else {
+      const di = zi.dungeonInfo || {};
+      const sortWaves = (m: any) => Object.entries<any>(m || {}).sort((a, b) => Number(a[0]) - Number(b[0]));
+      for (const [, w] of sortWaves(di.randomSpawnInfoMap)) for (const s of w?.spawns || []) reg(s?.combatMonsterHrid, zOrd, aOrd, sub++);
+      for (const [, sp] of sortWaves(di.fixedSpawnsMap)) for (const s of sp || []) reg(s?.combatMonsterHrid, zOrd, aOrd, 500 + sub++);
     }
   }
 
-  // 4) Fallback by combat level for any unmapped special/trial monster
-  for (const [hrid, monster] of Object.entries<any>(monsterMap)) {
+  for (const [hrid, m] of Object.entries<any>(monsterMap)) {
     if (orderMap.has(hrid)) continue;
-    const lvl = Number(monster?.combatDetails?.combatLevel);
+    const lvl = Number(m?.combatDetails?.combatLevel);
     orderMap.set(hrid, 900_000_000 + (Number.isFinite(lvl) ? Math.round(lvl * 100) : 999_999));
   }
-
   return orderMap;
 }
 
-type SpriteType = "items" | "actions" | "monsters";
-
 export function createTaskBoardModule(): FeatureModule {
-  let ctx: KernelContext | null = null;
-  let unregStyle: (() => void) | null = null;
-  let unregQuests: (() => void) | null = null;
-  let unregItems: (() => void) | null = null;
-  let unregActions: (() => void) | null = null;
-  let unregActionCompleted: (() => void) | null = null;
-  let unregInit: (() => void) | null = null;
-  let unregRoute: (() => void) | null = null;
-  let refreshTimerId: number | null = null;
-  let sortMode: TaskSortMode = "skill";
-  let autoSort = true;
-  let lastPointerDownTs = 0;
-  let lastTaskListRef: Element | null = null;
-  let timers: number[] = [];
-  let cooldownSyncTimer: number | null = null;
-  let cooldownWaitStartTs = 0;
-  let isQuickQueueing = false;
-  let manualSortedActive = false;
+  let ctx: KernelContext | null = null, unregStyle: (() => void) | null = null;
+  let unsubs: Array<() => void> = [], listenerAbort: AbortController | null = null;
+  let refreshTimerId: number | null = null, cooldownSyncTimer: number | null = null;
+  let sortMode: TaskSortMode = "skill", autoSort = true;
+  let lastPointerDownTs = 0, cooldownWaitStartTs = 0, lastTaskListRef: Element | null = null;
+  let timers: number[] = [], isQuickQueueing = false, manualSortedActive = false, destroyed = false;
   let quickQueueAsyncCleanup: (() => void) | null = null;
-  const queueFeedbackMap = new Map<string, { label: string; tone: "ok" | "err"; expiresAt: number }>();
-  const pinnedRerollCards = new Set<HTMLElement>();
-  const expandingRerollCards = new Set<HTMLElement>();
-  const pinnedUnreadCards = new Set<HTMLElement>();
-  let pendingRerollReplace: {
-    oldCard: HTMLElement;
-    slotIdx: number;
-    prevKnownCards: Set<HTMLElement>;
-    expiresAt: number;
-  } | null = null;
-  let pendingUnreadReveal: {
-    prevKnownCards: Set<HTMLElement>;
-    expiresAt: number;
-  } | null = null;
-  let destroyed = false;
+
+  const queueFeedbackMap = new Map<string, QueueFeedback & { expiresAt: number }>();
+  const pinnedRerollCards = new Set<HTMLElement>(), expandingRerollCards = new Set<HTMLElement>(), pinnedUnreadCards = new Set<HTMLElement>();
+  const cardParseCache = new WeakMap<Element, { text: string; claim: boolean; parsed: ParsedCard | null }>();
+  let pendingRerollReplace: { oldCard: HTMLElement; slotIdx: number; prevKnownCards: Set<HTMLElement>; expiresAt: number } | null = null;
+  let pendingUnreadReveal: { prevKnownCards: Set<HTMLElement>; expiresAt: number } | null = null;
+
+  const spriteUrls: Partial<Record<SpriteType, string>> = {};
+  let manifestFetching: Promise<void> | null = null;
+  let actionNameToHrid: Map<string, string> | null = null, monsterNameToHrid: Map<string, string> | null = null;
+  let monsterZoneOrder: Map<string, number> | null = null, bossMonsterHrids: Set<string> | null = null;
+  let clientLookupBuilt = false, i18nLookupBuilt = false;
+
+  const getTaskList = () => findTaskPanelElement(ctx, TASK_LIST_SEL);
+  const getCardsFromList = (list: Element | null): HTMLElement[] =>
+    list ? Array.from(list.children).filter((el): el is HTMLElement => el.matches(TASK_CARD_SEL)) : [];
+  const getTaskCards = () => getCardsFromList(getTaskList());
+  const savePref = () => ctx?.storage.set<TaskSortPref>(TASK_SORT_PREF_KEY, { mode: sortMode, autoSort });
 
   const clearTaskPins = () => {
     pinnedRerollCards.clear();
@@ -666,612 +330,314 @@ export function createTaskBoardModule(): FeatureModule {
     pinnedUnreadCards.clear();
     pendingRerollReplace = null;
     pendingUnreadReveal = null;
-    document.querySelectorAll("[data-mwi-reroll-pinned]").forEach((el) => {
-      el.removeAttribute("data-mwi-reroll-pinned");
-    });
-    document.querySelectorAll("[data-mwi-unread-pinned]").forEach((el) => {
-      el.removeAttribute("data-mwi-unread-pinned");
-    });
-  };
-
-  // Lazy cached sprite URLs & reverse lookup maps
-  const spriteUrls: Partial<Record<SpriteType, string>> = {};
-  let manifestFetching: Promise<void> | null = null;
-  let actionNameToHrid: Map<string, string> | null = null;
-  let monsterNameToHrid: Map<string, string> | null = null;
-  let monsterZoneOrder: Map<string, number> | null = null;
-  let bossMonsterHrids: Set<string> | null = null;
-  let clientLookupBuilt = false;
-  let i18nLookupBuilt = false;
-
-  const savePref = () => {
-    ctx?.storage.set<TaskSortPref>(TASK_SORT_PREF_KEY, { mode: sortMode, autoSort });
+    document.querySelectorAll("[data-mwi-reroll-pinned]").forEach((el) => el.removeAttribute("data-mwi-reroll-pinned"));
+    document.querySelectorAll("[data-mwi-unread-pinned]").forEach((el) => el.removeAttribute("data-mwi-unread-pinned"));
   };
 
   const ensureLookupMaps = () => {
     if ((clientLookupBuilt && i18nLookupBuilt) || !ctx) return;
-    const clientData = ctx.gameData.getClientData();
-    if (!clientData) return;
-
-    if (!actionNameToHrid) actionNameToHrid = new Map();
-    if (!monsterNameToHrid) monsterNameToHrid = new Map();
+    const cd = ctx.gameData.getClientData();
+    if (!cd) return;
+    actionNameToHrid ||= new Map();
+    monsterNameToHrid ||= new Map();
 
     if (!i18nLookupBuilt) {
-      const core = ctx.gameData.getReactGameCore();
-      const resources = core?.props?.i18n?.options?.resources;
+      const resources = ctx.gameData.getReactGameCore()?.props?.i18n?.options?.resources;
       if (resources) {
-        for (const lang of Object.keys(resources)) {
-          const trans = resources[lang]?.translation;
-          if (trans?.actionNames) {
-            for (const [hrid, name] of Object.entries(trans.actionNames)) {
-              if (typeof name === "string" && name.trim()) {
-                actionNameToHrid.set(name.trim().toLowerCase(), hrid);
-              }
-            }
-          }
-          if (trans?.monsterNames) {
-            for (const [hrid, name] of Object.entries(trans.monsterNames)) {
-              if (typeof name === "string" && name.trim()) {
-                monsterNameToHrid.set(name.trim().toLowerCase(), hrid);
-              }
-            }
-          }
+        for (const bundle of Object.values<any>(resources)) {
+          const tr = bundle?.translation;
+          for (const [h, n] of Object.entries(tr?.actionNames || {})) if (typeof n === "string" && n.trim()) actionNameToHrid.set(n.trim().toLowerCase(), h);
+          for (const [h, n] of Object.entries(tr?.monsterNames || {})) if (typeof n === "string" && n.trim()) monsterNameToHrid.set(n.trim().toLowerCase(), h);
         }
         i18nLookupBuilt = true;
       }
     }
-
     if (!clientLookupBuilt) {
-      if (clientData.actionDetailMap) {
-        for (const [hrid, detail] of Object.entries<any>(clientData.actionDetailMap)) {
-          if (typeof detail?.name === "string" && detail.name.trim()) {
-            actionNameToHrid.set(detail.name.trim().toLowerCase(), hrid);
-          }
-        }
-      }
-      const monsterMap = clientData.combatMonsterDetailMap || clientData.monsterDetailMap;
-      if (monsterMap) {
-        for (const [hrid, detail] of Object.entries<any>(monsterMap)) {
-          if (typeof detail?.name === "string" && detail.name.trim()) {
-            monsterNameToHrid.set(detail.name.trim().toLowerCase(), hrid);
-          }
-        }
-      }
-      monsterZoneOrder = buildMonsterZoneOrderMap(clientData);
-      bossMonsterHrids = collectBossMonsterHrids(clientData);
+      for (const [h, d] of Object.entries<any>(cd.actionDetailMap || {})) if (typeof d?.name === "string" && d.name.trim()) actionNameToHrid.set(d.name.trim().toLowerCase(), h);
+      for (const [h, d] of Object.entries<any>(cd.combatMonsterDetailMap || cd.monsterDetailMap || {})) if (typeof d?.name === "string" && d.name.trim()) monsterNameToHrid.set(d.name.trim().toLowerCase(), h);
+      monsterZoneOrder = buildMonsterZoneOrderMap(cd);
+      bossMonsterHrids = collectBossMonsterHrids(cd);
       clientLookupBuilt = true;
     }
   };
 
   const detectDomSprites = () => {
-    const patterns: Array<[SpriteType, string]> = [
-      ["items", "items_sprite"],
-      ["actions", "actions_sprite"],
-      ["monsters", "combat_monsters_sprite"],
-    ];
-    for (const [key, token] of patterns) {
+    for (const [key, token] of [["items", "items_sprite"], ["actions", "actions_sprite"], ["monsters", "combat_monsters_sprite"]] as Array<[SpriteType, string]>) {
       if (spriteUrls[key]) continue;
-      const useEl = document.querySelector(`use[href*="${token}"]`);
-      const href = useEl?.getAttribute("href") || (useEl as SVGUseElement | null)?.href?.baseVal || "";
-      const base = href.split("#")[0];
+      const u = document.querySelector(`use[href*="${token}"]`);
+      const base = (u?.getAttribute("href") || (u as SVGUseElement | null)?.href?.baseVal || "").split("#")[0];
       if (base) spriteUrls[key] = base;
     }
   };
 
   const ensureManifestSprites = () => {
     detectDomSprites();
-    if (spriteUrls.items && spriteUrls.actions && spriteUrls.monsters) return;
-    if (manifestFetching) return;
-
+    if ((spriteUrls.items && spriteUrls.actions && spriteUrls.monsters) || manifestFetching) return;
     manifestFetching = (async () => {
       try {
         const res = await fetch("/asset-manifest.json");
         if (!res.ok) return;
         const manifest = await res.json();
-        const files: Record<string, string> = manifest?.files || manifest || {};
-        for (const [key, val] of Object.entries(files)) {
+        for (const [k, val] of Object.entries<string>(manifest?.files || manifest || {})) {
           if (typeof val !== "string" || !val.endsWith(".svg")) continue;
-          if (!spriteUrls.items && key.includes("items_sprite")) spriteUrls.items = val;
-          else if (!spriteUrls.actions && key.includes("actions_sprite")) spriteUrls.actions = val;
-          else if (!spriteUrls.monsters && key.includes("combat_monsters_sprite")) spriteUrls.monsters = val;
+          if (!spriteUrls.items && k.includes("items_sprite")) spriteUrls.items = val;
+          else if (!spriteUrls.actions && k.includes("actions_sprite")) spriteUrls.actions = val;
+          else if (!spriteUrls.monsters && k.includes("combat_monsters_sprite")) spriteUrls.monsters = val;
         }
-      } catch {
-        // Optional fallback; DOM sprites still work
-      }
+      } catch {}
     })();
   };
 
-  const parseCard = (card: Element) => {
+  const parseCard = (card: Element): ParsedCard | null => {
     const nameEl = card.querySelector(TASK_NAME_SEL);
     if (!nameEl) return null;
-    const fullText = (nameEl.textContent || "").trim();
-    const match = fullText.match(/^(.+?)\s*-\s*(.+)$/);
-    if (!match) return null;
-    const skillType = match[1].trim();
-    const taskTarget = match[2].trim();
-    const isCombat = skillType === "Defeat" || skillType === "击败";
-    const isCompleted = Boolean(findAnyClaimButton(card));
-    return { nameEl, fullText, skillType, taskTarget, isCombat, isCompleted };
+    const fullText = (nameEl.textContent || "").trim(), isCompleted = Boolean(findAnyClaimButton(card));
+    const cached = cardParseCache.get(card);
+    if (cached && cached.text === fullText && cached.claim === isCompleted && cached.parsed?.nameEl === nameEl) return cached.parsed;
+    const m = fullText.match(/^(.+?)\s*-\s*(.+)$/);
+    const parsed = m ? { nameEl, fullText, skillType: m[1].trim(), taskTarget: m[2].trim(), isCombat: m[1].trim() === "Defeat" || m[1].trim() === "击败", isCompleted } : null;
+    cardParseCache.set(card, { text: fullText, claim: isCompleted, parsed });
+    return parsed;
   };
 
-  const resolveIconForCard = (
-    parsed: NonNullable<ReturnType<typeof parseCard>>
-  ): { spriteType: SpriteType; symbolId: string; monsterSortIndex: number } | null => {
+  const resolveMonsterHridByTarget = (taskTarget: string, cd: any): string | null => {
+    const clean = taskTarget.replace(/Z\d+$/i, "").trim().toLowerCase();
+    let hrid = monsterNameToHrid?.get(clean) || null;
+    if (!hrid && ctx) {
+      for (const id of Object.keys(cd?.combatMonsterDetailMap || cd?.monsterDetailMap || {})) {
+        const loc = ctx.i18n.getMonsterName(id).trim().toLowerCase();
+        if (loc && loc === clean) { monsterNameToHrid?.set(loc, (hrid = id)); break; }
+      }
+    }
+    if (!hrid && ctx) hrid = ctx.gameData.getCharacterQuests().find((it) => it?.monsterHrid && taskTarget.includes(ctx!.i18n.getMonsterName(it.monsterHrid)))?.monsterHrid || null;
+    return hrid;
+  };
+
+  const resolveActionHridByTarget = (targetName: string, cd: any): string | null => {
+    const key = targetName.trim().toLowerCase();
+    if (!key) return null;
+    let hrid = actionNameToHrid?.get(key) || null;
+    if (hrid || !ctx) return hrid;
+    for (const id of Object.keys(cd?.actionDetailMap || {})) {
+      const loc = ctx.i18n.getActionName(id).trim().toLowerCase();
+      if (loc && loc === key) { actionNameToHrid?.set(loc, (hrid = id)); break; }
+    }
+    return hrid;
+  };
+
+  const resolveIconForCard = (parsed: ParsedCard): { spriteType: SpriteType; symbolId: string; monsterSortIndex: number } | null => {
     if (!ctx) return null;
     ensureLookupMaps();
-    const clientData = ctx.gameData.getClientData();
-    if (!clientData) return null;
-
+    const cd = ctx.gameData.getClientData();
+    if (!cd) return null;
     if (parsed.isCombat) {
-      const cleanName = parsed.taskTarget.replace(/Z\d+$/i, "").trim().toLowerCase();
-      let monsterHrid = monsterNameToHrid?.get(cleanName) || null;
-      if (!monsterHrid) {
-        const monsterMap = clientData.combatMonsterDetailMap || clientData.monsterDetailMap || {};
-        for (const hrid of Object.keys(monsterMap)) {
-          const localized = ctx.i18n.getMonsterName(hrid).trim().toLowerCase();
-          if (localized && localized === cleanName) {
-            monsterHrid = hrid;
-            monsterNameToHrid?.set(localized, hrid);
-            break;
-          }
-        }
-      }
-      if (!monsterHrid) {
-        const quests = ctx.gameData.getCharacterQuests();
-        const q = quests.find((item) => item?.monsterHrid && parsed.taskTarget.includes(ctx!.i18n.getMonsterName(item.monsterHrid)));
-        if (q) monsterHrid = q.monsterHrid;
-      }
-      if (!monsterHrid) return null;
-      const sortIndex = monsterZoneOrder?.get(monsterHrid) ?? 999_999_999;
-      return {
-        spriteType: "monsters",
-        symbolId: monsterHrid.split("/").pop() || "",
-        monsterSortIndex: sortIndex,
-      };
+      const mHrid = resolveMonsterHridByTarget(parsed.taskTarget, cd);
+      return mHrid ? { spriteType: "monsters", symbolId: mHrid.split("/").pop() || "", monsterSortIndex: monsterZoneOrder?.get(mHrid) ?? 999_999_999 } : null;
     }
-
-    const actionHrid = actionNameToHrid?.get(parsed.taskTarget.toLowerCase()) || null;
-    if (!actionHrid) return null;
-    const action = clientData.actionDetailMap?.[actionHrid];
-    const outHrid: string | undefined = action?.outputItems?.[0]?.itemHrid;
-    if (outHrid && clientData.itemDetailMap?.[outHrid]) {
-      return {
-        spriteType: "items",
-        symbolId: outHrid.split("/").pop() || "",
-        monsterSortIndex: 0,
-      };
-    }
-
-    const actionKey = actionHrid.split("/").pop() || "";
-    if (clientData.itemDetailMap?.[`/items/${actionKey}`]) {
-      return { spriteType: "items", symbolId: actionKey, monsterSortIndex: 0 };
-    }
-    return { spriteType: "actions", symbolId: actionKey, monsterSortIndex: 0 };
+    const aHrid = actionNameToHrid?.get(parsed.taskTarget.toLowerCase()) || null;
+    if (!aHrid) return null;
+    const outHrid: string | undefined = cd.actionDetailMap?.[aHrid]?.outputItems?.[0]?.itemHrid;
+    if (outHrid && cd.itemDetailMap?.[outHrid]) return { spriteType: "items", symbolId: outHrid.split("/").pop() || "", monsterSortIndex: 0 };
+    const key = aHrid.split("/").pop() || "";
+    return { spriteType: cd.itemDetailMap?.[`/items/${key}`] ? "items" : "actions", symbolId: key, monsterSortIndex: 0 };
   };
 
   const renderTaskIcons = (cards: HTMLElement[]) => {
     detectDomSprites();
     let needManifest = false;
-
     for (const card of cards) {
       const parsed = parseCard(card);
       if (!parsed) continue;
-      if (card.getAttribute("data-mwi-task-icon") === parsed.fullText && card.querySelector(".mwi-lite-task-icon")) {
-        continue;
-      }
-
+      if (card.getAttribute("data-mwi-task-icon") === parsed.fullText && card.querySelector(".mwi-lite-task-icon")) continue;
       card.querySelector(".mwi-lite-task-icon")?.remove();
       const resolved = resolveIconForCard(parsed);
-      if (!resolved || !resolved.symbolId) {
-        card.setAttribute("data-mwi-task-icon", parsed.fullText);
-        continue;
-      }
-
+      if (!resolved?.symbolId) { card.setAttribute("data-mwi-task-icon", parsed.fullText); continue; }
       const spriteUrl = spriteUrls[resolved.spriteType];
-      if (!spriteUrl) {
-        needManifest = true;
-        continue;
-      }
-
-      const wrap = document.createElement("span");
-      wrap.className = "mwi-lite-task-icon";
-      wrap.setAttribute("data-mwi-lite", "1");
-      wrap.innerHTML = `<svg width="20" height="20" aria-hidden="true"><use href="${spriteUrl}#${resolved.symbolId}"></use></svg>`;
+      if (!spriteUrl) { needManifest = true; continue; }
+      const wrap = createEl("span", {
+        className: "mwi-lite-task-icon", "data-mwi-lite": "1",
+        innerHTML: `<svg width="20" height="20" aria-hidden="true"><use href="${spriteUrl}#${resolved.symbolId}"></use></svg>`,
+      });
       parsed.nameEl.insertBefore(wrap, parsed.nameEl.firstChild);
       card.setAttribute("data-mwi-task-icon", parsed.fullText);
     }
-
-    if (needManifest) {
-      ensureManifestSprites();
-      if (manifestFetching) {
-        void manifestFetching.then(() => {
-          ctx?.domScheduler.scheduleRun(false);
-        });
-      }
-    }
-  };
-
-  const resolveActionHridByTarget = (targetName: string, clientData: any): string | null => {
-    const key = targetName.trim().toLowerCase();
-    if (!key) return null;
-    let actionHrid = actionNameToHrid?.get(key) || null;
-    if (actionHrid || !ctx) return actionHrid;
-    const actionMap = clientData?.actionDetailMap || {};
-    for (const hrid of Object.keys(actionMap)) {
-      const localized = ctx.i18n.getActionName(hrid).trim().toLowerCase();
-      if (localized && localized === key) {
-        actionHrid = hrid;
-        actionNameToHrid?.set(localized, hrid);
-        break;
-      }
-    }
-    return actionHrid;
+    if (needManifest) { ensureManifestSprites(); void manifestFetching?.then(() => ctx?.domScheduler.scheduleRun(false)); }
   };
 
   const renderTaskStockBadges = (cards: HTMLElement[]) => {
     if (!ctx) return;
     ensureLookupMaps();
-    const clientData = ctx.gameData.getClientData();
-    if (!clientData) return;
-
-    const invCounts = buildInventoryCountMap(ctx);
-    const targetLowerCache = new Map<string, string>();
+    const cd = ctx.gameData.getClientData();
+    if (!cd) return;
+    const invCounts = buildInventoryMap(ctx.gameData.getCharacterItems());
 
     for (const card of cards) {
       const parsed = parseCard(card);
-      if (!parsed || parsed.isCombat) {
+      const aHrid = parsed && !parsed.isCombat ? resolveActionHridByTarget(parsed.taskTarget, cd) : null;
+      const outputHrids = aHrid ? resolveActionOutputHrids(aHrid, cd) : [];
+      if (!parsed || !outputHrids.length) {
         card.querySelector(".mwi-lite-task-stock-group, .mwi-lite-task-stock")?.remove();
         card.removeAttribute("data-mwi-task-stock");
         continue;
       }
 
-      const actionHrid = resolveActionHridByTarget(parsed.taskTarget, clientData);
-      const outputHrids = actionHrid ? resolveActionOutputHrids(actionHrid, clientData) : [];
-      if (!outputHrids.length) {
-        card.querySelector(".mwi-lite-task-stock-group, .mwi-lite-task-stock")?.remove();
-        card.removeAttribute("data-mwi-task-stock");
-        continue;
-      }
-
-      let targetLower = targetLowerCache.get(parsed.taskTarget);
-      if (targetLower === undefined) {
-        targetLower = parsed.taskTarget.trim().toLowerCase();
-        targetLowerCache.set(parsed.taskTarget, targetLower);
-      }
-
+      const targetLower = parsed.taskTarget.trim().toLowerCase();
       const entries = outputHrids.map((hrid) => {
-        const count = invCounts.get(hrid) || 0;
-        const itemName = ctx!.i18n.getItemName(hrid);
-        const text =
-          outputHrids.length === 1 && itemName.trim().toLowerCase() === targetLower
-            ? `${ctx!.i18n.t("库存", "Stock")} ${formatActionCount(count)}`
-            : `${itemName} ${formatActionCount(count)}`;
-        const title = `${ctx!.i18n.t("仓库库存", "Inventory stock")}: ${itemName} ${count.toLocaleString()}`;
-        return { hrid, itemName, count, text, title };
+        const count = invCounts.get(hrid) || 0, itemName = ctx!.i18n.getItemName(hrid);
+        const text = outputHrids.length === 1 && itemName.trim().toLowerCase() === targetLower
+          ? `${ctx!.i18n.t("库存", "Stock")} ${formatActionCount(count)}`
+          : `${itemName} ${formatActionCount(count)}`;
+        return { hrid, count, text, title: `${ctx!.i18n.t("仓库库存", "Inventory stock")}: ${itemName} ${count.toLocaleString()}` };
       });
-
       const sig = `${parsed.fullText}|${entries.map((e) => `${e.hrid}:${e.count}:${e.text}`).join(";")}`;
-      const existingGroup = card.querySelector<HTMLElement>(".mwi-lite-task-stock-group");
-      if (existingGroup && card.getAttribute("data-mwi-task-stock") === sig) {
-        continue;
-      }
+      const existing = card.querySelector<HTMLElement>(".mwi-lite-task-stock-group");
+      if (existing && card.getAttribute("data-mwi-task-stock") === sig) continue;
 
       const host = card.querySelector(TASK_ACTION_SEL) || parsed.nameEl.parentElement;
       if (!host) continue;
-
-      const group = existingGroup || document.createElement("span");
-      group.className = "mwi-lite-task-stock-group";
-      group.setAttribute("data-mwi-lite", "1");
-      group.replaceChildren(
-        ...entries.map((e) => {
-          const badge = document.createElement("span");
-          badge.className = "mwi-lite-task-stock";
-          badge.setAttribute("data-mwi-lite", "1");
-          badge.dataset.level = e.count === 0 ? "zero" : "ok";
-          badge.textContent = e.text;
-          badge.title = e.title;
-          return badge;
-        })
-      );
-      if (!existingGroup) {
-        host.appendChild(group);
-      }
+      const group = existing || createEl("span", { className: "mwi-lite-task-stock-group", "data-mwi-lite": "1" });
+      group.replaceChildren(...entries.map((e) =>
+        createEl("span", { className: "mwi-lite-task-stock", "data-mwi-lite": "1", dataset: { level: e.count === 0 ? "zero" : "ok" }, textContent: e.text, title: e.title })
+      ));
+      if (!existing) host.appendChild(group);
       card.setAttribute("data-mwi-task-stock", sig);
     }
   };
 
-  const readCardProgressMetrics = (
-    card: Element,
-    questById: Map<string, TaskQuestLike>
-  ): TaskProgressMetrics | null => {
+  const readCardProgressMetrics = (card: Element, questById: Map<string, TaskQuestLike>, fiberQuest: TaskQuestLike | null): TaskProgressMetrics | null => {
     const claimReady = Boolean(findReadyClaimButton(card));
-
-    // 1) React Fiber quest object (synced with latest WS characterQuests snapshot when available)
-    const fiberQuest = readQuestFromCardFiber(card);
     if (fiberQuest) {
       const storeQuest = fiberQuest.id != null ? questById.get(String(fiberQuest.id)) : undefined;
-      const sameQuestSnapshot =
-        storeQuest &&
-        storeQuest.actionHrid === fiberQuest.actionHrid &&
-        storeQuest.monsterHrid === fiberQuest.monsterHrid &&
-        Number(storeQuest.goalCount) === Number(fiberQuest.goalCount);
-      const latestQuest = storeQuest || fiberQuest;
-      const goal = Number(latestQuest.goalCount);
-      const current = sameQuestSnapshot
-        ? Math.max(Number(storeQuest.currentCount ?? 0), Number(fiberQuest.currentCount ?? 0))
-        : Number(latestQuest.currentCount ?? 0);
-      const isCompleted =
-        claimReady ||
-        latestQuest.status === "/quest_status/completed" ||
-        latestQuest.status === "/quest_status/claimed" ||
-        (Boolean(sameQuestSnapshot) &&
-          (fiberQuest.status === "/quest_status/completed" || fiberQuest.status === "/quest_status/claimed"));
-      const fromFiber = computeTaskProgress(current, goal, isCompleted);
+      const same = storeQuest && storeQuest.actionHrid === fiberQuest.actionHrid && storeQuest.monsterHrid === fiberQuest.monsterHrid && Number(storeQuest.goalCount) === Number(fiberQuest.goalCount);
+      const latest = storeQuest || fiberQuest;
+      const cur = same ? Math.max(Number(storeQuest.currentCount ?? 0), Number(fiberQuest.currentCount ?? 0)) : Number(latest.currentCount ?? 0);
+      const done = (s?: string) => s === "/quest_status/completed" || s === "/quest_status/claimed";
+      const fromFiber = computeTaskProgress(cur, Number(latest.goalCount), claimReady || done(latest.status) || (Boolean(same) && done(fiberQuest.status)));
       if (fromFiber) return fromFiber;
     }
-
-    // 2) Fallback: parse native progress text ("进度: X / Y" / "Progress: X / Y") outside plugin nodes
-    const infoRoot = card.querySelector(TASK_INFO_SEL) || card;
-    const textNodes = infoRoot.querySelectorAll("div, span");
-    for (const el of textNodes) {
-      if (
-        el.closest("[data-mwi-lite]") ||
-        el.closest(TASK_REWARDS_SEL) ||
-        el.closest(TASK_ACTION_SEL) ||
-        el.querySelector(TASK_REWARDS_SEL) ||
-        el.querySelector(TASK_ACTION_SEL)
-      ) {
-        continue;
-      }
-      const match = (el.textContent || "").match(TASK_PROGRESS_TEXT_RE);
-      if (!match) continue;
-      const current = Number(match[1].replace(/,/g, ""));
-      const goal = Number(match[2].replace(/,/g, ""));
-      const fromText = computeTaskProgress(current, goal, claimReady);
-      if (fromText) return fromText;
-    }
-
-    // 3) Fallback: infer percentage from native RandomTask_completed inline width
-    const nativeFill = card.querySelector<HTMLElement>(TASK_COMPLETED_BAR_SEL);
-    if (nativeFill) {
-      const widthMatch = (nativeFill.style.width || "").match(/([\d.]+)\s*%/);
-      if (widthMatch) {
-        return computeTaskProgressFromPct(Number(widthMatch[1]), claimReady);
-      }
-    }
-
-    return null;
+    const domProg = readDomCardProgress(card);
+    if (!domProg) return null;
+    if (domProg.goalCount != null && domProg.currentCount != null) return computeTaskProgress(domProg.currentCount, domProg.goalCount, claimReady);
+    return domProg.progressPct != null ? computeTaskProgressFromPct(domProg.progressPct, claimReady) : null;
   };
 
   const findTaskProgressTextHost = (card: Element): HTMLElement | null => {
     const infoRoot = card.querySelector(TASK_INFO_SEL);
     if (!infoRoot) return null;
-    const isProgressDiv = (el: Element): el is HTMLElement => {
-      if (!(el instanceof HTMLElement)) return false;
-      if (
-        el.closest("[data-mwi-lite]") ||
-        el.closest(TASK_REWARDS_SEL) ||
-        el.closest(TASK_ACTION_SEL) ||
-        el.querySelector(TASK_REWARDS_SEL) ||
-        el.querySelector(TASK_ACTION_SEL)
-      ) {
-        return false;
-      }
-      return TASK_PROGRESS_TEXT_RE.test(el.textContent || "");
-    };
-    for (const child of Array.from(infoRoot.children)) {
-      if (isProgressDiv(child)) return child;
-    }
-    for (const el of Array.from(infoRoot.querySelectorAll("div"))) {
-      if (isProgressDiv(el)) return el;
-    }
+    const ok = (el: Element): el is HTMLElement => el instanceof HTMLElement && isProgressTextNode(el) && TASK_PROGRESS_TEXT_RE.test(el.textContent || "");
+    for (const child of Array.from(infoRoot.children)) if (ok(child)) return child;
+    for (const el of Array.from(infoRoot.querySelectorAll("div"))) if (ok(el)) return el;
     return null;
   };
 
-  const renderTaskProgressBars = (cards: HTMLElement[]) => {
+  const renderTaskProgressBars = (cards: HTMLElement[], fiberQuests: Map<HTMLElement, TaskQuestLike | null>) => {
     if (!ctx) return;
-    const lang = ctx.i18n.getLang();
-    const questById = new Map<string, TaskQuestLike>();
-    const quests = ctx.gameData.getCharacterQuests();
-    if (Array.isArray(quests)) {
-      for (const q of quests) {
-        if (q && typeof q === "object" && q.id != null) {
-          questById.set(String(q.id), q as TaskQuestLike);
-        }
-      }
-    }
+    const lang = ctx.i18n.getLang(), questById = buildQuestByIdMap<TaskQuestLike>(ctx);
 
     for (const card of cards) {
-      const metrics = readCardProgressMetrics(card, questById);
+      const metrics = readCardProgressMetrics(card, questById, fiberQuests.get(card) ?? null);
       const existing = card.querySelector<HTMLElement>(`.${TASK_PROGRESS_CLASS}`);
-      if (!metrics) {
-        existing?.remove();
-        card.removeAttribute("data-mwi-task-progress");
-        continue;
-      }
+      if (!metrics) { existing?.remove(); card.removeAttribute("data-mwi-task-progress"); continue; }
 
-      const progressHost = findTaskProgressTextHost(card);
-      const inlineMode = Boolean(progressHost);
+      const progressHost = findTaskProgressTextHost(card), inlineMode = Boolean(progressHost);
       const sig = `${inlineMode ? 1 : 0}:${metrics.exact ? 1 : 0}:${metrics.current}/${metrics.goal}:${metrics.displayPct}:${metrics.fillPct}:${metrics.tone}:${lang}`;
-      if (
-        existing &&
-        card.getAttribute("data-mwi-task-progress") === sig &&
-        (!progressHost || existing.parentElement === progressHost)
-      ) {
-        continue;
-      }
+      if (existing && card.getAttribute("data-mwi-task-progress") === sig && (!progressHost || existing.parentElement === progressHost)) continue;
 
       const tooltip = metrics.exact
         ? metrics.tone === "done"
-          ? ctx.i18n.t(
-              `进度: ${metrics.current.toLocaleString()} / ${metrics.goal.toLocaleString()}（已完成）`,
-              `Progress: ${metrics.current.toLocaleString()} / ${metrics.goal.toLocaleString()} (Completed)`
-            )
-          : ctx.i18n.t(
-              `进度: ${metrics.current.toLocaleString()} / ${metrics.goal.toLocaleString()}（剩余 ${metrics.remaining.toLocaleString()}）`,
-              `Progress: ${metrics.current.toLocaleString()} / ${metrics.goal.toLocaleString()} (${metrics.remaining.toLocaleString()} left)`
-            )
+          ? ctx.i18n.t(`进度: ${metrics.current.toLocaleString()} / ${metrics.goal.toLocaleString()}（已完成）`, `Progress: ${metrics.current.toLocaleString()} / ${metrics.goal.toLocaleString()} (Completed)`)
+          : ctx.i18n.t(`进度: ${metrics.current.toLocaleString()} / ${metrics.goal.toLocaleString()}（剩余 ${metrics.remaining.toLocaleString()}）`, `Progress: ${metrics.current.toLocaleString()} / ${metrics.goal.toLocaleString()} (${metrics.remaining.toLocaleString()} left)`)
         : ctx.i18n.t(`进度: ${metrics.displayPct}%`, `Progress: ${metrics.displayPct}%`);
 
       let wrap = existing;
-      let fillEl: HTMLElement | null = wrap?.querySelector<HTMLElement>(".mwi-lite-task-progress-fill") || null;
-      let pctEl: HTMLElement | null = wrap?.querySelector<HTMLElement>(".mwi-lite-task-progress-pct") || null;
-
+      let fillEl = wrap?.querySelector<HTMLElement>(".mwi-lite-task-progress-fill") || null;
+      let pctEl = wrap?.querySelector<HTMLElement>(".mwi-lite-task-progress-pct") || null;
       if (!wrap || !fillEl || !pctEl) {
         wrap?.remove();
-        wrap = document.createElement("span");
-        wrap.className = TASK_PROGRESS_CLASS;
-        wrap.setAttribute("data-mwi-lite", "1");
-
-        const trackEl = document.createElement("span");
-        trackEl.className = "mwi-lite-task-progress-track";
-        trackEl.setAttribute("role", "progressbar");
-        trackEl.setAttribute("aria-valuemin", "0");
-        trackEl.setAttribute("aria-valuemax", "100");
-
-        fillEl = document.createElement("span");
-        fillEl.className = "mwi-lite-task-progress-fill";
-        trackEl.appendChild(fillEl);
-
-        pctEl = document.createElement("span");
-        pctEl.className = "mwi-lite-task-progress-pct";
-
-        wrap.append(trackEl, pctEl);
+        fillEl = createEl("span", { className: "mwi-lite-task-progress-fill" });
+        pctEl = createEl("span", { className: "mwi-lite-task-progress-pct" });
+        wrap = createEl(
+          "span", { className: TASK_PROGRESS_CLASS, "data-mwi-lite": "1" },
+          createEl("span", { className: "mwi-lite-task-progress-track", role: "progressbar", "aria-valuemin": "0", "aria-valuemax": "100" }, fillEl),
+          pctEl
+        );
       }
 
       if (progressHost) {
-        if (wrap.parentElement !== progressHost) {
-          progressHost.appendChild(wrap);
-        }
+        if (wrap.parentElement !== progressHost) progressHost.appendChild(wrap);
       } else if (!wrap.isConnected) {
         const taskInfo = card.querySelector(TASK_INFO_SEL);
-        const rewardsEl = taskInfo?.querySelector(TASK_REWARDS_SEL) || card.querySelector(TASK_REWARDS_SEL);
-        if (rewardsEl) {
-          rewardsEl.insertAdjacentElement("beforebegin", wrap);
-        } else if (taskInfo) {
-          taskInfo.appendChild(wrap);
-        } else {
-          const buttonsEl = card.querySelector(TASK_BUTTONS_SEL);
-          if (buttonsEl) {
-            buttonsEl.insertAdjacentElement("beforebegin", wrap);
-          } else {
-            card.appendChild(wrap);
-          }
-        }
+        const anchor = taskInfo?.querySelector(TASK_REWARDS_SEL) || card.querySelector(TASK_REWARDS_SEL) || (!taskInfo ? card.querySelector(TASK_BUTTONS_SEL) : null);
+        if (anchor) anchor.insertAdjacentElement("beforebegin", wrap);
+        else (taskInfo || card).appendChild(wrap);
       }
 
       wrap.dataset.inline = inlineMode ? "1" : "0";
       wrap.dataset.tone = metrics.tone;
       wrap.title = tooltip;
-      const trackEl = wrap.querySelector<HTMLElement>(".mwi-lite-task-progress-track");
-      if (trackEl) {
-        trackEl.setAttribute("aria-valuenow", String(metrics.displayPct));
-      }
+      wrap.querySelector<HTMLElement>(".mwi-lite-task-progress-track")?.setAttribute("aria-valuenow", String(metrics.displayPct));
       fillEl.style.width = `${metrics.fillPct}%`;
-      // Render percentage via data-pct + CSS ::after so progressHost.textContent stays 100% untouched for item-calculator & native parsers.
+      // Render percentage via data-pct + CSS ::after so progressHost.textContent stays untouched for parsers.
       pctEl.dataset.pct = `${metrics.displayPct}%`;
       card.setAttribute("data-mwi-task-progress", sig);
     }
   };
 
-  const resolveNonCombatCardActionHrid = (card: Element): string | null => {
-    if (!ctx) return null;
-    if (findAnyClaimButton(card)) return null;
-
-    const quest = readQuestFromCardFiber(card);
-    if (quest) {
-      if (quest.status === "/quest_status/completed" || quest.status === "/quest_status/claimed") {
-        return null;
-      }
-      if (quest.monsterHrid) return null;
-      if (typeof quest.actionHrid === "string" && quest.actionHrid) {
-        return quest.actionHrid.startsWith("/actions/combat/") ? null : quest.actionHrid;
-      }
-    }
-
-    const parsed = parseCard(card);
-    if (!parsed || parsed.isCompleted || parsed.isCombat) return null;
-    ensureLookupMaps();
-    const hrid = actionNameToHrid?.get(parsed.taskTarget.toLowerCase()) || null;
-    if (!hrid || hrid.startsWith("/actions/combat/")) return null;
-    return hrid;
-  };
-
-  const formatQueuedStatusTooltip = (status: TaskQueueStatus): string => {
-    if (!ctx) return "";
-    const parts = status.entries.map((entry) => {
-      const countTxt = entry.isInfinite
-        ? ctx!.i18n.t("∞ 次", "∞")
-        : entry.isRunning
-          ? ctx!.i18n.t(`剩余 ${entry.remainingCount?.toLocaleString() ?? 0} 次`, `${entry.remainingCount?.toLocaleString() ?? 0} left`)
-          : ctx!.i18n.t(`${entry.maxCount?.toLocaleString() ?? 0} 次`, `${entry.maxCount?.toLocaleString() ?? 0} acts`);
-      if (entry.isRunning) {
-        return ctx!.i18n.t(`正在执行中 (#${entry.slotIndex}) · ${countTxt}`, `Running (#${entry.slotIndex}) · ${countTxt}`);
-      }
-      return ctx!.i18n.t(`已在行动队列 (#${entry.slotIndex}) · ${countTxt}`, `In action queue (#${entry.slotIndex}) · ${countTxt}`);
-    });
-    return parts.join("\n");
-  };
-
-  const renderTaskQueuedIndicators = (cards: HTMLElement[]) => {
+  const renderTaskQueuedIndicators = (cards: HTMLElement[], fiberQuests: Map<HTMLElement, TaskQuestLike | null>) => {
     if (!ctx) return;
-    const lang = ctx.i18n.getLang();
-    const actions = ctx.gameData.getCharacterActions();
+    const lang = ctx.i18n.getLang(), actions = ctx.gameData.getCharacterActions();
     const queuedMap = buildQueuedActionMap(Array.isArray(actions) ? actions : []);
 
     for (const card of cards) {
-      const actionHrid = resolveNonCombatCardActionHrid(card);
+      let actionHrid: string | null = null;
+      if (!findAnyClaimButton(card)) {
+        const q = fiberQuests.get(card);
+        if (q) {
+          if (q.status !== "/quest_status/completed" && q.status !== "/quest_status/claimed" && !q.monsterHrid && typeof q.actionHrid === "string" && q.actionHrid && !q.actionHrid.startsWith("/actions/combat/")) {
+            actionHrid = q.actionHrid;
+          }
+        } else {
+          const parsed = parseCard(card);
+          if (parsed && !parsed.isCompleted && !parsed.isCombat) {
+            ensureLookupMaps();
+            const h = actionNameToHrid?.get(parsed.taskTarget.toLowerCase()) || null;
+            if (h && !h.startsWith("/actions/combat/")) actionHrid = h;
+          }
+        }
+      }
+
       const status = actionHrid ? queuedMap.get(actionHrid) || null : null;
       const existing = card.querySelector<HTMLSpanElement>(`.${TASK_QUEUED_BADGE_CLASS}`);
-
       if (!status) {
-        if (existing) existing.remove();
-        if (card.hasAttribute("data-mwi-task-queued")) card.removeAttribute("data-mwi-task-queued");
-        if (card.hasAttribute("data-mwi-task-queued-sig")) card.removeAttribute("data-mwi-task-queued-sig");
+        existing?.remove();
+        card.removeAttribute("data-mwi-task-queued");
+        card.removeAttribute("data-mwi-task-queued-sig");
         continue;
       }
 
       const mode = status.isRunning ? "running" : "queued";
-      const extraCount = status.entries.length - 1;
-      const label = status.isRunning
-        ? extraCount > 0
-          ? ctx.i18n.t(`▶ 执行中 (+${extraCount})`, `▶ Running (+${extraCount})`)
-          : ctx.i18n.t("▶ 执行中", "▶ Running")
-        : extraCount > 0
-          ? ctx.i18n.t(`队列 #${status.primarySlot} (+${extraCount})`, `Queue #${status.primarySlot} (+${extraCount})`)
-          : ctx.i18n.t(`队列 #${status.primarySlot}`, `Queue #${status.primarySlot}`);
-      const tooltip = formatQueuedStatusTooltip(status);
+      const suffix = status.entries.length > 1 ? ` (+${status.entries.length - 1})` : "";
+      const label = status.isRunning ? ctx.i18n.t(`▶ 执行中${suffix}`, `▶ Running${suffix}`) : ctx.i18n.t(`队列 #${status.primarySlot}${suffix}`, `Queue #${status.primarySlot}${suffix}`);
+      const tooltip = status.entries.map((e) => {
+        const cnt = e.isInfinite ? ctx!.i18n.t("∞ 次", "∞") : e.isRunning
+          ? ctx!.i18n.t(`剩余 ${e.remainingCount?.toLocaleString() ?? 0} 次`, `${e.remainingCount?.toLocaleString() ?? 0} left`)
+          : ctx!.i18n.t(`${e.maxCount?.toLocaleString() ?? 0} 次`, `${e.maxCount?.toLocaleString() ?? 0} acts`);
+        return e.isRunning ? ctx!.i18n.t(`正在执行中 (#${e.slotIndex}) · ${cnt}`, `Running (#${e.slotIndex}) · ${cnt}`) : ctx!.i18n.t(`已在行动队列 (#${e.slotIndex}) · ${cnt}`, `In action queue (#${e.slotIndex}) · ${cnt}`);
+      }).join("\n");
       const sig = `${mode}:${status.entries.map((e) => `${e.slotIndex}:${e.isInfinite ? "inf" : e.remainingCount}/${e.maxCount}`).join(",")}:${lang}`;
-
-      if (
-        existing &&
-        card.getAttribute("data-mwi-task-queued") === mode &&
-        card.getAttribute("data-mwi-task-queued-sig") === sig
-      ) {
-        continue;
-      }
+      if (existing && card.getAttribute("data-mwi-task-queued") === mode && card.getAttribute("data-mwi-task-queued-sig") === sig) continue;
 
       let badge = existing;
       if (!badge) {
-        badge = document.createElement("span");
-        badge.className = TASK_QUEUED_BADGE_CLASS;
-        badge.setAttribute("data-mwi-lite", "1");
-
+        badge = createEl("span", { className: TASK_QUEUED_BADGE_CLASS, "data-mwi-lite": "1" });
         const actionHost = card.querySelector(TASK_ACTION_SEL);
         const lockBadge = actionHost?.querySelector(".mwi-lite-reroll-lock-badge");
         const nameEl = actionHost?.querySelector(TASK_NAME_SEL) || card.querySelector(TASK_NAME_SEL);
         const stockGroup = actionHost?.querySelector(".mwi-lite-task-stock-group");
-        if (lockBadge) {
-          lockBadge.insertAdjacentElement("afterend", badge);
-        } else if (nameEl && nameEl.parentElement) {
-          nameEl.insertAdjacentElement("afterend", badge);
-        } else if (stockGroup) {
-          stockGroup.insertAdjacentElement("beforebegin", badge);
-        } else if (actionHost) {
-          actionHost.appendChild(badge);
-        } else {
-          card.appendChild(badge);
-        }
+        if (lockBadge) lockBadge.insertAdjacentElement("afterend", badge);
+        else if (nameEl?.parentElement) nameEl.insertAdjacentElement("afterend", badge);
+        else if (stockGroup) stockGroup.insertAdjacentElement("beforebegin", badge);
+        else (actionHost || card).appendChild(badge);
       }
 
       badge.dataset.mode = mode;
@@ -1283,12 +649,9 @@ export function createTaskBoardModule(): FeatureModule {
   };
 
   const buildCardSortKey = (card: HTMLElement, idx: number) => {
-    const parsed = parseCard(card);
-    const resolved = parsed ? resolveIconForCard(parsed) : null;
+    const parsed = parseCard(card), resolved = parsed ? resolveIconForCard(parsed) : null;
     return {
-      card,
-      idx,
-      isCompleted: parsed?.isCompleted ?? false,
+      card, idx, isCompleted: parsed?.isCompleted ?? false,
       skillOrder: parsed ? SKILL_ORDER[parsed.skillType] ?? 999 : 999,
       isCombat: parsed?.isCombat ?? false,
       monsterSortIndex: resolved?.monsterSortIndex ?? 999_999_999,
@@ -1297,420 +660,200 @@ export function createTaskBoardModule(): FeatureModule {
   };
 
   type CardSortKey = ReturnType<typeof buildCardSortKey>;
-
   const compareCardSortKeys = (a: CardSortKey, b: CardSortKey, preserveIdx = true): number => {
     if (a.isCompleted !== b.isCompleted) return a.isCompleted ? -1 : 1;
     if (sortMode === "skill") {
       if (a.skillOrder !== b.skillOrder) return a.skillOrder - b.skillOrder;
-      if (a.isCombat && b.isCombat && a.monsterSortIndex !== b.monsterSortIndex) {
-        return a.monsterSortIndex - b.monsterSortIndex;
-      }
+      if (a.isCombat && b.isCombat && a.monsterSortIndex !== b.monsterSortIndex) return a.monsterSortIndex - b.monsterSortIndex;
     }
     const cmp = a.targetName.localeCompare(b.targetName, "zh-CN");
-    if (cmp !== 0) return cmp;
-    return preserveIdx ? a.idx - b.idx : 0;
-  };
-
-  const reconcilePendingUnreadReveal = (taskList: Element, cards: HTMLElement[]): HTMLElement[] => {
-    if (!pendingUnreadReveal) return cards;
-    if (Date.now() > pendingUnreadReveal.expiresAt) {
-      pendingUnreadReveal = null;
-      return cards;
-    }
-    const prevKnown = pendingUnreadReveal.prevKnownCards;
-    const added = cards.filter((c) => !prevKnown.has(c));
-    if (added.length === 0) return cards;
-
-    const firstExisting = cards.find((c) => prevKnown.has(c)) || null;
-    for (const card of added) {
-      pinnedUnreadCards.add(card);
-      card.setAttribute("data-mwi-unread-pinned", "1");
-    }
-    if (firstExisting) {
-      let alreadyAtTop = true;
-      for (let i = 0; i < added.length; i++) {
-        if (cards[i] !== added[i]) {
-          alreadyAtTop = false;
-          break;
-        }
-      }
-      if (!alreadyAtTop) {
-        for (const card of added) {
-          taskList.insertBefore(card, firstExisting);
-        }
-      }
-    }
-    pendingUnreadReveal = null;
-    return Array.from(taskList.children).filter((el): el is HTMLElement => el.matches(TASK_CARD_SEL));
-  };
-
-  const reconcilePendingRerollReplacement = (taskList: Element, cards: HTMLElement[]): HTMLElement[] => {
-    if (!pendingRerollReplace) return cards;
-    const now = Date.now();
-    if (now > pendingRerollReplace.expiresAt) {
-      pendingRerollReplace = null;
-      return cards;
-    }
-    if (pendingRerollReplace.oldCard.isConnected && cards.includes(pendingRerollReplace.oldCard)) {
-      return cards;
-    }
-    // Old DOM node was unmounted (server created a new quest.id); transfer pin & slot to the new card
-    const added = cards.filter((c) => !pendingRerollReplace!.prevKnownCards.has(c));
-    const replacement = added.find((c) => !parseCard(c)?.isCompleted) || added[0];
-    if (!replacement) {
-      pinnedRerollCards.delete(pendingRerollReplace.oldCard);
-      expandingRerollCards.delete(pendingRerollReplace.oldCard);
-      pinnedUnreadCards.delete(pendingRerollReplace.oldCard);
-      pendingRerollReplace = null;
-      return cards;
-    }
-    pinnedRerollCards.delete(pendingRerollReplace.oldCard);
-    expandingRerollCards.delete(pendingRerollReplace.oldCard);
-    pinnedUnreadCards.delete(pendingRerollReplace.oldCard);
-    pinnedRerollCards.add(replacement);
-    replacement.setAttribute("data-mwi-reroll-pinned", "1");
-
-    const withoutNew = cards.filter((c) => c !== replacement);
-    const targetIdx = Math.max(0, Math.min(pendingRerollReplace.slotIdx, withoutNew.length));
-    const anchor = withoutNew[targetIdx] || null;
-    if (replacement.nextSibling !== anchor) {
-      taskList.insertBefore(replacement, anchor);
-    }
-    pendingRerollReplace = null;
-    return Array.from(taskList.children).filter((el): el is HTMLElement => el.matches(TASK_CARD_SEL));
+    return cmp !== 0 ? cmp : preserveIdx ? a.idx - b.idx : 0;
   };
 
   const sortTaskCards = (force = false) => {
-    if (!ctx) return;
-    if (!force && !autoSort) return;
-
-    const taskList = findRealGameElement(document, TASK_LIST_SEL);
+    if (!ctx || (!force && !autoSort)) return;
+    const taskList = getTaskList();
     if (!taskList) return;
+    let cards = getCardsFromList(taskList);
 
-    let cards = Array.from(taskList.children).filter(
-      (el): el is HTMLElement => el.matches(TASK_CARD_SEL)
-    );
-    if (!force) {
-      cards = reconcilePendingUnreadReveal(taskList, cards);
+    if (!force && pendingUnreadReveal) {
+      if (Date.now() > pendingUnreadReveal.expiresAt) pendingUnreadReveal = null;
+      else {
+        const prev = pendingUnreadReveal.prevKnownCards, added = cards.filter((c) => !prev.has(c));
+        if (added.length) {
+          const firstExisting = cards.find((c) => prev.has(c)) || null;
+          for (const c of added) { pinnedUnreadCards.add(c); c.setAttribute("data-mwi-unread-pinned", "1"); }
+          if (firstExisting && added.some((c, i) => cards[i] !== c)) for (const c of added) taskList.insertBefore(c, firstExisting);
+          pendingUnreadReveal = null;
+          cards = getCardsFromList(taskList);
+        }
+      }
     }
 
     if (!force && Date.now() - lastPointerDownTs < 250) {
-      const id = window.setTimeout(() => sortTaskCards(false), 260);
-      timers.push(id);
+      timers.push(window.setTimeout(() => sortTaskCards(false), 260));
       return;
     }
 
-    cards = reconcilePendingRerollReplacement(taskList, cards);
+    if (pendingRerollReplace) {
+      if (Date.now() > pendingRerollReplace.expiresAt) pendingRerollReplace = null;
+      else if (!(pendingRerollReplace.oldCard.isConnected && cards.includes(pendingRerollReplace.oldCard))) {
+        const added = cards.filter((c) => !pendingRerollReplace!.prevKnownCards.has(c));
+        const repl = added.find((c) => !parseCard(c)?.isCompleted) || added[0];
+        pinnedRerollCards.delete(pendingRerollReplace.oldCard);
+        expandingRerollCards.delete(pendingRerollReplace.oldCard);
+        pinnedUnreadCards.delete(pendingRerollReplace.oldCard);
+        if (repl) {
+          pinnedRerollCards.add(repl);
+          repl.setAttribute("data-mwi-reroll-pinned", "1");
+          const rest = cards.filter((c) => c !== repl);
+          const anchor = rest[Math.max(0, Math.min(pendingRerollReplace.slotIdx, rest.length))] || null;
+          if (repl.nextSibling !== anchor) taskList.insertBefore(repl, anchor);
+          cards = getCardsFromList(taskList);
+        }
+        pendingRerollReplace = null;
+      }
+    }
     if (cards.length < 2) return;
 
-    for (const c of pinnedRerollCards) {
-      if (!c.isConnected) pinnedRerollCards.delete(c);
-    }
-    for (const c of expandingRerollCards) {
-      if (!c.isConnected) expandingRerollCards.delete(c);
-    }
-    for (const c of pinnedUnreadCards) {
-      if (!c.isConnected) pinnedUnreadCards.delete(c);
-    }
-
+    for (const set of [pinnedRerollCards, expandingRerollCards, pinnedUnreadCards]) for (const c of set) if (!c.isConnected) set.delete(c);
     const ordered: Array<HTMLElement | null> = new Array(cards.length).fill(null);
     const unpinned: CardSortKey[] = [];
     for (let i = 0; i < cards.length; i++) {
-      const card = cards[i];
-      if (
-        !force &&
-        (pinnedUnreadCards.has(card) ||
-          pinnedRerollCards.has(card) ||
-          expandingRerollCards.has(card))
-      ) {
-        ordered[i] = card;
-      } else {
-        unpinned.push(buildCardSortKey(card, i));
-      }
+      const c = cards[i];
+      if (!force && (pinnedUnreadCards.has(c) || pinnedRerollCards.has(c) || expandingRerollCards.has(c))) ordered[i] = c;
+      else unpinned.push(buildCardSortKey(c, i));
     }
     unpinned.sort((a, b) => compareCardSortKeys(a, b, true));
 
     let uIdx = 0;
-    const finalOrder: HTMLElement[] = new Array(cards.length);
-    for (let i = 0; i < ordered.length; i++) {
-      finalOrder[i] = ordered[i] ?? unpinned[uIdx++].card;
-    }
-
-    let alreadyOrdered = true;
-    for (let i = 0; i < finalOrder.length; i++) {
-      if (finalOrder[i] !== cards[i]) {
-        alreadyOrdered = false;
-        break;
-      }
-    }
-    if (alreadyOrdered) return;
-
+    const finalOrder = ordered.map((c) => c ?? unpinned[uIdx++].card);
+    if (finalOrder.every((c, i) => c === cards[i])) return;
     for (let i = finalOrder.length - 1; i >= 0; i--) {
-      const card = finalOrder[i];
-      const nextSibling = i + 1 < finalOrder.length ? finalOrder[i + 1] : null;
-      if (card.nextSibling !== nextSibling) {
-        taskList.insertBefore(card, nextSibling);
-      }
+      const next = i + 1 < finalOrder.length ? finalOrder[i + 1] : null;
+      if (finalOrder[i].nextSibling !== next) taskList.insertBefore(finalOrder[i], next);
     }
-  };
-
-  const getTaskCards = (): HTMLElement[] => {
-    const taskList = findRealGameElement(document, TASK_LIST_SEL);
-    if (!taskList) return [];
-    return Array.from(taskList.children).filter((el): el is HTMLElement => el.matches(TASK_CARD_SEL));
-  };
-
-  const scheduleCooldownResync = () => {
-    if (cooldownSyncTimer !== null || destroyed) return;
-    if (cooldownWaitStartTs === 0) cooldownWaitStartTs = Date.now();
-    if (Date.now() - cooldownWaitStartTs >= 2500) return;
-    cooldownSyncTimer = window.setTimeout(() => {
-      cooldownSyncTimer = null;
-      if (!destroyed && ctx?.domScheduler.getActiveRoute() === "tasks") {
-        syncClaimNextButton();
-      }
-    }, 200);
-  };
-
-  const applyClaimNextBtnState = (
-    btn: HTMLButtonElement,
-    disabled: boolean,
-    ready: "0" | "1",
-    text: string,
-    title: string
-  ) => {
-    if (btn.disabled !== disabled) btn.disabled = disabled;
-    if (btn.dataset.ready !== ready) btn.dataset.ready = ready;
-    if (btn.textContent !== text) btn.textContent = text;
-    if (btn.title !== title) btn.title = title;
   };
 
   const syncClaimNextButton = (cards?: Element[]) => {
-    if (!ctx) return;
-    const btn = document.querySelector<HTMLButtonElement>(".mwi-lite-task-claim-next");
-    if (!btn) return;
-    const title = ctx.i18n.t(
-      "领取下一个已完成任务的积分奖励（每次点击领取 1 个）",
-      "Claim reward from the next completed task (1 click = 1 claim)"
-    );
-    const list = cards ?? getTaskCards();
-    let readyCount = 0;
-    let pendingCount = 0;
-    for (const c of list) {
+    const btn = ctx ? findTaskPanelElement<HTMLButtonElement>(ctx, ".mwi-lite-task-claim-next") : null;
+    if (!ctx || !btn) return;
+    const title = ctx.i18n.t("领取下一个已完成任务的积分奖励（每次点击领取 1 个）", "Claim reward from the next completed task (1 click = 1 claim)");
+    let readyCount = 0, pendingCount = 0;
+    for (const c of cards ?? getTaskCards()) {
       const claimBtn = findAnyClaimButton(c);
       if (!claimBtn) continue;
       pendingCount++;
-      if (isClaimButtonReady(claimBtn)) readyCount++;
+      if (isBtnReady(claimBtn)) readyCount++;
     }
 
-    if (readyCount > 0) {
+    const clearCooldown = () => {
       cooldownWaitStartTs = 0;
-      if (cooldownSyncTimer !== null) {
-        clearTimeout(cooldownSyncTimer);
-        cooldownSyncTimer = null;
-      }
-      applyClaimNextBtnState(
-        btn,
-        false,
-        "1",
-        ctx.i18n.t(`领取下一个 (${readyCount})`, `Claim Next (${readyCount})`),
-        title
-      );
+      if (cooldownSyncTimer !== null) { clearTimeout(cooldownSyncTimer); cooldownSyncTimer = null; }
+    };
+    const apply = (disabled: boolean, ready: "0" | "1", text: string) => {
+      if (btn.disabled !== disabled) btn.disabled = disabled;
+      if (btn.dataset.ready !== ready) btn.dataset.ready = ready;
+      if (btn.textContent !== text) btn.textContent = text;
+      if (btn.title !== title) btn.title = title;
+    };
+
+    if (readyCount > 0) {
+      clearCooldown();
+      apply(false, "1", ctx.i18n.t(`领取下一个 (${readyCount})`, `Claim Next (${readyCount})`));
     } else if (pendingCount > 0) {
-      applyClaimNextBtnState(
-        btn,
-        true,
-        "0",
-        ctx.i18n.t(`冷却中 (${pendingCount})`, `Cooldown (${pendingCount})`),
-        title
-      );
-      if (btn.isConnected && ctx.domScheduler.getActiveRoute() === "tasks") {
-        scheduleCooldownResync();
+      apply(true, "0", ctx.i18n.t(`冷却中 (${pendingCount})`, `Cooldown (${pendingCount})`));
+      if (btn.isConnected && ctx.domScheduler.getActiveRoute() === "tasks" && cooldownSyncTimer === null && !destroyed) {
+        if (cooldownWaitStartTs === 0) cooldownWaitStartTs = Date.now();
+        if (Date.now() - cooldownWaitStartTs < 2500) {
+          cooldownSyncTimer = window.setTimeout(() => {
+            cooldownSyncTimer = null;
+            if (!destroyed && ctx?.domScheduler.getActiveRoute() === "tasks") syncClaimNextButton();
+          }, 200);
+        }
       }
     } else {
-      cooldownWaitStartTs = 0;
-      if (cooldownSyncTimer !== null) {
-        clearTimeout(cooldownSyncTimer);
-        cooldownSyncTimer = null;
-      }
-      applyClaimNextBtnState(btn, true, "0", ctx.i18n.t("领取下一个", "Claim Next"), title);
+      clearCooldown();
+      apply(true, "0", ctx.i18n.t("领取下一个", "Claim Next"));
     }
   };
 
-  // Strictly 1 human click -> 1 native game claim button click
   const claimNextCompletedTask = () => {
     if (!ctx || destroyed) return;
-    const cards = getTaskCards();
-    let targetBtn: HTMLButtonElement | null = null;
-    for (const c of cards) {
-      const btn = findReadyClaimButton(c);
-      if (btn) {
-        targetBtn = btn;
-        break;
-      }
-    }
-    if (!targetBtn) {
-      syncClaimNextButton(cards);
-      return;
-    }
-
-    try {
-      targetBtn.click();
-    } catch {
-      // Ignore transient DOM click error
-    }
+    const cards = getTaskCards(), targetBtn = cards.map(findReadyClaimButton).find(Boolean) || null;
+    if (!targetBtn) return syncClaimNextButton(cards);
+    try { targetBtn.click(); } catch {}
     syncClaimNextButton();
-    const tId = window.setTimeout(() => {
-      if (!destroyed && ctx?.domScheduler.getActiveRoute() === "tasks") {
-        syncClaimNextButton();
-      }
-    }, 120);
-    timers.push(tId);
+    timers.push(window.setTimeout(() => { if (!destroyed && ctx?.domScheduler.getActiveRoute() === "tasks") syncClaimNextButton(); }, 120));
   };
 
   const injectToolbar = () => {
-    if (!ctx) return;
-    const slotCount = findRealGameElement(document, SLOT_COUNT_SEL);
-    if (!slotCount || slotCount.querySelector(".mwi-lite-task-toolbar")) return;
+    const slotCount = ctx ? findTaskPanelElement(ctx, SLOT_COUNT_SEL) : null;
+    if (!ctx || !slotCount || slotCount.querySelector(".mwi-lite-task-toolbar")) return;
+    const btnBase = "Button_button__1Fe9z Button_small__3fqC7 mwi-px-btn mwi-lite-task-btn";
+    const mkBtn = (extra: string, onClick: () => void) =>
+      createEl("button", { type: "button", className: extra ? `${btnBase} ${extra}` : btnBase, onClick: (e: MouseEvent) => { e.preventDefault(); e.stopPropagation(); onClick(); } });
 
-    const bar = document.createElement("span");
-    bar.className = "mwi-lite-task-toolbar";
-    bar.setAttribute("data-mwi-lite", "1");
-
-    const claimNextBtn = document.createElement("button");
-    claimNextBtn.type = "button";
-    claimNextBtn.className = "Button_button__1Fe9z Button_small__3fqC7 mwi-lite-task-btn mwi-lite-task-claim-next";
-    claimNextBtn.addEventListener("click", (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      claimNextCompletedTask();
-    });
-
-    const sortBtn = document.createElement("button");
-    sortBtn.type = "button";
-    sortBtn.className = "Button_button__1Fe9z Button_small__3fqC7 mwi-lite-task-btn";
-    const syncLabels = () => {
-      const modeLbl =
-        sortMode === "skill" ? ctx!.i18n.t("按类型", "Skill") : ctx!.i18n.t("按名称", "Name");
-      sortBtn.textContent = `${ctx!.i18n.t("排序", "Sort")}: ${modeLbl}`;
-    };
-    syncLabels();
-    sortBtn.addEventListener("click", (e) => {
-      e.preventDefault();
-      e.stopPropagation();
+    const claimNextBtn = mkBtn("mwi-lite-task-claim-next", claimNextCompletedTask);
+    const sortBtn = mkBtn("", () => {
       sortMode = sortMode === "skill" ? "name" : "skill";
       manualSortedActive = true;
       clearTaskPins();
-      syncLabels();
+      syncSort();
       savePref();
       sortTaskCards(true);
     });
-
-    const autoBtn = document.createElement("button");
-    autoBtn.type = "button";
-    autoBtn.className = "Button_button__1Fe9z Button_small__3fqC7 mwi-lite-task-btn mwi-lite-task-auto";
-    const syncAuto = () => {
-      autoBtn.textContent = autoSort
-        ? ctx!.i18n.t("自动排序: 开", "Auto: ON")
-        : ctx!.i18n.t("自动排序: 关", "Auto: OFF");
-      autoBtn.dataset.active = autoSort ? "1" : "0";
-    };
-    syncAuto();
-    autoBtn.addEventListener("click", (e) => {
-      e.preventDefault();
-      e.stopPropagation();
+    const autoBtn = mkBtn("mwi-lite-task-auto", () => {
       autoSort = !autoSort;
-      if (autoSort) {
-        manualSortedActive = false;
-        clearTaskPins();
-      }
+      if (autoSort) { manualSortedActive = false; clearTaskPins(); }
       syncAuto();
       savePref();
       if (autoSort) sortTaskCards(true);
     });
-
-    bar.append(claimNextBtn, sortBtn, autoBtn);
-    slotCount.appendChild(bar);
+    const syncSort = () => { sortBtn.textContent = `${ctx!.i18n.t("排序", "Sort")}: ${sortMode === "skill" ? ctx!.i18n.t("按类型", "Skill") : ctx!.i18n.t("按名称", "Name")}`; };
+    const syncAuto = () => { autoBtn.textContent = autoSort ? ctx!.i18n.t("自动排序: 开", "Auto: ON") : ctx!.i18n.t("自动排序: 关", "Auto: OFF"); autoBtn.dataset.active = autoSort ? "1" : "0"; };
+    syncSort();
+    syncAuto();
+    slotCount.appendChild(createEl("span", { className: "mwi-lite-task-toolbar", "data-mwi-lite": "1" }, claimNextBtn, sortBtn, autoBtn));
     syncClaimNextButton();
   };
 
   const injectTaskMinusOneButton = () => {
     if (!ctx) return;
-    const panel = document.querySelector('[class*="SkillActionDetail_skillActionDetail"]');
+    const panel = document.querySelector(SKILL_DETAIL_SEL);
     if (!panel || panel.querySelector(`#${TASK_N1_ID}`)) return;
-
     const inputSections = panel.querySelectorAll('[class*="maxActionCountInput"]');
-    if (!inputSections.length) return;
-    const firstSection = inputSections[0];
-    const mainInput = firstSection.querySelector<HTMLInputElement>('input[class*="Input_input"]');
-    if (!mainInput) return;
+    const firstSection = inputSections[0], mainInput = firstSection?.querySelector<HTMLInputElement>('input[class*="Input_input"]');
+    if (!firstSection || !mainInput) return;
 
-    const wrap = document.createElement("div");
-    wrap.id = TASK_N1_ID;
-    wrap.setAttribute("data-mwi-lite", "1");
-
-    const prefix = document.createElement("span");
-    prefix.textContent = ctx.i18n.t("任务次数 ", "Task count ");
-
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "Button_button__1Fe9z Button_small__3fqC7 mwi-lite-task-n1-btn";
-
-    const suffix = document.createElement("span");
-    suffix.textContent = " (N-1)";
-
-    wrap.append(prefix, btn, suffix);
-
+    const btn = createEl("button", { type: "button", className: "Button_button__1Fe9z Button_small__3fqC7 mwi-px-btn mwi-px-btn-gold mwi-lite-task-n1-btn" });
+    const wrap = createEl("div", { id: TASK_N1_ID, "data-mwi-lite": "1" }, createEl("span", { textContent: ctx.i18n.t("任务次数 ", "Task count ") }), btn, createEl("span", { textContent: " (N-1)" }));
     const siblingBtns = firstSection.querySelectorAll(":scope > button");
-    const lastBtn = siblingBtns.length > 0 ? siblingBtns[siblingBtns.length - 1] : null;
-    if (lastBtn) {
-      lastBtn.insertAdjacentElement("afterend", wrap);
-    } else {
-      firstSection.appendChild(wrap);
-    }
+    if (siblingBtns.length) siblingBtns[siblingBtns.length - 1].insertAdjacentElement("afterend", wrap);
+    else firstSection.appendChild(wrap);
 
     const updateBtn = () => {
       const base = parseActionCount(mainInput.value);
-      if (base === null || base <= 0) {
-        btn.textContent = "-";
-        btn.disabled = true;
-        return;
-      }
-      const nextVal = Math.max(base - 1, 0);
-      btn.textContent = formatActionCount(nextVal);
-      btn.disabled = base <= 1;
+      btn.textContent = base !== null && base > 0 ? formatActionCount(Math.max(base - 1, 0)) : "-";
+      btn.disabled = base === null || base <= 1;
     };
-
+    const signal = listenerAbort?.signal;
     btn.addEventListener("click", (e) => {
-      e.preventDefault();
-      e.stopPropagation();
+      e.preventDefault(); e.stopPropagation();
       const base = parseActionCount(mainInput.value);
-      if (base === null || base <= 1) return;
-      setReactInputValue(mainInput, Math.max(base - 1, 0));
-      updateBtn();
+      if (base !== null && base > 1) { setReactInputValue(mainInput, Math.max(base - 1, 0)); updateBtn(); }
     });
-
-    mainInput.addEventListener("input", updateBtn);
-    mainInput.addEventListener("change", updateBtn);
-    if (inputSections.length > 1) {
-      const itemInput = inputSections[1].querySelector<HTMLInputElement>('input[class*="Input_input"]');
-      itemInput?.addEventListener("input", updateBtn);
-    }
-
+    mainInput.addEventListener("input", updateBtn, { signal });
+    mainInput.addEventListener("change", updateBtn, { signal });
+    inputSections[1]?.querySelector<HTMLInputElement>('input[class*="Input_input"]')?.addEventListener("input", updateBtn, { signal });
     updateBtn();
-    const tId = window.setTimeout(updateBtn, 150);
-    timers.push(tId);
-  };
-
-  const getCardBaseName = (card: Element): string => {
-    const parsed = parseCard(card);
-    return parsed ? parsed.fullText : (card.querySelector(TASK_NAME_SEL)?.textContent || "").trim();
+    timers.push(window.setTimeout(updateBtn, 150));
   };
 
   const buildTaskCardKeys = (cards: Element[]): string[] => {
     const counts = new Map<string, number>();
     return cards.map((card, idx) => {
-      const base = getCardBaseName(card);
+      const base = parseCard(card)?.fullText || (card.querySelector(TASK_NAME_SEL)?.textContent || "").trim();
       if (!base) return `idx:${idx}`;
       const nth = counts.get(base) || 0;
       counts.set(base, nth + 1);
@@ -1718,28 +861,9 @@ export function createTaskBoardModule(): FeatureModule {
     });
   };
 
-  const getTaskCardKey = (card: Element, cards: Element[]): string => {
-    const idx = cards.indexOf(card);
-    if (idx < 0) return "";
-    const keys = buildTaskCardKeys(cards);
-    return keys[idx] || "";
-  };
-
-  const isTaskListSorted = (cards: HTMLElement[]): boolean => {
-    if (cards.length < 2) return true;
-    let prev = buildCardSortKey(cards[0], 0);
-    for (let i = 1; i < cards.length; i++) {
-      const cur = buildCardSortKey(cards[i], i);
-      if (compareCardSortKeys(prev, cur, false) > 0) return false;
-      prev = cur;
-    }
-    return true;
-  };
-
   const setQueueFeedback = (taskKey: string, label: string, tone: "ok" | "err") => {
-    const expiresAt = Date.now() + QUEUE_FEEDBACK_TTL_MS;
-    queueFeedbackMap.set(taskKey, { label, tone, expiresAt });
-    const tId = window.setTimeout(() => {
+    queueFeedbackMap.set(taskKey, { label, tone, expiresAt: Date.now() + QUEUE_FEEDBACK_TTL_MS });
+    timers.push(window.setTimeout(() => {
       const cur = queueFeedbackMap.get(taskKey);
       if (cur && cur.expiresAt <= Date.now()) {
         queueFeedbackMap.delete(taskKey);
@@ -1748,113 +872,69 @@ export function createTaskBoardModule(): FeatureModule {
           if (list.length) renderTaskQueueButtons(list);
         }
       }
-    }, QUEUE_FEEDBACK_TTL_MS + 20);
-    timers.push(tId);
+    }, QUEUE_FEEDBACK_TTL_MS + 20));
   };
 
   const captureVisualFreezeOverlay = (savedTabScrollTop: number) => {
     const mainPanel = findRealGameElement<HTMLElement>(document, MAIN_PANEL_SEL);
     const tasksPanel = findRealGameElement<HTMLElement>(document, TASKS_PANEL_SEL);
-    if (!mainPanel || !tasksPanel) {
-      return { mount: () => {}, remove: () => {} };
-    }
+    if (!mainPanel || !tasksPanel) return { mount: () => {}, remove: () => {} };
     const clone = tasksPanel.cloneNode(true) as HTMLElement;
-    clone.style.width = "100%";
-    clone.style.height = "100%";
-    clone.style.boxSizing = "border-box";
+    clone.style.cssText = "width:100%;height:100%;box-sizing:border-box";
     const clonedTabPanel = clone.querySelector<HTMLElement>(TAB_PANEL_SEL);
     let overlayEl: HTMLElement | null = null;
-
     return {
       mount() {
         if (overlayEl || destroyed || !document.body) return;
-        const rect = mainPanel.getBoundingClientRect();
-        const bg = getComputedStyle(mainPanel).backgroundColor || "#121629";
+        const r = mainPanel.getBoundingClientRect(), bg = getComputedStyle(mainPanel).backgroundColor || "#121629";
         document.getElementById(FREEZE_OVERLAY_ID)?.remove();
-        overlayEl = document.createElement("div");
-        overlayEl.id = FREEZE_OVERLAY_ID;
-        overlayEl.setAttribute("data-mwi-lite", "1");
-        overlayEl.style.cssText = [
-          "position:fixed",
-          `left:${rect.left}px`,
-          `top:${rect.top}px`,
-          `width:${rect.width}px`,
-          `height:${rect.height}px`,
-          `background:${bg === "rgba(0, 0, 0, 0)" || bg === "transparent" ? "#121629" : bg}`,
-          "z-index:9400",
-          "overflow:hidden",
-          "pointer-events:auto",
-        ].join(";");
-        overlayEl.appendChild(clone);
+        overlayEl = createEl("div", {
+          id: FREEZE_OVERLAY_ID, "data-mwi-lite": "1",
+          style: `position:fixed;left:${r.left}px;top:${r.top}px;width:${r.width}px;height:${r.height}px;background:${bg === "rgba(0, 0, 0, 0)" || bg === "transparent" ? "#121629" : bg};z-index:9400;overflow:hidden;pointer-events:auto`,
+        }, clone);
         document.body.appendChild(overlayEl);
-        if (clonedTabPanel && savedTabScrollTop > 0) {
-          clonedTabPanel.scrollTop = savedTabScrollTop;
-        }
+        if (clonedTabPanel && savedTabScrollTop > 0) clonedTabPanel.scrollTop = savedTabScrollTop;
       },
-      remove() {
-        overlayEl?.remove();
-        overlayEl = null;
-      },
+      remove() { overlayEl?.remove(); overlayEl = null; },
     };
   };
 
   const renderTaskQueueButtons = (cards: HTMLElement[]) => {
     if (!ctx) return;
-    const now = Date.now();
-    const autoMinusOne = ctx.isFeatureEnabled(TASK_AUTO_N1_MODULE_ID);
+    const now = Date.now(), autoMinusOne = ctx.isFeatureEnabled(TASK_AUTO_N1_MODULE_ID);
     const baseText = ctx.i18n.t("添加到队列", "Add to Queue");
     const baseTitle = autoMinusOne
-      ? ctx.i18n.t(
-          "后台静默前往，自动合并同类进行中任务并按 (N-1)（Boss 除外）添加到队列后返回任务界面",
-          "Silently go, merge same-target active tasks, apply (N-1) (except Boss), add to queue, and return"
-        )
-      : ctx.i18n.t(
-          "后台静默前往，自动合并同类进行中任务并添加到队列后返回任务界面",
-          "Silently go, merge same-target active tasks, add to queue, and return"
-        );
+      ? ctx.i18n.t("后台静默前往，自动合并同类进行中任务并按 (N-1)（Boss 除外）添加到队列后返回任务界面", "Silently go, merge same-target active tasks, apply (N-1) (except Boss), add to queue, and return")
+      : ctx.i18n.t("后台静默前往，自动合并同类进行中任务并添加到队列后返回任务界面", "Silently go, merge same-target active tasks, add to queue, and return");
 
     const taskKeys = buildTaskCardKeys(cards);
     for (let i = 0; i < cards.length; i++) {
-      const card = cards[i];
-      const goBtn = findGoButton(card);
+      const card = cards[i], goBtn = findButtonByTextRe(card, GO_BTN_RE, TASK_QUEUE_BTN_CLASS);
       const existing = card.querySelector<HTMLButtonElement>(`button.${TASK_QUEUE_BTN_CLASS}`);
+      if (!goBtn) { existing?.remove(); continue; }
 
-      if (!goBtn) {
-        existing?.remove();
-        continue;
-      }
-
-      const taskKey = taskKeys[i];
-      const fb = queueFeedbackMap.get(taskKey);
-      const activeFb = fb && fb.expiresAt > now ? fb : null;
-      if (fb && !activeFb) {
-        queueFeedbackMap.delete(taskKey);
-      }
+      const fb = queueFeedbackMap.get(taskKeys[i]), activeFb = fb && fb.expiresAt > now ? fb : null;
+      if (fb && !activeFb) queueFeedbackMap.delete(taskKeys[i]);
 
       let queueBtn = existing;
       if (!queueBtn) {
-        queueBtn = document.createElement("button");
-        queueBtn.type = "button";
-        queueBtn.className = `Button_button__1Fe9z ${TASK_QUEUE_BTN_CLASS}`;
-        queueBtn.setAttribute("data-mwi-lite", "1");
-        queueBtn.addEventListener("click", (ev) => {
-          const clickStartTs = Date.now();
-          ev.preventDefault();
-          ev.stopPropagation();
-          const curCard = queueBtn!.closest(TASK_CARD_SEL);
-          const curGoBtn = curCard ? findGoButton(curCard) : null;
-          if (!curCard || !curGoBtn || curGoBtn.disabled) return;
-          quickQueueTaskCard(curCard, curGoBtn, clickStartTs);
+        queueBtn = createEl("button", {
+          type: "button", className: `Button_button__1Fe9z mwi-px-btn ${TASK_QUEUE_BTN_CLASS}`, "data-mwi-lite": "1",
+          onClick: (ev: MouseEvent) => {
+            const ts = Date.now();
+            ev.preventDefault(); ev.stopPropagation();
+            const curCard = queueBtn!.closest(TASK_CARD_SEL);
+            const curGoBtn = curCard ? findButtonByTextRe(curCard, GO_BTN_RE, TASK_QUEUE_BTN_CLASS) : null;
+            if (curCard && curGoBtn && !curGoBtn.disabled) quickQueueTaskCard(curCard, curGoBtn, ts);
+          },
         });
         goBtn.insertAdjacentElement("afterend", queueBtn);
       } else if (queueBtn.previousElementSibling !== goBtn) {
         goBtn.insertAdjacentElement("afterend", queueBtn);
       }
 
-      const nextLabel = activeFb ? activeFb.label : baseText;
-      const nextState = activeFb ? activeFb.tone : "";
+      const nextLabel = activeFb ? activeFb.label : baseText, nextState = activeFb ? activeFb.tone : "";
       const nextDisabled = goBtn.disabled || isQuickQueueing;
-
       if (queueBtn.textContent !== nextLabel) queueBtn.textContent = nextLabel;
       if (queueBtn.dataset.state !== nextState) {
         if (nextState) queueBtn.dataset.state = nextState;
@@ -1865,440 +945,237 @@ export function createTaskBoardModule(): FeatureModule {
     }
   };
 
-  const resolveQuickQueueMergeForCard = (
-    card: Element,
-    allCards: readonly Element[]
-  ): { mergedRemainingGoal: number | null; questCount: number; isBossMonster: boolean } => {
+  const resolveQuickQueueMergeForCard = (card: Element, allCards: readonly Element[]) => {
     if (!ctx) return { mergedRemainingGoal: null, questCount: 0, isBossMonster: false };
     ensureLookupMaps();
-    const clientData = ctx.gameData.getClientData();
-    const clickedQuest = readQuestFromCardFiber(card);
-
-    let target: { hrid: string; isCombat: boolean } | null = null;
-    if (clickedQuest?.monsterHrid) {
-      target = { hrid: clickedQuest.monsterHrid, isCombat: true };
-    } else if (clickedQuest?.actionHrid) {
-      target = { hrid: clickedQuest.actionHrid, isCombat: false };
-    } else {
+    const cd = ctx.gameData.getClientData(), clickedQuest = readQuestFromCardFiber(card) as TaskQuestLike | null;
+    let target: { hrid: string; isCombat: boolean } | null = clickedQuest?.monsterHrid
+      ? { hrid: clickedQuest.monsterHrid, isCombat: true }
+      : clickedQuest?.actionHrid ? { hrid: clickedQuest.actionHrid, isCombat: false } : null;
+    if (!target) {
       const parsed = parseCard(card);
       if (parsed) {
-        if (parsed.isCombat) {
-          const cleanName = parsed.taskTarget.replace(/Z\d+$/i, "").trim().toLowerCase();
-          let monsterHrid = monsterNameToHrid?.get(cleanName) || null;
-          if (!monsterHrid && clientData) {
-            const monsterMap = clientData.combatMonsterDetailMap || clientData.monsterDetailMap || {};
-            for (const hrid of Object.keys(monsterMap)) {
-              const localized = ctx.i18n.getMonsterName(hrid).trim().toLowerCase();
-              if (localized && localized === cleanName) {
-                monsterHrid = hrid;
-                monsterNameToHrid?.set(localized, hrid);
-                break;
-              }
-            }
-          }
-          if (monsterHrid) target = { hrid: monsterHrid, isCombat: true };
-        } else {
-          const actionHrid = resolveActionHridByTarget(parsed.taskTarget, clientData);
-          if (actionHrid) target = { hrid: actionHrid, isCombat: false };
-        }
+        const hrid = parsed.isCombat ? resolveMonsterHridByTarget(parsed.taskTarget, cd) : resolveActionHridByTarget(parsed.taskTarget, cd);
+        if (hrid) target = { hrid, isCombat: parsed.isCombat };
       }
     }
-
     if (!target) return { mergedRemainingGoal: null, questCount: 0, isBossMonster: false };
-
-    const fiberQuests: TaskQuestLike[] = [];
-    for (const c of allCards) {
-      const q = readQuestFromCardFiber(c);
-      if (q) fiberQuests.push(q);
-    }
-    const questPool = fiberQuests.length > 0 ? fiberQuests : ctx.gameData.getCharacterQuests();
-    const summary = resolveMergedTaskGoal(target, questPool, clickedQuest);
-    const isBossMonster = target.isCombat && Boolean(bossMonsterHrids?.has(target.hrid));
+    const fiberQuests = allCards.map((c) => readQuestFromCardFiber(c)).filter(Boolean);
+    const summary = resolveMergedTaskGoal(target, fiberQuests.length ? fiberQuests : ctx.gameData.getCharacterQuests(), clickedQuest);
     return {
       mergedRemainingGoal: summary.totalRemainingGoal > 0 ? summary.totalRemainingGoal : null,
       questCount: summary.questCount,
-      isBossMonster,
+      isBossMonster: target.isCombat && Boolean(bossMonsterHrids?.has(target.hrid)),
     };
   };
 
-  const quickQueueTaskCard = (
-    card: Element,
-    goBtn: HTMLButtonElement,
-    clickStartTs: number
-  ) => {
-    if (!ctx || destroyed || isQuickQueueing) return;
-    if (!goBtn.isConnected || goBtn.disabled) return;
-
-    const cardsBefore = getTaskCards();
-    const mergeInfo = resolveQuickQueueMergeForCard(card, cardsBefore);
-    const taskKey = getTaskCardKey(card, cardsBefore);
-    const preserveManualSort = manualSortedActive || isTaskListSorted(cardsBefore);
-    const taskListBefore = findRealGameElement(document, TASK_LIST_SEL);
-    const tabScrollBefore = taskListBefore?.closest<HTMLElement>(TAB_PANEL_SEL)?.scrollTop ?? 0;
+  const quickQueueTaskCard = (card: Element, goBtn: HTMLButtonElement, clickStartTs: number) => {
+    if (!ctx || destroyed || isQuickQueueing || !goBtn.isConnected || goBtn.disabled) return;
+    const cardsBefore = getTaskCards(), mergeInfo = resolveQuickQueueMergeForCard(card, cardsBefore);
+    const cardIdx = cardsBefore.indexOf(card as HTMLElement);
+    const taskKey = cardIdx >= 0 ? buildTaskCardKeys(cardsBefore)[cardIdx] || "" : "";
+    const isSorted = cardsBefore.length < 2 || cardsBefore.every((_, i) => i === 0 || compareCardSortKeys(buildCardSortKey(cardsBefore[i - 1], i - 1), buildCardSortKey(cardsBefore[i], i), false) <= 0);
+    const preserveManualSort = manualSortedActive || isSorted;
+    const tabScrollBefore = getTaskList()?.closest<HTMLElement>(TAB_PANEL_SEL)?.scrollTop ?? 0;
     const subScrollBefore = findRealGameElement(document, SUB_PANEL_SEL)?.scrollTop ?? 0;
-    const winScrollXBefore = window.scrollX;
-    const winScrollYBefore = window.scrollY;
+    const winScrollXBefore = window.scrollX, winScrollYBefore = window.scrollY;
 
     isQuickQueueing = true;
     const freeze = captureVisualFreezeOverlay(tabScrollBefore);
-
     const navigateBackToTasks = () => {
-      const navBtn = findTasksNavButton(document);
-      if (navBtn) {
-        navBtn.click();
-      }
-      if (!findRealGameElement(document, TASK_LIST_SEL)) {
-        findReactNavCore(document)?.handleChangeNavTarget?.("tasks");
-      }
+      findTasksNavButton(document)?.click();
+      if (!findRealGameElement(document, TASK_LIST_SEL)) findReactNavCore(document)?.handleChangeNavTarget?.("tasks");
     };
 
-    const finalizeOnTasks = (feedback?: { label: string; tone: "ok" | "err" }): boolean => {
+    const finalizeOnTasks = (feedback?: QueueFeedback): boolean => {
       const taskListAfter = findRealGameElement(document, TASK_LIST_SEL);
       if (!taskListAfter) return false;
-
       isQuickQueueing = false;
-      if (feedback) {
-        setQueueFeedback(taskKey, feedback.label, feedback.tone);
-      }
-
+      if (feedback) setQueueFeedback(taskKey, feedback.label, feedback.tone);
       syncDom("tasks", autoSort || preserveManualSort);
-
-      const tabPanelAfter = taskListAfter.closest<HTMLElement>(TAB_PANEL_SEL);
-      if (tabPanelAfter && tabPanelAfter.scrollTop !== tabScrollBefore) {
-        tabPanelAfter.scrollTop = tabScrollBefore;
-      }
-      const subPanelAfter = findRealGameElement(document, SUB_PANEL_SEL);
-      if (subPanelAfter && subPanelAfter.scrollTop !== subScrollBefore) {
-        subPanelAfter.scrollTop = subScrollBefore;
-      }
-      if (window.scrollX !== winScrollXBefore || window.scrollY !== winScrollYBefore) {
-        window.scrollTo(winScrollXBefore, winScrollYBefore);
-      }
+      const tabAfter = taskListAfter.closest<HTMLElement>(TAB_PANEL_SEL);
+      if (tabAfter && tabAfter.scrollTop !== tabScrollBefore) tabAfter.scrollTop = tabScrollBefore;
+      const subAfter = findRealGameElement(document, SUB_PANEL_SEL);
+      if (subAfter && subAfter.scrollTop !== subScrollBefore) subAfter.scrollTop = subScrollBefore;
+      if (window.scrollX !== winScrollXBefore || window.scrollY !== winScrollYBefore) window.scrollTo(winScrollXBefore, winScrollYBefore);
       return true;
     };
 
-    const tryDetailStep = (
-      detail: HTMLElement,
-      isSync: boolean
-    ): { status: "done" | "retry" | "leave-on-detail"; feedback?: { label: string; tone: "ok" | "err" } } => {
-      const inputSections = detail.querySelectorAll('[class*="maxActionCountInput"]');
-      const mainInput = inputSections[0]?.querySelector<HTMLInputElement>('input[class*="Input_input"]') || null;
+    const tryDetailStep = (detail: HTMLElement, isSync: boolean): { status: "done" | "retry" | "leave-on-detail"; feedback?: QueueFeedback } => {
+      const mainInput = detail.querySelector<HTMLInputElement>('[class*="maxActionCountInput"] input[class*="Input_input"]');
       const addQueueBtn = findButtonByTextRe(detail, ADD_TO_QUEUE_BTN_RE);
       const upgradeQueueBtn = findButtonByTextRe(detail, UPGRADE_QUEUE_BTN_RE);
       const startOnlyBtn = findButtonByTextRe(detail, START_ONLY_BTN_RE);
 
       if (!mainInput && !addQueueBtn && !upgradeQueueBtn && !startOnlyBtn) {
-        // Alchemy/Enhancing without pre-selected item mounts selector & instructions immediately without action buttons
-        if (detail.querySelector(ACTION_DETAIL_MOUNTED_SEL)) {
-          return {
-            status: "done",
-            feedback: { label: ctx!.i18n.t("无法入队", "Cannot Queue"), tone: "err" },
-          };
-        }
-        return { status: "retry" };
+        return detail.querySelector(ACTION_DETAIL_MOUNTED_SEL)
+          ? { status: "done", feedback: { label: ctx!.i18n.t("无法入队", "Cannot Queue"), tone: "err" } }
+          : { status: "retry" };
       }
+      if (upgradeQueueBtn && !addQueueBtn) return { status: "done", feedback: { label: ctx!.i18n.t("队列已满", "Queue Full"), tone: "err" } };
 
-      if (upgradeQueueBtn && !addQueueBtn) {
-        return {
-          status: "done",
-          feedback: { label: ctx!.i18n.t("队列已满", "Queue Full"), tone: "err" },
-        };
-      }
-
-      const autoMinusOne = ctx!.isFeatureEnabled(TASK_AUTO_N1_MODULE_ID);
       if (mainInput) {
-        const baseCount = parseActionCount(mainInput.value);
-        const targetCount = computeMergedQuickQueueCount({
-          baseInputCount: baseCount,
-          mergedRemainingGoal: mergeInfo.mergedRemainingGoal,
-          isBossMonster: mergeInfo.isBossMonster,
-          autoMinusOne,
-        });
-        if (targetCount !== null && targetCount !== baseCount) {
-          setReactInputValue(mainInput, targetCount, false);
-        }
+        const base = parseActionCount(mainInput.value);
+        const target = computeMergedQuickQueueCount({ baseInputCount: base, mergedRemainingGoal: mergeInfo.mergedRemainingGoal, isBossMonster: mergeInfo.isBossMonster, autoMinusOne: ctx!.isFeatureEnabled(TASK_AUTO_N1_MODULE_ID) });
+        if (target !== null && target !== base) setReactInputValue(mainInput, target, false);
       }
+      // Never trigger synthetic clicks if the action detail mounted asynchronously outside the user event.
+      if (!isSync) return { status: "leave-on-detail" };
 
-      // Never spoof isTrusted or dodge game cooldown/automation checks if detail rendered asynchronously
-      if (!isSync) {
-        return { status: "leave-on-detail" };
-      }
-
-      const latestAddQueueBtn = findButtonByTextRe(detail, ADD_TO_QUEUE_BTN_RE);
-      if (latestAddQueueBtn) {
-        if (latestAddQueueBtn.disabled || latestAddQueueBtn.className.includes("Button_disabled")) {
-          return {
-            status: "done",
-            feedback: { label: ctx!.i18n.t("无法入队", "Cannot Queue"), tone: "err" },
-          };
-        }
-        latestAddQueueBtn.click();
+      const latestAddBtn = findButtonByTextRe(detail, ADD_TO_QUEUE_BTN_RE);
+      if (latestAddBtn) {
+        if (!isBtnReady(latestAddBtn)) return { status: "done", feedback: { label: ctx!.i18n.t("无法入队", "Cannot Queue"), tone: "err" } };
+        latestAddBtn.click();
         return {
           status: "done",
-          feedback: {
-            label:
-              mergeInfo.questCount > 1
-                ? ctx!.i18n.t(`✓ 已合并(${mergeInfo.questCount})`, `✓ Merged (${mergeInfo.questCount})`)
-                : ctx!.i18n.t("✓ 已入队", "✓ Queued"),
-            tone: "ok",
-          },
+          feedback: { label: mergeInfo.questCount > 1 ? ctx!.i18n.t(`✓ 已合并(${mergeInfo.questCount})`, `✓ Merged (${mergeInfo.questCount})`) : ctx!.i18n.t("✓ 已入队", "✓ Queued"), tone: "ok" },
         };
       }
 
-      // Only click "Start" if character truly has 0 active/queued actions (never click "Start Now"!)
       const detailCount = getDetailActionCount(detail);
-      const isEmptyQueue =
-        detailCount !== null ? detailCount === 0 : ctx!.gameData.getCharacterActions().length === 0;
-      let latestStartBtn = isEmptyQueue ? findButtonByTextRe(detail, START_ONLY_BTN_RE) : null;
-      if (!latestStartBtn && isEmptyQueue && detail.querySelector('[class*="enhancingComponent"], [class*="alchemyComponent"]')) {
-        // When queue is empty, Alchemy/Enhancing primary button displays the action name instead of "Start"
-        const successBtn = detail.querySelector<HTMLButtonElement>('[class*="buttonsContainer"] button[class*="Button_success"]');
-        if (successBtn && !STOP_BTN_RE.test((successBtn.textContent || "").trim())) {
-          latestStartBtn = successBtn;
-        }
+      const isEmptyQueue = detailCount !== null ? detailCount === 0 : ctx!.gameData.getCharacterActions().length === 0;
+      let startBtn = isEmptyQueue ? findButtonByTextRe(detail, START_ONLY_BTN_RE) : null;
+      if (!startBtn && isEmptyQueue && detail.querySelector('[class*="enhancingComponent"], [class*="alchemyComponent"]')) {
+        const okBtn = detail.querySelector<HTMLButtonElement>('[class*="buttonsContainer"] button[class*="Button_success"]');
+        if (okBtn && !STOP_BTN_RE.test((okBtn.textContent || "").trim())) startBtn = okBtn;
       }
-      if (latestStartBtn) {
-        if (latestStartBtn.disabled || latestStartBtn.className.includes("Button_disabled")) {
-          return {
-            status: "done",
-            feedback: { label: ctx!.i18n.t("无法开始", "Cannot Start"), tone: "err" },
-          };
-        }
-        latestStartBtn.click();
+      if (startBtn) {
+        if (!isBtnReady(startBtn)) return { status: "done", feedback: { label: ctx!.i18n.t("无法开始", "Cannot Start"), tone: "err" } };
+        startBtn.click();
         return {
           status: "done",
-          feedback: {
-            label:
-              mergeInfo.questCount > 1
-                ? ctx!.i18n.t(`✓ 已合并开始(${mergeInfo.questCount})`, `✓ Started (${mergeInfo.questCount})`)
-                : ctx!.i18n.t("✓ 已开始", "✓ Started"),
-            tone: "ok",
-          },
+          feedback: { label: mergeInfo.questCount > 1 ? ctx!.i18n.t(`✓ 已合并开始(${mergeInfo.questCount})`, `✓ Started (${mergeInfo.questCount})`) : ctx!.i18n.t("✓ 已开始", "✓ Started"), tone: "ok" },
         };
       }
-
-      return {
-        status: "done",
-        feedback: { label: ctx!.i18n.t("无法入队", "Cannot Queue"), tone: "err" },
-      };
+      return { status: "done", feedback: { label: ctx!.i18n.t("无法入队", "Cannot Queue"), tone: "err" } };
     };
 
-    // Step 1: trigger native [前往]
     goBtn.click();
-
-    // Step 2: fast synchronous path inside user's click event
     const syncDetail = findRealGameElement<HTMLElement>(document, SKILL_DETAIL_SEL);
-    let pendingFeedback: { label: string; tone: "ok" | "err" } | undefined;
-    let detailHandled = false;
-    let backNavDispatchedTs = 0;
-
+    let pendingFeedback: QueueFeedback | undefined, detailHandled = false, backNavTs = 0;
     if (syncDetail) {
       const step = tryDetailStep(syncDetail, true);
       if (step.status === "done") {
         detailHandled = true;
         pendingFeedback = step.feedback;
-        backNavDispatchedTs = Date.now();
+        backNavTs = Date.now();
         navigateBackToTasks();
-        if (finalizeOnTasks(pendingFeedback)) {
-          return;
-        }
+        if (finalizeOnTasks(pendingFeedback)) return;
       }
     }
 
-    // Step 3: async fallback path (if action page mounts later, prefill (N-1) locally and leave user on action view instead of spoofing clicks)
     freeze.mount();
-    let pollTimerId: number | null = null;
-    let guardTimerId: number | null = null;
-    let restoreTimerId: number | null = null;
-    let finished = false;
+    let pollId: number | null = null, guardId: number | null = null, restoreId: number | null = null, finished = false;
+    const clearAsyncTimers = () => {
+      if (pollId !== null) clearTimeout(pollId);
+      if (guardId !== null) clearTimeout(guardId);
+      if (restoreId !== null) clearTimeout(restoreId);
+    };
+    const releaseOverlay = () => { quickQueueAsyncCleanup = null; freeze.remove(); };
 
-    const cleanupAsync = (restoreFailFeedback?: { label: string; tone: "ok" | "err" }, keepOnDetail = false) => {
+    const cleanupAsync = (fallbackFb?: QueueFeedback, keepOnDetail = false) => {
       if (finished) return;
       finished = true;
-      if (pollTimerId !== null) clearTimeout(pollTimerId);
-      if (guardTimerId !== null) clearTimeout(guardTimerId);
-      if (restoreTimerId !== null) clearTimeout(restoreTimerId);
-      if (keepOnDetail) {
-        quickQueueAsyncCleanup = null;
-        freeze.remove();
-        isQuickQueueing = false;
-        return;
-      }
-      const finalFeedback = restoreFailFeedback ?? pendingFeedback;
-      if (!findRealGameElement(document, TASK_LIST_SEL)) {
-        navigateBackToTasks();
-      }
-      if (finalizeOnTasks(finalFeedback)) {
-        quickQueueAsyncCleanup = null;
-        freeze.remove();
-        return;
-      }
-      // If TasksPanel renders asynchronously after return navigation, preserve feedback & wait briefly before unmounting overlay
+      clearAsyncTimers();
+      if (keepOnDetail) { releaseOverlay(); isQuickQueueing = false; return; }
+      const fb = fallbackFb ?? pendingFeedback;
+      if (!findRealGameElement(document, TASK_LIST_SEL)) navigateBackToTasks();
+      if (finalizeOnTasks(fb)) return releaseOverlay();
       isQuickQueueing = false;
-      if (finalFeedback) {
-        setQueueFeedback(taskKey, finalFeedback.label, finalFeedback.tone);
-      }
-      const restoreStart = Date.now();
+      if (fb) setQueueFeedback(taskKey, fb.label, fb.tone);
+      const start = Date.now();
       const waitRestore = () => {
-        if (destroyed) {
-          quickQueueAsyncCleanup = null;
-          freeze.remove();
-          return;
-        }
-        if (finalizeOnTasks(finalFeedback) || Date.now() - restoreStart >= 300) {
-          quickQueueAsyncCleanup = null;
-          freeze.remove();
-          return;
-        }
-        restoreTimerId = window.setTimeout(waitRestore, 16);
+        if (destroyed || finalizeOnTasks(fb) || Date.now() - start >= 300) return releaseOverlay();
+        restoreId = window.setTimeout(waitRestore, 16);
       };
-      restoreTimerId = window.setTimeout(waitRestore, 16);
+      restoreId = window.setTimeout(waitRestore, 16);
     };
 
     quickQueueAsyncCleanup = () => {
       if (finished) return;
       finished = true;
-      if (pollTimerId !== null) clearTimeout(pollTimerId);
-      if (guardTimerId !== null) clearTimeout(guardTimerId);
-      if (restoreTimerId !== null) clearTimeout(restoreTimerId);
-      quickQueueAsyncCleanup = null;
-      freeze.remove();
+      clearAsyncTimers();
+      releaseOverlay();
       isQuickQueueing = false;
     };
 
+    const timeoutFb = (): QueueFeedback => ({ label: ctx!.i18n.t("操作超时", "Timeout"), tone: "err" });
     const tick = () => {
-      if (finished || destroyed) {
-        cleanupAsync();
-        return;
-      }
-
+      if (finished || destroyed) return cleanupAsync();
       if (!detailHandled) {
         const detail = findRealGameElement<HTMLElement>(document, SKILL_DETAIL_SEL);
         if (detail) {
           const step = tryDetailStep(detail, false);
-          if (step.status === "leave-on-detail") {
-            cleanupAsync(undefined, true);
-            return;
-          }
+          if (step.status === "leave-on-detail") return cleanupAsync(undefined, true);
           if (step.status === "done") {
             detailHandled = true;
             pendingFeedback = step.feedback;
-            backNavDispatchedTs = Date.now();
+            backNavTs = Date.now();
             navigateBackToTasks();
           }
         }
-      } else if (!findRealGameElement(document, TASK_LIST_SEL) && Date.now() - backNavDispatchedTs >= 250) {
-        backNavDispatchedTs = Date.now();
+      } else if (!findRealGameElement(document, TASK_LIST_SEL) && Date.now() - backNavTs >= 250) {
+        backNavTs = Date.now();
         navigateBackToTasks();
       }
-
       if (detailHandled && finalizeOnTasks(pendingFeedback)) {
         finished = true;
-        if (guardTimerId !== null) clearTimeout(guardTimerId);
-        quickQueueAsyncCleanup = null;
-        freeze.remove();
-        return;
+        clearAsyncTimers();
+        return releaseOverlay();
       }
-
-      if (Date.now() - clickStartTs >= QUICK_QUEUE_ASYNC_TIMEOUT_MS) {
-        cleanupAsync(
-          detailHandled
-            ? pendingFeedback
-            : { label: ctx!.i18n.t("操作超时", "Timeout"), tone: "err" }
-        );
-        return;
-      }
-
-      pollTimerId = window.setTimeout(tick, 16);
+      if (Date.now() - clickStartTs >= QUICK_QUEUE_ASYNC_TIMEOUT_MS) return cleanupAsync(detailHandled ? pendingFeedback : timeoutFb());
+      pollId = window.setTimeout(tick, 16);
     };
 
-    guardTimerId = window.setTimeout(() => {
-      cleanupAsync(
-        detailHandled
-          ? pendingFeedback
-          : { label: ctx!.i18n.t("操作超时", "Timeout"), tone: "err" }
-      );
-    }, QUICK_QUEUE_ASYNC_TIMEOUT_MS + 40);
-    timers.push(guardTimerId);
-    pollTimerId = window.setTimeout(tick, 16);
+    guardId = window.setTimeout(() => cleanupAsync(detailHandled ? pendingFeedback : timeoutFb()), QUICK_QUEUE_ASYNC_TIMEOUT_MS + 40);
+    timers.push(guardId);
+    pollId = window.setTimeout(tick, 16);
+  };
+
+  const bindTaskListListeners = (taskList: Element) => {
+    lastTaskListRef = taskList;
+    const signal = listenerAbort?.signal;
+    taskList.addEventListener("pointerdown", () => { lastPointerDownTs = Date.now(); }, { capture: true, signal });
+    taskList.addEventListener("click", (ev) => {
+      const btn = ev.target instanceof Element ? ev.target.closest("button") : null;
+      if (!btn || btn.hasAttribute("data-mwi-lite")) return;
+      if (btn.closest(UNREAD_TASKS_SEL)) {
+        pendingUnreadReveal = { prevKnownCards: new Set(getCardsFromList(taskList)), expiresAt: Date.now() + 5000 };
+        return;
+      }
+      const card = btn.closest<HTMLElement>(TASK_CARD_SEL);
+      if (!card) return;
+      const text = (btn.textContent || "").trim();
+      if (REROLL_ENTRY_BTN_RE.test(text)) expandingRerollCards.add(card);
+      else if (REROLL_BACK_BTN_RE.test(text)) expandingRerollCards.delete(card);
+      else if (btn.closest('[class*="rerollOptionsContainer"]') || REROLL_CONFIRM_BTN_RE.test(text)) {
+        expandingRerollCards.delete(card);
+        pinnedRerollCards.add(card);
+        card.setAttribute("data-mwi-reroll-pinned", "1");
+        const curCards = getCardsFromList(taskList), slotIdx = curCards.indexOf(card);
+        pendingRerollReplace = { oldCard: card, slotIdx: slotIdx >= 0 ? slotIdx : 0, prevKnownCards: new Set(curCards), expiresAt: Date.now() + 5000 };
+      }
+    }, { capture: true, signal });
   };
 
   const syncDom = (route: string, forceSort = false) => {
     injectTaskMinusOneButton();
-    if (route !== "tasks" && !findRealGameElement(document, TASK_LIST_SEL)) return;
-
-    const taskList = findRealGameElement(document, TASK_LIST_SEL);
+    const taskList = route === "tasks" ? getTaskList() : findRealGameElement(document, TASK_LIST_SEL);
     if (!taskList) return;
-
     injectToolbar();
+    if (lastTaskListRef !== taskList) bindTaskListListeners(taskList);
 
-    if (lastTaskListRef !== taskList) {
-      lastTaskListRef = taskList;
-      taskList.addEventListener(
-        "pointerdown",
-        () => {
-          lastPointerDownTs = Date.now();
-        },
-        true
-      );
-      // Capture clicks before React unmounts reroll buttons so we know which card & slot was rerolled
-      taskList.addEventListener(
-        "click",
-        (ev) => {
-          const target = ev.target instanceof Element ? ev.target : null;
-          const btn = target?.closest("button");
-          if (!btn || btn.hasAttribute("data-mwi-lite")) return;
-          if (btn.closest(UNREAD_TASKS_SEL)) {
-            const curCards = Array.from(taskList.children).filter(
-              (el): el is HTMLElement => el.matches(TASK_CARD_SEL)
-            );
-            pendingUnreadReveal = {
-              prevKnownCards: new Set(curCards),
-              expiresAt: Date.now() + 5000,
-            };
-            return;
-          }
-          const card = btn.closest<HTMLElement>(TASK_CARD_SEL);
-          if (!card) return;
-          const text = (btn.textContent || "").trim();
-          if (REROLL_ENTRY_BTN_RE.test(text)) {
-            expandingRerollCards.add(card);
-            return;
-          }
-          if (REROLL_BACK_BTN_RE.test(text)) {
-            expandingRerollCards.delete(card);
-            return;
-          }
-          if (btn.closest('[class*="rerollOptionsContainer"]') || REROLL_CONFIRM_BTN_RE.test(text)) {
-            expandingRerollCards.delete(card);
-            pinnedRerollCards.add(card);
-            card.setAttribute("data-mwi-reroll-pinned", "1");
-            const curCards = Array.from(taskList.children).filter(
-              (el): el is HTMLElement => el.matches(TASK_CARD_SEL)
-            );
-            const slotIdx = curCards.indexOf(card);
-            pendingRerollReplace = {
-              oldCard: card,
-              slotIdx: slotIdx >= 0 ? slotIdx : 0,
-              prevKnownCards: new Set(curCards),
-              expiresAt: Date.now() + 5000,
-            };
-          }
-        },
-        true
-      );
-    }
-
-    const cards = Array.from(taskList.children).filter(
-      (el): el is HTMLElement => el.matches(TASK_CARD_SEL)
-    );
+    const cards = getCardsFromList(taskList);
     syncClaimNextButton(cards);
     if (!cards.length) return;
 
+    const fiberQuests = new Map<HTMLElement, TaskQuestLike | null>();
+    for (const card of cards) fiberQuests.set(card, readQuestFromCardFiber(card) as TaskQuestLike | null);
+
     renderTaskIcons(cards);
     renderTaskStockBadges(cards);
-    renderTaskQueuedIndicators(cards);
-    renderTaskProgressBars(cards);
+    renderTaskQueuedIndicators(cards, fiberQuests);
+    renderTaskProgressBars(cards, fiberQuests);
     sortTaskCards(forceSort);
     renderTaskQueueButtons(cards);
   };
@@ -2317,6 +1194,7 @@ export function createTaskBoardModule(): FeatureModule {
       ctx = context;
       destroyed = false;
       cooldownWaitStartTs = 0;
+      listenerAbort = new AbortController();
       const saved = ctx.storage.get<TaskSortPref | null>(TASK_SORT_PREF_KEY, null);
       if (saved) {
         if (saved.mode === "skill" || saved.mode === "name") sortMode = saved.mode;
@@ -2325,371 +1203,56 @@ export function createTaskBoardModule(): FeatureModule {
 
       unregStyle = ctx.addStyle(
         "planner-task-board",
-        `
-        .mwi-lite-task-toolbar {
-          display: inline-flex;
-          align-items: center;
-          gap: 6px;
-          margin-left: 10px;
-          vertical-align: middle;
-        }
-        .mwi-lite-task-btn {
-          padding: 2px 8px !important;
-          font-size: 11.5px !important;
-          font-weight: 700 !important;
-          font-family: var(--mwi-px-mono, monospace) !important;
-          background: var(--mwi-px-btn-bg, linear-gradient(180deg, #324a8f 0%, #22356b 100%)) !important;
-          color: #f8fafc !important;
-          border: 1px solid var(--mwi-px-border, #8eb1ff) !important;
-          border-radius: 0 !important;
-          box-shadow: var(--mwi-px-shadow-btn, 0 0 0 1px #080d1a) !important;
-          cursor: pointer;
-        }
-        .mwi-lite-task-auto[data-active="1"] {
-          border-color: var(--mwi-px-green-soft, #86efac) !important;
-          background: var(--mwi-px-btn-green, linear-gradient(180deg, #1f6d43 0%, #165132 100%)) !important;
-        }
-        .mwi-lite-task-auto[data-active="0"] {
-          background: linear-gradient(180deg, #27324a 0%, #1a2235 100%) !important;
-          border-color: #64748b !important;
-        }
-        .mwi-lite-task-claim-next {
-          font-variant-numeric: tabular-nums !important;
-        }
-        .mwi-lite-task-claim-next[data-ready="1"] {
-          border-color: var(--mwi-px-gold, #fde047) !important;
-          background: var(--mwi-px-btn-gold, linear-gradient(180deg, #7c580c 0%, #523907 100%)) !important;
-          color: #fef08a !important;
-          box-shadow: 0 0 0 1px #080d1a, inset 1px 1px 0 #eab308 !important;
-        }
-        .mwi-lite-task-claim-next:disabled {
-          opacity: 0.5;
-          cursor: not-allowed !important;
-          background: linear-gradient(180deg, #27324a 0%, #1a2235 100%) !important;
-          border-color: #64748b !important;
-          color: #94a3b8 !important;
-        }
-        .mwi-lite-task-icon {
-          display: inline-flex;
-          align-items: center;
-          justify-content: center;
-          width: 22px;
-          height: 22px;
-          margin-right: 6px;
-          border-radius: 0;
-          background: #0e1634;
-          border: 1px solid var(--mwi-px-border-inner, #4f6fc4);
-          box-shadow: 0 0 0 1px #070b16;
-          vertical-align: middle;
-          pointer-events: none;
-          flex-shrink: 0;
-        }
-        .mwi-lite-task-icon svg {
-          display: block;
-        }
-        ${TASK_ACTION_SEL} {
-          display: flex !important;
-          align-items: center !important;
-          justify-content: flex-start !important;
-          flex-wrap: wrap !important;
-          gap: 4px 8px !important;
-        }
-        .mwi-lite-task-stock-group {
-          display: inline-flex;
-          flex-wrap: wrap;
-          align-items: center;
-          justify-content: flex-end;
-          gap: 4px;
-          max-width: 100%;
-          margin-left: auto;
-        }
-        .mwi-lite-task-stock {
-          display: inline-flex;
-          align-items: center;
-          max-width: 100%;
-          padding: 1px 6px;
-          border-radius: 0;
-          font-size: 11px;
-          font-weight: 700;
-          font-family: var(--mwi-px-mono, monospace);
-          font-variant-numeric: tabular-nums;
-          line-height: 1.35;
-          background: #0b1228;
-          border: 1px solid var(--mwi-px-border-inner, #4f6fc4);
-          box-shadow: 0 0 0 1px #070b16;
-          color: var(--mwi-px-accent, #93c5fd);
-          white-space: nowrap;
-          flex-shrink: 0;
-        }
-        .mwi-lite-task-stock[data-level="zero"] {
-          background: #3d2a06;
-          border-color: var(--mwi-px-gold, #fde047);
-          color: var(--mwi-px-gold, #fde047);
-        }
-        ${TASK_CARD_SEL}[data-mwi-task-queued] {
-          position: relative !important;
-          border-color: rgba(56, 189, 248, 0.72) !important;
-          background-image: linear-gradient(
-            90deg,
-            rgba(56, 189, 248, 0.13) 0%,
-            rgba(56, 189, 248, 0.03) 38%,
-            transparent 72%
-          ) !important;
-        }
-        ${TASK_CARD_SEL}[data-mwi-task-queued="running"] {
-          border-color: rgba(34, 211, 238, 0.88) !important;
-          background-image: linear-gradient(
-            90deg,
-            rgba(34, 211, 238, 0.18) 0%,
-            rgba(34, 211, 238, 0.04) 44%,
-            transparent 78%
-          ) !important;
-        }
-        ${TASK_CARD_SEL}[data-mwi-task-queued]::before {
-          content: "";
-          position: absolute;
-          left: 2px;
-          top: 2px;
-          bottom: 2px;
-          width: 4px;
-          z-index: 2;
-          pointer-events: none;
-          background: #38bdf8;
-          box-shadow: 0 0 6px rgba(56, 189, 248, 0.55);
-        }
-        ${TASK_CARD_SEL}[data-mwi-task-queued="running"]::before {
-          background: #22d3ee;
-          box-shadow: 0 0 8px rgba(34, 211, 238, 0.8);
-        }
-        .${TASK_QUEUED_BADGE_CLASS} {
-          display: inline-flex;
-          align-items: center;
-          padding: 1px 6px;
-          border-radius: 0;
-          font-size: 10.5px;
-          font-weight: 800;
-          font-family: var(--mwi-px-mono, monospace);
-          font-variant-numeric: tabular-nums;
-          line-height: 1.35;
-          letter-spacing: 0.02em;
-          white-space: nowrap;
-          flex-shrink: 0;
-          background: linear-gradient(180deg, #1d4ed8 0%, #1e3a8a 100%);
-          border: 1px solid #38bdf8;
-          box-shadow: 0 0 0 1px #070b16, inset 1px 1px 0 rgba(125, 211, 252, 0.35);
-          color: #e0f2fe;
-          text-shadow: 1px 1px 0 #070b16;
-        }
-        .${TASK_QUEUED_BADGE_CLASS}[data-mode="running"] {
-          background: linear-gradient(180deg, #0e7490 0%, #155e75 100%);
-          border-color: #67e8f9;
-          box-shadow: 0 0 0 1px #070b16, 0 0 8px rgba(34, 211, 238, 0.45), inset 1px 1px 0 rgba(165, 243, 252, 0.45);
-          color: #ecfeff;
-        }
-        ${TASK_CARD_SEL}:has(.${TASK_PROGRESS_CLASS}) ${TASK_PROGRESS_BAR_SEL} {
-          display: none !important;
-        }
-        ${TASK_INFO_SEL} :has(> .${TASK_PROGRESS_CLASS}) {
-          display: flex !important;
-          align-items: center !important;
-          flex-wrap: wrap !important;
-          row-gap: 4px !important;
-          column-gap: 0 !important;
-          width: 100% !important;
-        }
-        .${TASK_PROGRESS_CLASS} {
-          display: inline-flex;
-          align-items: center;
-          gap: 6px;
-          width: 100%;
-          max-width: 260px;
-          margin: 4px 0 3px;
-          box-sizing: border-box;
-          vertical-align: middle;
-        }
-        .${TASK_PROGRESS_CLASS}[data-inline="1"] {
-          flex: 1 1 110px;
-          min-width: 96px;
-          max-width: 240px;
-          width: auto;
-          margin: 0 0 0 10px;
-        }
-        .mwi-lite-task-progress-track {
-          display: block;
-          position: relative;
-          flex: 1 1 auto;
-          min-width: 64px;
-          height: 11px;
-          border-radius: 0;
-          overflow: hidden;
-          background: #080d1e;
-          border: 1px solid var(--mwi-px-border-inner, #4f6fc4);
-          box-shadow:
-            0 0 0 1px var(--mwi-px-border-dark, #070b16),
-            inset 0 1px 0 rgba(0, 0, 0, 0.72),
-            inset 0 -1px 0 rgba(147, 197, 253, 0.12);
-          box-sizing: border-box;
-        }
-        .mwi-lite-task-progress-track::after {
-          content: "";
-          position: absolute;
-          inset: 0;
-          pointer-events: none;
-          background: repeating-linear-gradient(
-            90deg,
-            transparent 0 5px,
-            rgba(7, 11, 22, 0.42) 5px 6px
-          );
-        }
-        .mwi-lite-task-progress-fill {
-          display: block;
-          position: relative;
-          height: 100%;
-          width: 0%;
-          border-radius: 0;
-          transition: width 140ms steps(8, end);
-          box-shadow:
-            inset 0 2px 0 rgba(255, 255, 255, 0.28),
-            inset 0 -2px 0 rgba(0, 0, 0, 0.3);
-        }
-        .mwi-lite-task-progress-pct {
-          flex: 0 0 auto;
-          min-width: 28px;
-          text-align: left;
-          font-family: var(--mwi-px-mono, monospace);
-          font-size: 11px;
-          font-weight: 800;
-          line-height: 1;
-          font-variant-numeric: tabular-nums;
-          letter-spacing: 0.02em;
-          white-space: nowrap;
-        }
-        .mwi-lite-task-progress-pct::after {
-          content: attr(data-pct);
-        }
-        .${TASK_PROGRESS_CLASS}[data-tone="zero"] .mwi-lite-task-progress-track {
-          border-color: #36497a;
-        }
-        .${TASK_PROGRESS_CLASS}[data-tone="zero"] .mwi-lite-task-progress-fill {
-          background: #1e293b;
-        }
-        .${TASK_PROGRESS_CLASS}[data-tone="zero"] .mwi-lite-task-progress-pct {
-          color: var(--mwi-px-muted, #7f95cc);
-        }
-        .${TASK_PROGRESS_CLASS}[data-tone="mid"] .mwi-lite-task-progress-fill {
-          background: linear-gradient(180deg, #60a5fa 0%, #3b82f6 55%, #1d4ed8 100%);
-        }
-        .${TASK_PROGRESS_CLASS}[data-tone="mid"] .mwi-lite-task-progress-pct {
-          color: var(--mwi-px-accent, #93c5fd);
-        }
-        .${TASK_PROGRESS_CLASS}[data-tone="near"] .mwi-lite-task-progress-track {
-          border-color: #d4a62a;
-        }
-        .${TASK_PROGRESS_CLASS}[data-tone="near"] .mwi-lite-task-progress-fill {
-          background: linear-gradient(180deg, #fef08a 0%, #eab308 55%, #a16207 100%);
-        }
-        .${TASK_PROGRESS_CLASS}[data-tone="near"] .mwi-lite-task-progress-pct {
-          color: var(--mwi-px-gold, #fde047);
-        }
-        .${TASK_PROGRESS_CLASS}[data-tone="done"] .mwi-lite-task-progress-track {
-          border-color: var(--mwi-px-green-soft, #86efac);
-        }
-        .${TASK_PROGRESS_CLASS}[data-tone="done"] .mwi-lite-task-progress-fill {
-          background: linear-gradient(180deg, #86efac 0%, #22c55e 55%, #15803d 100%);
-        }
-        .${TASK_PROGRESS_CLASS}[data-tone="done"] .mwi-lite-task-progress-pct {
-          color: var(--mwi-px-green, #4ade80);
-        }
-        #${TASK_N1_ID} {
-          display: inline-flex;
-          align-items: center;
-          gap: 4px;
-          margin-left: 6px;
-          color: var(--mwi-px-gold, #fde047);
-          font-family: var(--mwi-px-mono, monospace);
-          font-size: 11.5px;
-        }
-        #${TASK_N1_ID} .mwi-lite-task-n1-btn {
-          background: var(--mwi-px-btn-gold, linear-gradient(180deg, #7c580c 0%, #523907 100%)) !important;
-          color: #fef08a !important;
-          padding: 2px 7px !important;
-          font-weight: 800 !important;
-          font-family: var(--mwi-px-mono, monospace) !important;
-          border: 1px solid var(--mwi-px-gold, #fde047) !important;
-          border-radius: 0 !important;
-          box-shadow: 0 0 0 1px #080d1a, inset 1px 1px 0 #eab308 !important;
-          cursor: pointer;
-        }
-        #${TASK_N1_ID} .mwi-lite-task-n1-btn:disabled {
-          opacity: 0.5;
-          cursor: not-allowed;
-        }
-        [class*="RandomTask_buttonsContainer"]:has(.${TASK_QUEUE_BTN_CLASS}) {
-          flex-wrap: wrap !important;
-          gap: 4px 6px !important;
-        }
-        [class*="RandomTask_buttonsContainer"]:has(.${TASK_QUEUE_BTN_CLASS}) > [class*="RandomTask_buttonGroup"] {
-          margin-right: auto !important;
-        }
-        .${TASK_QUEUE_BTN_CLASS} {
-          padding: 0 10px !important;
-          border-radius: 0 !important;
-          font-size: 12px !important;
-          font-weight: 700 !important;
-          font-family: var(--mwi-px-mono, monospace) !important;
-          background: var(--mwi-px-btn-bg, linear-gradient(180deg, #324a8f 0%, #22356b 100%)) !important;
-          color: #f8fafc !important;
-          border: 1px solid var(--mwi-px-border, #8eb1ff) !important;
-          box-shadow: var(--mwi-px-shadow-btn, 0 0 0 1px #080d1a) !important;
-          white-space: nowrap !important;
-          cursor: pointer;
-        }
-        @media (max-width: 767px) {
-          .${TASK_QUEUE_BTN_CLASS} {
-            padding: 0 7px !important;
-            font-size: 10px !important;
-          }
-        }
-        .${TASK_QUEUE_BTN_CLASS}:hover:not(:disabled) {
-          background: var(--mwi-px-btn-hover, linear-gradient(180deg, #405eb3 0%, #2b4385 100%)) !important;
-        }
-        .${TASK_QUEUE_BTN_CLASS}[data-state="ok"] {
-          border-color: var(--mwi-px-green-soft, #86efac) !important;
-          background: var(--mwi-px-btn-green, linear-gradient(180deg, #1f6d43 0%, #165132 100%)) !important;
-          color: #dcfce7 !important;
-        }
-        .${TASK_QUEUE_BTN_CLASS}[data-state="err"] {
-          border-color: #fca5a5 !important;
-          background: linear-gradient(180deg, #7f1d1d 0%, #581313 100%) !important;
-          color: #fee2e2 !important;
-        }
-        .${TASK_QUEUE_BTN_CLASS}:disabled {
-          opacity: 0.55;
-          cursor: not-allowed !important;
-        }
-        `
+        `.mwi-lite-task-toolbar{display:inline-flex;align-items:center;gap:6px;margin-left:10px;vertical-align:middle}
+.mwi-lite-task-btn{padding:2px 8px!important;font-size:11.5px!important;border-radius:0!important}
+.mwi-lite-task-auto[data-active="1"]{border-color:var(--mwi-px-green-soft,#86efac)!important;background:var(--mwi-px-btn-green)!important}
+.mwi-lite-task-auto[data-active="0"]{background:linear-gradient(180deg,#27324a 0%,#1a2235 100%)!important;border-color:#64748b!important}
+.mwi-lite-task-claim-next{font-variant-numeric:tabular-nums!important}
+.mwi-lite-task-claim-next[data-ready="1"]{border-color:var(--mwi-px-gold,#fde047)!important;background:var(--mwi-px-btn-gold)!important;color:#fef08a!important;box-shadow:0 0 0 1px #080d1a,inset 1px 1px 0 #eab308!important}
+.mwi-lite-task-claim-next:disabled{opacity:.5;cursor:not-allowed!important;background:linear-gradient(180deg,#27324a 0%,#1a2235 100%)!important;border-color:#64748b!important;color:#94a3b8!important}
+.mwi-lite-task-icon{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;margin-right:6px;background:#0e1634;border:1px solid var(--mwi-px-border-inner,#4f6fc4);box-shadow:0 0 0 1px #070b16;vertical-align:middle;pointer-events:none;flex-shrink:0}.mwi-lite-task-icon svg{display:block}
+${TASK_ACTION_SEL}{display:flex!important;align-items:center!important;justify-content:flex-start!important;flex-wrap:wrap!important;gap:4px 8px!important}
+.mwi-lite-task-stock-group{display:inline-flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:4px;max-width:100%;margin-left:auto}
+.mwi-lite-task-stock{display:inline-flex;align-items:center;max-width:100%;padding:1px 6px;font:700 11px/1.35 var(--mwi-px-mono,monospace);font-variant-numeric:tabular-nums;background:#0b1228;border:1px solid var(--mwi-px-border-inner,#4f6fc4);box-shadow:0 0 0 1px #070b16;color:var(--mwi-px-accent,#93c5fd);white-space:nowrap;flex-shrink:0}
+.mwi-lite-task-stock[data-level="zero"]{background:#3d2a06;border-color:var(--mwi-px-gold,#fde047);color:var(--mwi-px-gold,#fde047)}
+${TASK_CARD_SEL}[data-mwi-task-queued]{position:relative!important;border-color:rgba(56,189,248,.72)!important;background-image:linear-gradient(90deg,rgba(56,189,248,.13) 0%,rgba(56,189,248,.03) 38%,transparent 72%)!important}
+${TASK_CARD_SEL}[data-mwi-task-queued="running"]{border-color:rgba(34,211,238,.88)!important;background-image:linear-gradient(90deg,rgba(34,211,238,.18) 0%,rgba(34,211,238,.04) 44%,transparent 78%)!important}
+${TASK_CARD_SEL}[data-mwi-task-queued]::before{content:"";position:absolute;left:2px;top:2px;bottom:2px;width:4px;z-index:2;pointer-events:none;background:#38bdf8;box-shadow:0 0 6px rgba(56,189,248,.55)}
+${TASK_CARD_SEL}[data-mwi-task-queued="running"]::before{background:#22d3ee;box-shadow:0 0 8px rgba(34,211,238,.8)}
+.${TASK_QUEUED_BADGE_CLASS}{display:inline-flex;align-items:center;padding:1px 6px;font:800 10.5px/1.35 var(--mwi-px-mono,monospace);font-variant-numeric:tabular-nums;letter-spacing:.02em;white-space:nowrap;flex-shrink:0;background:linear-gradient(180deg,#1d4ed8 0%,#1e3a8a 100%);border:1px solid #38bdf8;box-shadow:0 0 0 1px #070b16,inset 1px 1px 0 rgba(125,211,252,.35);color:#e0f2fe;text-shadow:1px 1px 0 #070b16}
+.${TASK_QUEUED_BADGE_CLASS}[data-mode="running"]{background:linear-gradient(180deg,#0e7490 0%,#155e75 100%);border-color:#67e8f9;box-shadow:0 0 0 1px #070b16,0 0 8px rgba(34,211,238,.45),inset 1px 1px 0 rgba(165,243,252,.45);color:#ecfeff}
+${TASK_CARD_SEL}:has(.${TASK_PROGRESS_CLASS}) ${TASK_PROGRESS_BAR_SEL}{display:none!important}
+${TASK_INFO_SEL} :has(> .${TASK_PROGRESS_CLASS}){display:flex!important;align-items:center!important;flex-wrap:wrap!important;row-gap:4px!important;column-gap:0!important;width:100%!important}
+.${TASK_PROGRESS_CLASS}{display:inline-flex;align-items:center;gap:6px;width:100%;max-width:260px;margin:4px 0 3px;box-sizing:border-box;vertical-align:middle}
+.${TASK_PROGRESS_CLASS}[data-inline="1"]{flex:1 1 110px;min-width:96px;max-width:240px;width:auto;margin:0 0 0 10px}
+.mwi-lite-task-progress-track{display:block;position:relative;flex:1 1 auto;min-width:64px;height:11px;overflow:hidden;background:#080d1e;border:1px solid var(--mwi-px-border-inner,#4f6fc4);box-shadow:0 0 0 1px var(--mwi-px-border-dark,#070b16),inset 0 1px 0 rgba(0,0,0,.72),inset 0 -1px 0 rgba(147,197,253,.12);box-sizing:border-box}
+.mwi-lite-task-progress-track::after{content:"";position:absolute;inset:0;pointer-events:none;background:repeating-linear-gradient(90deg,transparent 0 5px,rgba(7,11,22,.42) 5px 6px)}
+.mwi-lite-task-progress-fill{display:block;position:relative;height:100%;width:0%;transition:width 140ms steps(8,end);box-shadow:inset 0 2px 0 rgba(255,255,255,.28),inset 0 -2px 0 rgba(0,0,0,.3)}
+.mwi-lite-task-progress-pct{flex:0 0 auto;min-width:28px;text-align:left;font:800 11px/1 var(--mwi-px-mono,monospace);font-variant-numeric:tabular-nums;letter-spacing:.02em;white-space:nowrap}.mwi-lite-task-progress-pct::after{content:attr(data-pct)}
+.${TASK_PROGRESS_CLASS}[data-tone="zero"] .mwi-lite-task-progress-track{border-color:#36497a}.${TASK_PROGRESS_CLASS}[data-tone="zero"] .mwi-lite-task-progress-fill{background:#1e293b}.${TASK_PROGRESS_CLASS}[data-tone="zero"] .mwi-lite-task-progress-pct{color:var(--mwi-px-muted,#7f95cc)}
+.${TASK_PROGRESS_CLASS}[data-tone="mid"] .mwi-lite-task-progress-fill{background:linear-gradient(180deg,#60a5fa 0%,#3b82f6 55%,#1d4ed8 100%)}.${TASK_PROGRESS_CLASS}[data-tone="mid"] .mwi-lite-task-progress-pct{color:var(--mwi-px-accent,#93c5fd)}
+.${TASK_PROGRESS_CLASS}[data-tone="near"] .mwi-lite-task-progress-track{border-color:#d4a62a}.${TASK_PROGRESS_CLASS}[data-tone="near"] .mwi-lite-task-progress-fill{background:linear-gradient(180deg,#fef08a 0%,#eab308 55%,#a16207 100%)}.${TASK_PROGRESS_CLASS}[data-tone="near"] .mwi-lite-task-progress-pct{color:var(--mwi-px-gold,#fde047)}
+.${TASK_PROGRESS_CLASS}[data-tone="done"] .mwi-lite-task-progress-track{border-color:var(--mwi-px-green-soft,#86efac)}.${TASK_PROGRESS_CLASS}[data-tone="done"] .mwi-lite-task-progress-fill{background:linear-gradient(180deg,#86efac 0%,#22c55e 55%,#15803d 100%)}.${TASK_PROGRESS_CLASS}[data-tone="done"] .mwi-lite-task-progress-pct{color:var(--mwi-px-green,#4ade80)}
+#${TASK_N1_ID}{display:inline-flex;align-items:center;gap:4px;margin-left:6px;color:var(--mwi-px-gold,#fde047);font:11.5px var(--mwi-px-mono,monospace)}
+#${TASK_N1_ID} .mwi-lite-task-n1-btn{padding:2px 7px!important;font-weight:800!important;border-radius:0!important;box-shadow:0 0 0 1px #080d1a,inset 1px 1px 0 #eab308!important}
+[class*="RandomTask_buttonsContainer"]:has(.${TASK_QUEUE_BTN_CLASS}){flex-wrap:wrap!important;gap:4px 6px!important}
+[class*="RandomTask_buttonsContainer"]:has(.${TASK_QUEUE_BTN_CLASS})>[class*="RandomTask_buttonGroup"]{margin-right:auto!important}
+.${TASK_QUEUE_BTN_CLASS}{padding:0 10px!important;border-radius:0!important;font-size:12px!important}
+@media (max-width:767px){.${TASK_QUEUE_BTN_CLASS}{padding:0 7px!important;font-size:10px!important}}
+.${TASK_QUEUE_BTN_CLASS}[data-state="ok"]{border-color:var(--mwi-px-green-soft,#86efac)!important;background:var(--mwi-px-btn-green)!important;color:#dcfce7!important}
+.${TASK_QUEUE_BTN_CLASS}[data-state="err"]{border-color:#fca5a5!important;background:var(--mwi-px-btn-red)!important;color:#fee2e2!important}`
       );
 
       const scheduleTasksRefresh = () => {
-        if (ctx?.domScheduler.getActiveRoute() === "tasks") {
-          if (refreshTimerId !== null) clearTimeout(refreshTimerId);
-          refreshTimerId = window.setTimeout(() => {
-            refreshTimerId = null;
-            ctx?.domScheduler.scheduleRun(false);
-          }, 120);
-        }
+        if (ctx?.domScheduler.getActiveRoute() !== "tasks") return;
+        if (refreshTimerId !== null) clearTimeout(refreshTimerId);
+        refreshTimerId = window.setTimeout(() => { refreshTimerId = null; ctx?.domScheduler.scheduleRun(false); }, 120);
       };
 
-      unregQuests = ctx.gameData.on("quests_updated", scheduleTasksRefresh);
-      unregItems = ctx.gameData.on("items_updated", scheduleTasksRefresh);
-      unregActions = ctx.gameData.on("actions_updated", scheduleTasksRefresh);
-      unregActionCompleted = ctx.gameData.on("action_completed", scheduleTasksRefresh);
-      unregInit = ctx.gameData.on("character_initialized", scheduleTasksRefresh);
-      unregRoute = ctx.domScheduler.onRouteChange((nextRoute) => {
-        if (nextRoute !== "tasks" && !isQuickQueueing) {
-          clearTaskPins();
-        }
-      });
+      unsubs = [
+        ...["quests_updated", "items_updated", "actions_updated", "action_completed", "character_initialized"].map((ev) => ctx!.gameData.on(ev, scheduleTasksRefresh)),
+        ctx.domScheduler.onRouteChange((nextRoute) => { if (nextRoute !== "tasks" && !isQuickQueueing) clearTaskPins(); }),
+      ];
 
       return () => {
         destroyed = true;
@@ -2700,53 +1263,28 @@ export function createTaskBoardModule(): FeatureModule {
         quickQueueAsyncCleanup?.();
         quickQueueAsyncCleanup = null;
         queueFeedbackMap.clear();
-        if (cooldownSyncTimer !== null) {
-          clearTimeout(cooldownSyncTimer);
-          cooldownSyncTimer = null;
-        }
-        if (refreshTimerId !== null) {
-          clearTimeout(refreshTimerId);
-          refreshTimerId = null;
-        }
+        listenerAbort?.abort();
+        listenerAbort = null;
+        if (cooldownSyncTimer !== null) { clearTimeout(cooldownSyncTimer); cooldownSyncTimer = null; }
+        if (refreshTimerId !== null) { clearTimeout(refreshTimerId); refreshTimerId = null; }
         unregStyle?.();
         unregStyle = null;
-        unregQuests?.();
-        unregQuests = null;
-        unregItems?.();
-        unregItems = null;
-        unregActions?.();
-        unregActions = null;
-        unregActionCompleted?.();
-        unregActionCompleted = null;
-        unregInit?.();
-        unregInit = null;
-        unregRoute?.();
-        unregRoute = null;
+        unsubs.forEach((u) => u());
+        unsubs = [];
         timers.forEach((t) => clearTimeout(t));
         timers = [];
         lastTaskListRef = null;
         document
-          .querySelectorAll(
-            `.mwi-lite-task-toolbar, .mwi-lite-task-icon, .mwi-lite-task-stock-group, .mwi-lite-task-stock, .${TASK_QUEUED_BADGE_CLASS}, .${TASK_PROGRESS_CLASS}, .${TASK_QUEUE_BTN_CLASS}, #${TASK_N1_ID}, #${FREEZE_OVERLAY_ID}`
-          )
+          .querySelectorAll(`.mwi-lite-task-toolbar, .mwi-lite-task-icon, .mwi-lite-task-stock-group, .mwi-lite-task-stock, .${TASK_QUEUED_BADGE_CLASS}, .${TASK_PROGRESS_CLASS}, .${TASK_QUEUE_BTN_CLASS}, #${TASK_N1_ID}, #${FREEZE_OVERLAY_ID}`)
           .forEach((el) => el.remove());
-        document.querySelectorAll("[data-mwi-task-icon]").forEach((el) => el.removeAttribute("data-mwi-task-icon"));
-        document.querySelectorAll("[data-mwi-task-stock]").forEach((el) => el.removeAttribute("data-mwi-task-stock"));
-        document
-          .querySelectorAll("[data-mwi-task-progress]")
-          .forEach((el) => el.removeAttribute("data-mwi-task-progress"));
-        document
-          .querySelectorAll("[data-mwi-task-queued]")
-          .forEach((el) => el.removeAttribute("data-mwi-task-queued"));
-        document
-          .querySelectorAll("[data-mwi-task-queued-sig]")
-          .forEach((el) => el.removeAttribute("data-mwi-task-queued-sig"));
+        for (const attr of ["data-mwi-task-icon", "data-mwi-task-stock", "data-mwi-task-progress", "data-mwi-task-queued", "data-mwi-task-queued-sig"]) {
+          document.querySelectorAll(`[${attr}]`).forEach((el) => el.removeAttribute(attr));
+        }
+        ctx = null;
       };
     },
 
-    onDom(_doc, route) {
-      syncDom(route);
-    },
+    onDom(_doc, route) { syncDom(route); },
   };
 }
 
@@ -2759,9 +1297,6 @@ export function createTaskAutoMinusOneModule(): FeatureModule {
     descriptionEn: "Apply (N-1) after merging same-target active tasks when using Quick-Queue (skips N-1 for combat boss tasks so they queue full N×10 fights; keeps 1 if N≤1)",
     category: "planner",
     defaultEnabled: false,
-
-    init() {
-      // Setting-only toggle consumed by planner-task-board
-    },
+    init() {},
   };
 }

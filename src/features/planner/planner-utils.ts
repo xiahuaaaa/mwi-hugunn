@@ -1,6 +1,24 @@
+import { walkReactFiber } from "../../core/dom-utils";
 import type { KernelContext } from "../../core/types";
 
-/** Format large integer action/item counts concisely (e.g. 1.2K, 3.4M). */
+export const FREEZE_OVERLAY_ID = "mwi-lite-task-freeze-overlay";
+export const TASK_LIST_SEL = '[class*="TasksPanel_taskList"]';
+export const TASK_CARD_SEL = '[class*="RandomTask_randomTask"]';
+export const TASK_INFO_SEL = '[class*="RandomTask_taskInfo"]';
+export const TASK_ACTION_SEL = '[class*="RandomTask_action"]';
+export const TASK_NAME_SEL = '[class*="RandomTask_name"]';
+export const TASK_REWARDS_SEL = '[class*="RandomTask_rewards"]';
+export const TASK_COMPLETED_BAR_SEL = '[class*="RandomTask_completed"]';
+export const SLOT_COUNT_SEL = '[class*="TasksPanel_taskSlotCount"]';
+export const TASK_PROGRESS_TEXT_RE = /(\d[\d,]*)\s*\/\s*(\d[\d,]*)/;
+
+export interface LocalizedNameLookup {
+  readonly actionNameToHrids: ReadonlyMap<string, readonly string[]>;
+  readonly getItemName: (itemHrid: string) => string;
+}
+
+export interface ActionResolveResult { actionHrid: string; action: any; isCombat: boolean; }
+
 export function formatActionCount(n: number): string {
   const v = Math.floor(n);
   if (v >= 1e9) return `${(v / 1e9).toFixed(1).replace(/\.0$/, "")}B`;
@@ -9,222 +27,116 @@ export function formatActionCount(n: number): string {
   return String(v);
 }
 
-/** Programmatically update a React controlled HTMLInputElement and emit input/change events. */
-export function setReactInputValue(
-  input: HTMLInputElement,
-  value: number | string,
-  focusInput = true
-): void {
-  const proto = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
-  proto?.set?.call(input, String(value));
+export function setReactInputValue(input: HTMLInputElement, value: number | string, focusInput = true): void {
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, String(value));
   input.dispatchEvent(new Event("input", { bubbles: true }));
   input.dispatchEvent(new Event("change", { bubbles: true }));
   if (focusInput) input.focus();
 }
 
-/** Resolve all candidate output item HRIDs for a non-combat action. */
 export function resolveActionOutputHrids(actionHrid: string, clientData: any): string[] {
   const action = clientData?.actionDetailMap?.[actionHrid];
   if (!action || action.type === "/action_types/combat") return [];
   const itemMap = clientData?.itemDetailMap || {};
   const outputs: string[] = [];
-  const pushUnique = (hrid: unknown) => {
-    if (typeof hrid === "string" && itemMap[hrid] && !outputs.includes(hrid)) {
-      outputs.push(hrid);
-    }
+  const push = (hrid: unknown) => {
+    if (typeof hrid === "string" && itemMap[hrid] && !outputs.includes(hrid)) outputs.push(hrid);
   };
-
-  if (Array.isArray(action.outputItems)) {
-    for (const out of action.outputItems) {
-      pushUnique(out?.itemHrid);
-    }
-  }
-  // Gathering actions (milking/foraging/woodcutting) store outputs in dropTable
-  if (outputs.length === 0 && Array.isArray(action.dropTable)) {
-    for (const drop of action.dropTable) {
-      pushUnique(drop?.itemHrid);
-    }
-  }
-  if (outputs.length === 0) {
-    const actionKey = actionHrid.split("/").pop() || "";
-    if (actionKey) pushUnique(`/items/${actionKey}`);
+  for (const out of Array.isArray(action.outputItems) ? action.outputItems : []) push(out?.itemHrid);
+  if (!outputs.length) for (const d of Array.isArray(action.dropTable) ? action.dropTable : []) push(d?.itemHrid);
+  if (!outputs.length) {
+    const key = actionHrid.split("/").pop() || "";
+    if (key) push(`/items/${key}`);
   }
   return outputs;
 }
 
-/** Sum inventory stacks (/item_locations/inventory) by itemHrid. */
-export function buildInventoryCountMap(context: KernelContext): Map<string, number> {
-  const counts = new Map<string, number>();
-  for (const item of context.gameData.getCharacterItems()) {
-    if (!item?.itemHrid || !item.count || item.count <= 0) continue;
-    if (item.itemLocationHrid && item.itemLocationHrid !== "/item_locations/inventory") continue;
-    counts.set(item.itemHrid, (counts.get(item.itemHrid) || 0) + item.count);
-  }
-  return counts;
-}
-
-export interface LocalizedNameLookup {
-  readonly actionNameToHrids: ReadonlyMap<string, readonly string[]>;
-  readonly getItemName: (itemHrid: string) => string;
-}
-
-/**
- * Build localized name lookups from i18n resource bundles + clientData fallback.
- * Supports mapping localized UI action names (e.g. "木板") back to actionHrids.
- */
 export function buildLocalizedNameLookup(context: KernelContext): LocalizedNameLookup {
   const actionNameToHrids = new Map<string, string[]>();
   const itemNameMap = new Map<string, string>();
   const clientData = context.gameData.getClientData();
-
-  const addActionAlias = (rawName: unknown, hrid: string) => {
-    if (typeof rawName !== "string" || !hrid) return;
-    const key = rawName.trim().toLowerCase();
+  const addAlias = (raw: unknown, hrid: string) => {
+    const key = typeof raw === "string" && hrid ? raw.trim().toLowerCase() : "";
     if (!key) return;
     let list = actionNameToHrids.get(key);
-    if (!list) {
-      list = [];
-      actionNameToHrids.set(key, list);
-    }
+    if (!list) actionNameToHrids.set(key, (list = []));
     if (!list.includes(hrid)) list.push(hrid);
   };
 
-  if (clientData?.actionDetailMap) {
-    for (const [hrid, detail] of Object.entries<any>(clientData.actionDetailMap)) {
-      addActionAlias(detail?.name, hrid);
-    }
-  }
-
-  const core = context.gameData.getReactGameCore();
-  const resources = core?.props?.i18n?.options?.resources;
-  const activeLang = core?.props?.i18n?.language;
-  if (resources) {
-    for (const [lang, bundle] of Object.entries<any>(resources)) {
-      const trans = bundle?.translation;
-      if (trans?.actionNames) {
-        for (const [hrid, name] of Object.entries(trans.actionNames)) {
-          addActionAlias(name, hrid);
-        }
-      }
-      if (trans?.itemNames && (!activeLang || lang === activeLang)) {
-        for (const [hrid, name] of Object.entries(trans.itemNames)) {
-          if (typeof name === "string" && name.trim()) {
-            itemNameMap.set(hrid, name.trim());
-          }
-        }
+  for (const [hrid, d] of Object.entries<any>(clientData?.actionDetailMap || {})) addAlias(d?.name, hrid);
+  const i18nProps = context.gameData.getReactGameCore()?.props?.i18n;
+  const activeLang = i18nProps?.language;
+  for (const [lang, bundle] of Object.entries<any>(i18nProps?.options?.resources || {})) {
+    const trans = bundle?.translation;
+    for (const [hrid, name] of Object.entries(trans?.actionNames || {})) addAlias(name, hrid);
+    if (trans?.itemNames && (!activeLang || lang === activeLang)) {
+      for (const [hrid, name] of Object.entries(trans.itemNames)) {
+        if (typeof name === "string" && name.trim()) itemNameMap.set(hrid, name.trim());
       }
     }
   }
-
-  const getItemName = (itemHrid: string): string => {
-    return itemNameMap.get(itemHrid) || clientData?.itemDetailMap?.[itemHrid]?.name || itemHrid;
+  return {
+    actionNameToHrids,
+    getItemName: (hrid: string) => itemNameMap.get(hrid) || clientData?.itemDetailMap?.[hrid]?.name || hrid,
   };
-
-  return { actionNameToHrids, getItemName };
 }
 
-export interface ActionResolveResult {
-  actionHrid: string;
-  action: any;
-  isCombat: boolean;
-}
+let cachedLookupClient: any = null, cachedLookupSig = "", cachedLookupVal: LocalizedNameLookup | null = null;
 
-function getDirectText(el: Element | null): string {
-  if (!el) return "";
-  let text = "";
-  for (const node of el.childNodes) {
-    if (node.nodeType === Node.TEXT_NODE) {
-      text += node.nodeValue || "";
-    }
+export function getLocalizedNameLookup(ctx: KernelContext): LocalizedNameLookup | null {
+  const clientData = ctx.gameData.getClientData();
+  if (!clientData) return null;
+  const i18nProps = ctx.gameData.getReactGameCore()?.props?.i18n;
+  const sig = `${i18nProps?.language || ""}|${i18nProps?.options?.resources ? 1 : 0}`;
+  if (!cachedLookupVal || cachedLookupClient !== clientData || cachedLookupSig !== sig) {
+    cachedLookupClient = clientData;
+    cachedLookupSig = sig;
+    cachedLookupVal = buildLocalizedNameLookup(ctx);
   }
-  const trimmed = text.trim();
-  return trimmed || (el.textContent || "").trim();
+  return cachedLookupVal;
 }
 
-function parseSpriteHint(detail: Element): string {
-  const uses = detail.querySelectorAll("use");
-  for (const u of uses) {
-    if (u.closest("[data-mwi-lite]")) continue;
-    const href = u.getAttribute("href") || u.getAttribute("xlink:href") || "";
-    const hashIdx = href.indexOf("#");
-    if (hashIdx < 0) continue;
-    const key = href.slice(hashIdx + 1).trim();
-    if (href.includes("skills_sprite") && key) {
-      return `/action_types/${key}`;
-    }
-  }
-  return "";
-}
-
-export function resolveDetailAction(
-  detail: Element,
-  clientData: any,
-  lookup: LocalizedNameLookup
-): ActionResolveResult | null {
+export function resolveDetailAction(detail: Element, clientData: any, lookup: LocalizedNameLookup): ActionResolveResult | null {
   const actionMap: Record<string, any> = clientData?.actionDetailMap || {};
   const nameEl = detail.querySelector('[class*="SkillActionDetail_name"]');
-  const actionName = getDirectText(nameEl);
+  let direct = "";
+  if (nameEl) for (const n of nameEl.childNodes) if (n.nodeType === Node.TEXT_NODE) direct += n.nodeValue || "";
+  const actionName = direct.trim() || (nameEl?.textContent || "").trim();
   if (!actionName) return null;
 
   const isInCombatPanel = Boolean(detail.closest('[class*="CombatPanel_combatPanel"]'));
-  const typeHint = isInCombatPanel ? "/action_types/combat" : parseSpriteHint(detail);
+  let typeHint = isInCombatPanel ? "/action_types/combat" : "";
+  if (!typeHint) {
+    for (const u of detail.querySelectorAll("use")) {
+      if (u.closest("[data-mwi-lite]")) continue;
+      const href = u.getAttribute("href") || u.getAttribute("xlink:href") || "";
+      const hashIdx = href.indexOf("#");
+      if (hashIdx >= 0 && href.includes("skills_sprite")) {
+        const key = href.slice(hashIdx + 1).trim();
+        if (key) { typeHint = `/action_types/${key}`; break; }
+      }
+    }
+  }
   const candidates = lookup.actionNameToHrids.get(actionName.toLowerCase()) || [];
-
-  if (typeHint) {
-    const exact = candidates.find((hrid) => actionMap[hrid]?.type === typeHint);
-    if (exact && actionMap[exact]) {
-      return {
-        actionHrid: exact,
-        action: actionMap[exact],
-        isCombat: actionMap[exact].type === "/action_types/combat" || isInCombatPanel,
-      };
-    }
-  }
-
-  for (const hrid of candidates) {
-    const act = actionMap[hrid];
-    if (act) {
-      return {
-        actionHrid: hrid,
-        action: act,
-        isCombat: act.type === "/action_types/combat" || isInCombatPanel,
-      };
-    }
-  }
-  return null;
+  const hit = (typeHint ? candidates.find((h) => actionMap[h]?.type === typeHint) : undefined) || candidates.find((h) => Boolean(actionMap[h]));
+  if (!hit) return null;
+  const action = actionMap[hit];
+  return { actionHrid: hit, action, isCombat: action.type === "/action_types/combat" || isInCombatPanel };
 }
 
-export function findSelectedLoadout(
-  detail: Element,
-  actionType: string,
-  characterLoadouts: Record<string, any>
-): { loadoutId: number | null; loadout: any | null } {
+export function findSelectedLoadout(detail: Element, actionType: string, characterLoadouts: Record<string, any>) {
   const dropdowns = detail.querySelectorAll('[class*="SkillActionDetail_loadoutDropdown"]');
   if (!dropdowns.length) return { loadoutId: null, loadout: null };
-
-  let targetDropdown: Element | null = null;
+  let target: Element = dropdowns[dropdowns.length - 1];
   for (const dd of dropdowns) {
-    const labelText = dd.querySelector('[class*="SkillActionDetail_label"]')?.textContent?.trim() || "";
-    if (/配装|loadout/i.test(labelText)) {
-      targetDropdown = dd;
-      break;
-    }
+    if (/配装|loadout/i.test(dd.querySelector('[class*="SkillActionDetail_label"]')?.textContent || "")) { target = dd; break; }
   }
-  if (!targetDropdown) {
-    targetDropdown = dropdowns[dropdowns.length - 1];
-  }
-
-  const selectedName =
-    targetDropdown.querySelector('.MuiSelect-select')?.textContent?.trim() || "";
+  const selectedName = target.querySelector(".MuiSelect-select")?.textContent?.trim() || "";
   if (!selectedName) return { loadoutId: null, loadout: null };
-
   for (const [idStr, ld] of Object.entries(characterLoadouts || {})) {
-    if (!ld || ld.name !== selectedName) continue;
-    if (actionType && ld.actionTypeHrid && ld.actionTypeHrid !== actionType) continue;
+    if (!ld || ld.name !== selectedName || (actionType && ld.actionTypeHrid && ld.actionTypeHrid !== actionType)) continue;
     const numId = Number(idStr || ld.id);
-    if (Number.isFinite(numId) && numId > 0) {
-      return { loadoutId: numId, loadout: ld };
-    }
+    if (Number.isFinite(numId) && numId > 0) return { loadoutId: numId, loadout: ld };
   }
   return { loadoutId: null, loadout: null };
 }
@@ -234,4 +146,57 @@ export function parsePositiveActionCount(input: HTMLInputElement): number | null
   if (!raw || raw === "∞" || raw.toLowerCase() === "infinity") return null;
   const n = Number(raw.replace(/[,\s]/g, ""));
   return Number.isFinite(n) && n > 0 ? Math.floor(n) : null;
+}
+
+export function findRealGameElement<T extends Element = HTMLElement>(root: ParentNode, selector: string): T | null {
+  for (const el of root.querySelectorAll<T>(selector)) {
+    if (!el.closest(`#${FREEZE_OVERLAY_ID}`) && !el.closest("[data-mwi-lite]")) return el;
+  }
+  return null;
+}
+
+export function findTaskPanelElement<T extends Element = HTMLElement>(ctx: KernelContext | null, selector: string): T | null {
+  const active = ctx?.domScheduler.getActiveRouteElement();
+  if (active?.matches('[class*="TasksPanel_"]')) {
+    const scoped = findRealGameElement<T>(active, selector);
+    if (scoped) return scoped;
+  }
+  return findRealGameElement<T>(document, selector);
+}
+
+export function readQuestFromCardFiber(card: Element): any | null {
+  const isQ = (v: unknown) => Boolean(v && typeof v === "object" && (typeof (v as any).actionHrid === "string" || typeof (v as any).monsterHrid === "string" || typeof (v as any).category === "string"));
+  const visited = new Set<Element>();
+  for (const el of [card, card.firstElementChild, card.querySelector(TASK_NAME_SEL), card.querySelector("button")]) {
+    if (!el || visited.has(el)) continue;
+    visited.add(el);
+    const hit = walkReactFiber(el, (f) => (isQ(f.memoizedProps?.characterQuest) ? f.memoizedProps.characterQuest : isQ(f.stateNode?.props?.characterQuest) ? f.stateNode.props.characterQuest : null), 16);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+export function buildQuestByIdMap<T extends { id?: number | string }>(ctx: KernelContext | null): Map<string, T> {
+  const map = new Map<string, T>();
+  for (const q of ctx?.gameData.getCharacterQuests() || []) {
+    if (q && typeof q === "object" && q.id != null) map.set(String(q.id), q as T);
+  }
+  return map;
+}
+
+export function isProgressTextNode(el: Element): boolean {
+  return !(el.closest("[data-mwi-lite]") || el.closest(TASK_REWARDS_SEL) || el.closest(TASK_ACTION_SEL) || el.querySelector(TASK_REWARDS_SEL) || el.querySelector(TASK_ACTION_SEL));
+}
+
+export function readDomCardProgress(card: Element): { currentCount?: number; goalCount?: number; progressPct?: number } | null {
+  for (const el of (card.querySelector(TASK_INFO_SEL) || card).querySelectorAll("div, span")) {
+    if (!isProgressTextNode(el)) continue;
+    const m = (el.textContent || "").match(TASK_PROGRESS_TEXT_RE);
+    if (!m) continue;
+    const currentCount = Number(m[1].replace(/,/g, "")), goalCount = Number(m[2].replace(/,/g, ""));
+    if (Number.isFinite(currentCount) && Number.isFinite(goalCount) && goalCount > 0) return { currentCount, goalCount };
+  }
+  const wm = (card.querySelector<HTMLElement>(TASK_COMPLETED_BAR_SEL)?.style.width || "").match(/([\d.]+)\s*%/);
+  const progressPct = wm ? Number(wm[1]) : NaN;
+  return Number.isFinite(progressPct) ? { progressPct } : null;
 }

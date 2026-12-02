@@ -1,163 +1,97 @@
+import { createEl, walkReactFiber } from "../../core/dom-utils";
 import { DOM_SCOPE, type FeatureModule, type KernelContext } from "../../core/types";
 
 const MENU_SEL = '[class*="QueuedActions_queuedActionsEditMenu"]';
 const ROW_SEL = '[class*="QueuedActions_action__"][data-action-id]';
 const NEXT_ATTR = "data-mwi-lite-queue-next";
-const SVG_NS = "http://www.w3.org/2000/svg";
 
-function createNextIcon(doc: Document, refSvg: SVGElement): SVGElement {
+function createNextIcon(refSvg: SVGElement): SVGElement {
   const icon = refSvg.cloneNode(false) as SVGElement;
   icon.setAttribute("aria-label", "next");
   icon.setAttribute("viewBox", "0 0 20 20");
   icon.removeAttribute("fill");
-
-  const line1 = doc.createElementNS(SVG_NS, "path");
-  line1.setAttribute("d", "M0 1.5h20");
-  line1.setAttribute("stroke", "#FEFEFE");
-  line1.setAttribute("stroke-width", "3");
-
-  const line2 = doc.createElementNS(SVG_NS, "path");
-  line2.setAttribute("d", "M0 5.5h20");
-  line2.setAttribute("stroke", "#FEFEFE");
-  line2.setAttribute("stroke-width", "3");
-
-  const arrow = doc.createElementNS(SVG_NS, "path");
-  arrow.setAttribute("d", "M10 9 0 19h20L10 9Z");
-  arrow.setAttribute("fill", "#FEFEFE");
-
-  icon.replaceChildren(line1, line2, arrow);
+  icon.innerHTML = '<path d="M0 1.5h20M0 5.5h20" stroke="#FEFEFE" stroke-width="3"/><path d="M10 9 0 19h20L10 9Z" fill="#FEFEFE"/>';
   return icon;
 }
 
-function findQueueOwnerInstance(menuEl: Element): any | null {
-  const fiberKey = Reflect.ownKeys(menuEl).find(
-    (k) => typeof k === "string" && (k.startsWith("__reactFiber$") || k.startsWith("__reactInternalInstance$"))
+function readVerifiedQueueState(menuEl: Element) {
+  const owner = walkReactFiber(
+    menuEl,
+    (f) => {
+      const inst = f.stateNode, p = inst?.props;
+      return inst && p && Array.isArray(p.characterActions) && typeof p.moveCharacterActionHandler === "function" ? inst : null;
+    },
+    48
   );
-  let fiber: any = fiberKey ? (menuEl as any)[fiberKey] : null;
-  for (let depth = 0; fiber && depth < 48; depth++, fiber = fiber.return) {
-    const inst = fiber.stateNode;
-    const props = inst?.props;
-    if (
-      inst &&
-      props &&
-      Array.isArray(props.characterActions) &&
-      typeof props.moveCharacterActionHandler === "function"
-    ) {
-      return inst;
-    }
-  }
-  return null;
-}
-
-function readVerifiedQueueState(menuEl: Element): {
-  owner: any;
-  currentId: number;
-  pendingIds: number[];
-} | null {
-  const owner = findQueueOwnerInstance(menuEl);
-  if (!owner) return null;
-  const actions: any[] = owner.props.characterActions;
-  if (!Array.isArray(actions) || actions.length < 2) return null;
+  const actions: any[] | undefined = owner?.props?.characterActions;
+  if (!owner || !Array.isArray(actions) || actions.length < 2) return null;
 
   const currentId = Number(actions[0]?.id);
   if (!Number.isSafeInteger(currentId) || currentId <= 0) return null;
-
-  const pendingIds = actions
-    .slice(1)
-    .filter((a) => !a?.partyID)
-    .map((a) => Number(a?.id));
+  const pendingIds = actions.slice(1).filter((a) => !a?.partyID).map((a) => Number(a?.id));
   if (pendingIds.some((id) => !Number.isSafeInteger(id) || id <= 0)) return null;
 
   const rows = Array.from(menuEl.querySelectorAll(ROW_SEL)).filter((r) => r.closest(MENU_SEL) === menuEl);
-  const rowIds = rows.map((r) => Number(r.getAttribute("data-action-id")));
-  if (rowIds.length !== pendingIds.length || rowIds.some((id, i) => id !== pendingIds[i])) {
-    return null;
-  }
-
-  return { owner, currentId, pendingIds };
+  if (rows.length !== pendingIds.length || rows.some((r, i) => Number(r.getAttribute("data-action-id")) !== pendingIds[i])) return null;
+  return { owner, currentId, pendingIds, rows };
 }
 
 export function createQueueNextModule(): FeatureModule {
   let ctx: KernelContext | null = null;
   let unregStyle: (() => void) | null = null;
   let unregWs: (() => void) | null = null;
-  let pendingLock: {
-    targetId: number;
-    baselinePending: number[];
-    timer: number;
-  } | null = null;
+  let pendingLock: { targetId: number; timer: number } | null = null;
 
   const clearLock = () => {
-    if (pendingLock) {
-      clearTimeout(pendingLock.timer);
-      pendingLock = null;
-    }
+    if (!pendingLock) return;
+    clearTimeout(pendingLock.timer);
+    pendingLock = null;
   };
 
   const syncMenu = () => {
     if (!ctx) return;
     const menu = document.querySelector(MENU_SEL);
-    if (!menu) {
+    if (!menu) return clearLock();
+    const snap = readVerifiedQueueState(menu);
+    if (!snap) return;
+
+    if (pendingLock && (snap.currentId === pendingLock.targetId || !snap.pendingIds.includes(pendingLock.targetId) || snap.pendingIds[0] === pendingLock.targetId)) {
       clearLock();
-      return;
     }
 
-    const snapshot = readVerifiedQueueState(menu);
-    if (!snapshot) return;
-
-    if (pendingLock) {
-      if (
-        snapshot.currentId === pendingLock.targetId ||
-        !snapshot.pendingIds.includes(pendingLock.targetId) ||
-        snapshot.pendingIds[0] === pendingLock.targetId
-      ) {
-        clearLock();
-      }
-    }
-
-    const rows = Array.from(menu.querySelectorAll(ROW_SEL)).filter((r) => r.closest(MENU_SEL) === menu);
-    rows.forEach((row, index) => {
-      const actionId = snapshot.pendingIds[index];
-      const topBtn = Array.from(row.querySelectorAll("button")).find(
-        (b) => !b.hasAttribute(NEXT_ATTR) && b.querySelector('svg[aria-label="top"]') !== null
-      );
+    snap.rows.forEach((row, index) => {
+      const actionId = snap.pendingIds[index];
+      const topBtn = Array.from(row.querySelectorAll("button")).find((b) => !b.hasAttribute(NEXT_ATTR) && b.querySelector('svg[aria-label="top"]'));
       const topIcon = topBtn?.querySelector<SVGElement>('svg[aria-label="top"]');
       if (!topBtn || !topIcon) return;
 
       let nextBtn = row.querySelector<HTMLButtonElement>(`button[${NEXT_ATTR}]`);
       if (!nextBtn) {
-        nextBtn = document.createElement("button");
-        nextBtn.type = "button";
-        nextBtn.className = topBtn.className;
-        nextBtn.setAttribute("data-mwi-lite", "1");
-        nextBtn.appendChild(createNextIcon(document, topIcon));
-        nextBtn.addEventListener("click", (ev) => {
-          ev.preventDefault();
-          ev.stopPropagation();
-          if (!ev.isTrusted || pendingLock) return;
-
-          const latest = readVerifiedQueueState(menu);
-          if (!latest) return;
-          const targetIdx = latest.pendingIds.indexOf(actionId);
-          if (targetIdx <= 0) return;
-
-          pendingLock = {
-            targetId: actionId,
-            baselinePending: [...latest.pendingIds],
-            timer: window.setTimeout(() => {
-              clearLock();
+        nextBtn = createEl(
+          "button",
+          {
+            type: "button",
+            className: `${topBtn.className} mwi-px-btn`,
+            "data-mwi-lite": "1",
+            onClick: (ev: MouseEvent) => {
+              ev.preventDefault();
+              ev.stopPropagation();
+              if (!ev.isTrusted || pendingLock) return;
+              const latest = readVerifiedQueueState(menu);
+              const targetId = Number(nextBtn!.getAttribute(NEXT_ATTR));
+              if (!latest || latest.pendingIds.indexOf(targetId) <= 0) return;
+              pendingLock = { targetId, timer: window.setTimeout(() => { clearLock(); syncMenu(); }, 3000) };
               syncMenu();
-            }, 3000),
-          };
-          syncMenu();
-
-          try {
-            Reflect.apply(latest.owner.props.moveCharacterActionHandler, latest.owner, [actionId, 0]);
-          } catch {
-            clearLock();
-            syncMenu();
-          }
-        });
+              try {
+                Reflect.apply(latest.owner.props.moveCharacterActionHandler, latest.owner, [targetId, 0]);
+              } catch {
+                clearLock();
+                syncMenu();
+              }
+            },
+          },
+          createNextIcon(topIcon)
+        );
         topBtn.parentNode?.insertBefore(nextBtn, topBtn.nextSibling);
       }
 
@@ -167,8 +101,10 @@ export function createQueueNextModule(): FeatureModule {
       const tip = isAlreadyNext
         ? ctx!.i18n.t("当前已是下一项动作", "Already next in queue")
         : ctx!.i18n.t("设为下一项（排在当前动作之后）", "Set as Next action");
-      nextBtn.title = tip;
-      nextBtn.setAttribute("aria-label", tip);
+      if (nextBtn.title !== tip) {
+        nextBtn.title = tip;
+        nextBtn.setAttribute("aria-label", tip);
+      }
     });
   };
 
@@ -186,28 +122,10 @@ export function createQueueNextModule(): FeatureModule {
       ctx = context;
       unregStyle = ctx.addStyle(
         "planner-queue-next",
-        `
-        [${NEXT_ATTR}] {
-          position: relative;
-          min-width: 26px;
-          border-radius: 0 !important;
-          border: 1px solid var(--mwi-px-border, #8eb1ff) !important;
-          background: var(--mwi-px-btn-bg, linear-gradient(180deg, #324a8f 0%, #22356b 100%)) !important;
-          box-shadow: var(--mwi-px-shadow-btn, 0 0 0 1px #080d1a) !important;
-          color: #f8fafc !important;
-          font-family: var(--mwi-px-mono, monospace) !important;
-          font-weight: 700 !important;
-        }
-        [${NEXT_ATTR}]:disabled {
-          cursor: default;
-          opacity: 0.4;
-          filter: saturate(0.35);
-        }
-        `
+        `[${NEXT_ATTR}]{position:relative;min-width:26px;border-radius:0!important;border:1px solid var(--mwi-px-border,#8eb1ff)!important;background:var(--mwi-px-btn-bg)!important;box-shadow:var(--mwi-px-shadow-btn)!important;color:#f8fafc!important;font-family:var(--mwi-px-mono,monospace)!important;font-weight:700!important}
+[${NEXT_ATTR}]:disabled{cursor:default;opacity:.4;filter:saturate(.35)}`
       );
-
-      unregWs = ctx.wsBus.on("actions_updated", () => syncMenu());
-
+      unregWs = ctx.wsBus.on("actions_updated", syncMenu);
       return () => {
         clearLock();
         unregWs?.();
@@ -215,11 +133,10 @@ export function createQueueNextModule(): FeatureModule {
         unregStyle?.();
         unregStyle = null;
         document.querySelectorAll(`button[${NEXT_ATTR}]`).forEach((b) => b.remove());
+        ctx = null;
       };
     },
 
-    onDom() {
-      syncMenu();
-    },
+    onDom() { syncMenu(); },
   };
 }
