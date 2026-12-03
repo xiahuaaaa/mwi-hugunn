@@ -30,6 +30,10 @@ Single-file, zero-`@require`, micro-kernel Tampermonkey userscript for Milky Way
   - Shared cross-domain capabilities belong in `src/core/` with minimal interfaces exported via [src/core/types.ts](src/core/types.ts); keep domain directories isolated from direct cross-domain imports;
   - `src/core/*` must stay independent of `src/features/*` (no reverse imports).
 - **Fault isolation & safety**: guard nested WebSocket payload accesses with optional chaining and safe defaults so malformed/partial frames never break sibling listeners; HTML-escape all dynamic strings interpolated into `innerHTML`.
+- **MWI host runtime invariants (do not "simplify" away)**:
+  - **React Fiber lookup must use `Reflect.ownKeys`**: MWI's client bundle monkey-patches `Object.keys` and `Object.getOwnPropertyNames` on `Element` to strip `"__react*"` keys. Always reuse `findReactFiber` / `walkReactFiber` from [src/core/dom-utils.ts](src/core/dom-utils.ts) (cached key + `Reflect.ownKeys`), never `Object.keys` / `Object.getOwnPropertyNames` on DOM nodes.
+  - **Keep core service methods self-bound**: `i18n` and shared service methods must stay safe when destructured (`const { t } = ctx.i18n`).
+  - **Preserve priority-ordered `querySelector` chains**: never collapse prioritized fallbacks (`querySelector(A) || querySelector(B)`) into a single comma selector (`querySelector("A, B")`), because CSS comma selectors return document order rather than priority order.
 
 ## 5. Verification & Release Gate
 
@@ -41,9 +45,10 @@ Run and verify all checks in `cd /Users/xhy/Developer/mwi-lite-suite && ...` bef
 2. **Dependency boundaries**:
    - `src/core/` contains zero imports from `features/`;
    - `src/features/<domain>/` contains zero cross-domain `features/` imports.
-3. **Behavioral verification**:
+3. **Behavioral & real end-to-end verification**:
    - Pure calculation engines pass in-memory Node numerical & edge-case assertions (leaving no temporary files in the repo);
-   - UI / WS modules pass isolated page verification (clean `about:blank` + native `new MessageEvent('message', { data })`—always use native `MessageEvent`, since `Proxy` triggers `Illegal invocation` on extension getters) and zero-error load verification on `https://test.milkywayidle.com` without touching live accounts.
+   - UI / WS modules pass isolated page verification (`about:blank` + native `new MessageEvent('message', { data })`—always use native `MessageEvent`, since `Proxy` triggers `Illegal invocation` on extension getters);
+   - **Real click & state-transition E2E verification on `https://test.milkywayidle.com`** (in an isolated `ego-browser` task space, never touching live accounts; follow `.agents/skills/mwi-test-verify/SKILL.md`): never treat "zero console errors + DOM mounted" as passing, because broken React Fiber or host lookups degrade silently. Before releasing any change to `src/core/` or interactive UI modules, click every affected real button/control on the test server and assert observable game state/DOM transitions (e.g., `0/5/7/8/10/12` enhancement jump changing level & OrderBook view, `< >` list nav advancing `1/N -> 2/N`, shortcut bar jump, key popovers/modals, live toggle-off 0 leaks). If a verification script itself hits a typo or false negative, fix the script and re-run to green—never waive a failed check by reading source.
 
 ## 6. Versioning
 
