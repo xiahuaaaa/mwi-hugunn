@@ -116,8 +116,18 @@ export function mountSettingsUI(isWorkerActiveFn: () => boolean): void {
   const ensureButton = () => {
     if (!document.body) return;
     let btn = document.getElementById(SETTINGS_BTN_ID) as HTMLButtonElement | null;
-    if (btn && btn.isConnected && !btn.classList.contains("mwi-lite-floating")) return;
-    const headerTarget = document.querySelector('[class*="Header_totalLevel"], [class*="Header_info"], [class*="Header_header"]');
+    if (
+      btn &&
+      btn.isConnected &&
+      !btn.classList.contains("mwi-lite-floating") &&
+      btn.previousElementSibling?.matches('[class*="Header_totalLevel"]')
+    ) {
+      return;
+    }
+    const headerTarget =
+      document.querySelector('[class*="Header_totalLevel"]') ||
+      document.querySelector('[class*="Header_info"]') ||
+      document.querySelector('[class*="Header_header"]');
 
     if (!btn) {
       btn = createEl("button", {
@@ -133,7 +143,7 @@ export function mountSettingsUI(isWorkerActiveFn: () => boolean): void {
 
     if (headerTarget?.parentElement) {
       btn.classList.remove("mwi-lite-floating");
-      if (btn.parentElement !== headerTarget.parentElement) {
+      if (btn.parentElement !== headerTarget.parentElement || btn.previousElementSibling !== headerTarget) {
         headerTarget.parentElement.insertBefore(btn, headerTarget.nextSibling);
       }
     } else if (!btn.isConnected) {

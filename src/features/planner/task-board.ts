@@ -736,7 +736,9 @@ export function createTaskBoardModule(): FeatureModule {
   };
 
   const syncClaimNextButton = (cards?: Element[]) => {
-    const btn = ctx ? findTaskPanelElement<HTMLButtonElement>(ctx, ".mwi-lite-task-claim-next") : null;
+    const btn = ctx
+      ? (ctx.domScheduler.getActiveRouteElement() || document).querySelector<HTMLButtonElement>(".mwi-lite-task-claim-next")
+      : null;
     if (!ctx || !btn) return;
     const title = ctx.i18n.t("领取下一个已完成任务的积分奖励（每次点击领取 1 个）", "Claim reward from the next completed task (1 click = 1 claim)");
     let readyCount = 0, pendingCount = 0;

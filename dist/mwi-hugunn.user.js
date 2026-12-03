@@ -2,7 +2,7 @@
 // @name         MWI · Hugunn
 // @name:zh-CN   MWI · Hugunn
 // @namespace    https://milkywayidle.com/mwi-hugunn
-// @version      1.8.1
+// @version      1.8.2
 // @description  Tired of reinstalling a pile of laggy, mismatched scripts on every device? Fast! Lightweight! One script is all you need—come fight me if it's not! 15-in-1 MWI suite, zero deps & 100% read-only.
 // @description:zh-CN 受够了换设备就重装一堆卡顿又杂乱的脚本？快速！轻量！一个就够！不好用你来打我！15合1 MWI 聚合插件（市场/规划/迷宫/战斗），零依赖纯只读。
 // @author       adudu
@@ -1972,7 +1972,7 @@
   }
 
   // src/core/version.ts
-  var HUGUNN_VERSION = true ? "1.8.1" : "dev";
+  var HUGUNN_VERSION = true ? "1.8.2" : "dev";
 
   // src/core/settings-ui.ts
   var SETTINGS_BTN_ID = "mwi-lite-settings-btn";
@@ -2066,8 +2066,10 @@
     const ensureButton = () => {
       if (!document.body) return;
       let btn = document.getElementById(SETTINGS_BTN_ID);
-      if (btn && btn.isConnected && !btn.classList.contains("mwi-lite-floating")) return;
-      const headerTarget = document.querySelector('[class*="Header_totalLevel"], [class*="Header_info"], [class*="Header_header"]');
+      if (btn && btn.isConnected && !btn.classList.contains("mwi-lite-floating") && btn.previousElementSibling?.matches('[class*="Header_totalLevel"]')) {
+        return;
+      }
+      const headerTarget = document.querySelector('[class*="Header_totalLevel"]') || document.querySelector('[class*="Header_info"]') || document.querySelector('[class*="Header_header"]');
       if (!btn) {
         btn = createEl("button", {
           id: SETTINGS_BTN_ID,
@@ -2081,7 +2083,7 @@
       }
       if (headerTarget?.parentElement) {
         btn.classList.remove("mwi-lite-floating");
-        if (btn.parentElement !== headerTarget.parentElement) {
+        if (btn.parentElement !== headerTarget.parentElement || btn.previousElementSibling !== headerTarget) {
           headerTarget.parentElement.insertBefore(btn, headerTarget.nextSibling);
         }
       } else if (!btn.isConnected) {
@@ -3845,7 +3847,7 @@
         return;
       }
       const routeEl = ctx.domScheduler.getActiveRouteElement();
-      const combatPanel = (routeEl && /BattlePanel_|CombatPanel_/.test(routeEl.className) ? routeEl : null) || document.querySelector('[class*="BattlePanel_"], [class*="CombatPanel_"]');
+      const combatPanel = (routeEl && /BattlePanel_/.test(routeEl.className) ? routeEl : null) || document.querySelector('[class*="BattlePanel_"]') || (routeEl && /CombatPanel_/.test(routeEl.className) ? routeEl : null) || document.querySelector('[class*="CombatPanel_"]');
       if (!combatPanel) {
         removeLootBar();
         return;
@@ -4097,7 +4099,7 @@
           "data-mwi-lite": "1",
           textContent: `🛡 ${ctx.i18n.t("战斗评分", "Combat Score")}: ${s.total.toFixed(1)}M (${ctx.i18n.t("房", "H")} ${s.house.toFixed(1)} + ${ctx.i18n.t("技", "A")} ${s.ability.toFixed(1)} + ${ctx.i18n.t("装", "G")} ${s.gear.toFixed(1)})`
         });
-        const header = panel.querySelector('[class*="Profile_characterName"], [class*="Profile_header"]') || panel.firstElementChild;
+        const header = panel.querySelector('[class*="Profile_characterName"]') || panel.querySelector('[class*="Profile_header"]') || panel.firstElementChild;
         header?.parentElement?.insertBefore(badge, header.nextSibling);
       });
     };
@@ -4789,7 +4791,8 @@
     };
     const ensurePanelAndEntry = () => {
       if (!ctx || !settings) return;
-      const host = labRoot().querySelector('[class*="LabyrinthPanel_gridContainer"], [class*="LabyrinthPanel_labyrinthTab"]');
+      const root = labRoot();
+      const host = root.querySelector('[class*="LabyrinthPanel_gridContainer"]') || root.querySelector('[class*="LabyrinthPanel_labyrinthTab"]');
       if (!host) {
         entryBtn?.remove();
         if (panelEl) panelEl.style.display = "none";
@@ -10200,7 +10203,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
     };
     const decorateTooltip = (tooltip) => {
       if (!ctx || tooltip.querySelector(".mwi-lite-tooltip-box")) return;
-      const nameEl = tooltip.querySelector('[class*="ItemTooltipText_name"], [class*="Collection_name"]');
+      const nameEl = tooltip.querySelector('[class*="ItemTooltipText_name"]') || tooltip.querySelector('[class*="Collection_name"]');
       if (!nameEl) return;
       const rawName = (nameEl.textContent || "").trim();
       const enhMatch = rawName.match(/\s+\+(\d+)$/);
@@ -10220,7 +10223,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
       }
       if (ev && ev > 0) lines.push(`<div class="ev">${ctx.i18n.t("期望开箱价值 (税后)", "Expected Value (after tax)")}: <b>${formatCompactCoins(ev)}</b></div>`);
       if (tokenBest) lines.push(`<div class="token">${ctx.i18n.t("最优兑换", "Best Exchange")}: ${escapeHtml(tokenBest.bestName)} (<b>${formatCompactCoins(tokenBest.goldPerToken)}</b>/币)</div>`);
-      const host = tooltip.querySelector('[class*="ItemTooltipText_itemTooltipText"], [class*="Collection_tooltipContent"]') || nameEl.parentElement;
+      const host = tooltip.querySelector('[class*="ItemTooltipText_itemTooltipText"]') || tooltip.querySelector('[class*="Collection_tooltipContent"]') || nameEl.parentElement;
       host?.appendChild(createEl("div", { className: "mwi-lite-tooltip-box", "data-mwi-lite": "1", innerHTML: lines.join("") }));
     };
     return {
@@ -14962,7 +14965,7 @@ ${PANEL_SEL} [class*="MarketplacePanel_listingCount__"]{margin-right:auto!import
       }
     };
     const syncClaimNextButton = (cards) => {
-      const btn = ctx ? findTaskPanelElement(ctx, ".mwi-lite-task-claim-next") : null;
+      const btn = ctx ? (ctx.domScheduler.getActiveRouteElement() || document).querySelector(".mwi-lite-task-claim-next") : null;
       if (!ctx || !btn) return;
       const title = ctx.i18n.t("领取下一个已完成任务的积分奖励（每次点击领取 1 个）", "Claim reward from the next completed task (1 click = 1 claim)");
       let readyCount = 0, pendingCount = 0;

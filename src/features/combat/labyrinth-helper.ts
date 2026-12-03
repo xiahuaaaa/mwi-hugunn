@@ -382,7 +382,10 @@ export function createLabyrinthHelperModule(): FeatureModule {
 
   const ensurePanelAndEntry = () => {
     if (!ctx || !settings) return;
-    const host = labRoot().querySelector<HTMLElement>('[class*="LabyrinthPanel_gridContainer"], [class*="LabyrinthPanel_labyrinthTab"]');
+    const root = labRoot();
+    const host =
+      root.querySelector<HTMLElement>('[class*="LabyrinthPanel_gridContainer"]') ||
+      root.querySelector<HTMLElement>('[class*="LabyrinthPanel_labyrinthTab"]');
     if (!host) { entryBtn?.remove(); if (panelEl) panelEl.style.display = "none"; return; }
 
     if (!entryBtn) {

@@ -66,7 +66,9 @@ export function createTooltipEvModule(): FeatureModule {
 
   const decorateTooltip = (tooltip: Element) => {
     if (!ctx || tooltip.querySelector(".mwi-lite-tooltip-box")) return;
-    const nameEl = tooltip.querySelector('[class*="ItemTooltipText_name"], [class*="Collection_name"]');
+    const nameEl =
+      tooltip.querySelector('[class*="ItemTooltipText_name"]') ||
+      tooltip.querySelector('[class*="Collection_name"]');
     if (!nameEl) return;
     const rawName = (nameEl.textContent || "").trim();
     const enhMatch = rawName.match(/\s+\+(\d+)$/);
@@ -88,7 +90,10 @@ export function createTooltipEvModule(): FeatureModule {
     }
     if (ev && ev > 0) lines.push(`<div class="ev">${ctx.i18n.t("期望开箱价值 (税后)", "Expected Value (after tax)")}: <b>${formatCompactCoins(ev)}</b></div>`);
     if (tokenBest) lines.push(`<div class="token">${ctx.i18n.t("最优兑换", "Best Exchange")}: ${escapeHtml(tokenBest.bestName)} (<b>${formatCompactCoins(tokenBest.goldPerToken)}</b>/币)</div>`);
-    const host = tooltip.querySelector('[class*="ItemTooltipText_itemTooltipText"], [class*="Collection_tooltipContent"]') || nameEl.parentElement;
+    const host =
+      tooltip.querySelector('[class*="ItemTooltipText_itemTooltipText"]') ||
+      tooltip.querySelector('[class*="Collection_tooltipContent"]') ||
+      nameEl.parentElement;
     host?.appendChild(createEl("div", { className: "mwi-lite-tooltip-box", "data-mwi-lite": "1", innerHTML: lines.join("") }));
   };
 

@@ -308,8 +308,10 @@ export function createCombatLightTrackerModule(): FeatureModule {
     if (!isCombatRoute) { removeLootBar(); return; }
     const routeEl = ctx.domScheduler.getActiveRouteElement();
     const combatPanel =
-      (routeEl && /BattlePanel_|CombatPanel_/.test(routeEl.className) ? routeEl : null) ||
-      document.querySelector('[class*="BattlePanel_"], [class*="CombatPanel_"]');
+      (routeEl && /BattlePanel_/.test(routeEl.className) ? routeEl : null) ||
+      document.querySelector('[class*="BattlePanel_"]') ||
+      (routeEl && /CombatPanel_/.test(routeEl.className) ? routeEl : null) ||
+      document.querySelector('[class*="CombatPanel_"]');
     if (!combatPanel) { removeLootBar(); return; }
 
     const { primary } = computeSessionAnalyses();
@@ -545,7 +547,10 @@ export function createCombatScoreModule(): FeatureModule {
         className: `mwi-px-card ${SCORE_BADGE_CLASS}`, "data-mwi-lite": "1",
         textContent: `🛡 ${ctx!.i18n.t("战斗评分", "Combat Score")}: ${s.total.toFixed(1)}M (${ctx!.i18n.t("房", "H")} ${s.house.toFixed(1)} + ${ctx!.i18n.t("技", "A")} ${s.ability.toFixed(1)} + ${ctx!.i18n.t("装", "G")} ${s.gear.toFixed(1)})`,
       });
-      const header = panel.querySelector('[class*="Profile_characterName"], [class*="Profile_header"]') || panel.firstElementChild;
+      const header =
+        panel.querySelector('[class*="Profile_characterName"]') ||
+        panel.querySelector('[class*="Profile_header"]') ||
+        panel.firstElementChild;
       header?.parentElement?.insertBefore(badge, header.nextSibling);
     });
   };
