@@ -2,7 +2,7 @@
 // @name         MWI · Hugunn
 // @name:zh-CN   MWI · Hugunn
 // @namespace    https://milkywayidle.com/mwi-hugunn
-// @version      1.8.0
+// @version      1.8.1
 // @description  Tired of reinstalling a pile of laggy, mismatched scripts on every device? Fast! Lightweight! One script is all you need—come fight me if it's not! 15-in-1 MWI suite, zero deps & 100% read-only.
 // @description:zh-CN 受够了换设备就重装一堆卡顿又杂乱的脚本？快速！轻量！一个就够！不好用你来打我！15合1 MWI 聚合插件（市场/规划/迷宫/战斗），零依赖纯只读。
 // @author       adudu
@@ -67,10 +67,16 @@
     if (h.closest(HIDDEN_ANCESTOR_SEL)) return false;
     return h.offsetParent !== null;
   }
+  var cachedFiberKey = null;
   function findReactFiber(el) {
     if (!el) return null;
-    for (const k of Object.keys(el)) {
-      if (k.startsWith("__reactFiber$") || k.startsWith("__reactInternalInstance$") || k.startsWith("__reactContainer$")) {
+    if (cachedFiberKey) {
+      const hit = el[cachedFiberKey];
+      if (hit) return hit;
+    }
+    for (const k of Reflect.ownKeys(el)) {
+      if (typeof k === "string" && (k.startsWith("__reactFiber$") || k.startsWith("__reactInternalInstance$") || k.startsWith("__reactContainer$"))) {
+        cachedFiberKey = k;
         return el[k];
       }
     }
@@ -1010,7 +1016,7 @@
         if (this.cachedCore && this.cachedCoreEl?.isConnected) return this.cachedCore;
         if (this.lastCoreMissTs > 0 && Date.now() - this.lastCoreMissTs < 500) return null;
       }
-      const el = document.querySelector('[class^="GamePage_gamePage"], [class*="GamePage_gamePage"], [class^="GamePage"]');
+      const el = document.querySelector('[class^="GamePage_gamePage"]') || document.querySelector('[class*="GamePage_gamePage"]') || document.querySelector('[class^="GamePage"]');
       if (!el) {
         this.lastCoreMissTs = Date.now();
         return null;
@@ -1966,7 +1972,7 @@
   }
 
   // src/core/version.ts
-  var HUGUNN_VERSION = true ? "1.8.0" : "dev";
+  var HUGUNN_VERSION = true ? "1.8.1" : "dev";
 
   // src/core/settings-ui.ts
   var SETTINGS_BTN_ID = "mwi-lite-settings-btn";
@@ -5894,10 +5900,18 @@
     function isLikelyGameState(state) {
       return Boolean(state && typeof state === "object" && (Object.hasOwn(state, "characterLabyrinth") || Object.hasOwn(state, "combatUnit") || Object.hasOwn(state, "gameConn")));
     }
+    let cachedFiberKey2 = null;
     function findFiber(elNode) {
       if (!elNode) return null;
-      const k = Object.keys(elNode).find((key) => key.startsWith("__reactFiber$"));
-      return k ? elNode[k] : null;
+      if (cachedFiberKey2 && elNode[cachedFiberKey2]) return elNode[cachedFiberKey2];
+      const k = Reflect.ownKeys(elNode).find(
+        (key) => typeof key === "string" && (key.startsWith("__reactFiber$") || key.startsWith("__reactInternalInstance$"))
+      );
+      if (k) {
+        cachedFiberKey2 = k;
+        return elNode[k];
+      }
+      return null;
     }
     function getGameState() {
       if (!cachedGamePageEl || !cachedGamePageEl.isConnected) {
@@ -11913,6 +11927,12 @@ ${PANEL_SEL} [class*="MarketplacePanel_listingCount__"]{margin-right:auto!import
       const fn = core?.handleGoToMarketplace || core?.goToMarketplace || core?.openMarketplace;
       if (typeof fn === "function") {
         fn.call(core, itemHrid, level);
+        return true;
+      }
+      const panel = findVisibleMarketPanel(ctx);
+      const host = panel ? findMarketplaceHost(panel) : null;
+      if (host) {
+        host.handleViewOrderBook(itemHrid, level);
         return true;
       }
       return false;

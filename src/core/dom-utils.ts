@@ -21,10 +21,21 @@ export function isFastVisible(el: Element | null): el is HTMLElement {
   return h.offsetParent !== null;
 }
 
+let cachedFiberKey: string | null = null;
+
+// MWI monkey-patches Object.keys and Object.getOwnPropertyNames on Elements to strip "__react*"; Reflect.ownKeys stays native.
 export function findReactFiber(el: Element | null): any | null {
   if (!el) return null;
-  for (const k of Object.keys(el)) {
-    if (k.startsWith("__reactFiber$") || k.startsWith("__reactInternalInstance$") || k.startsWith("__reactContainer$")) {
+  if (cachedFiberKey) {
+    const hit = (el as any)[cachedFiberKey];
+    if (hit) return hit;
+  }
+  for (const k of Reflect.ownKeys(el)) {
+    if (
+      typeof k === "string" &&
+      (k.startsWith("__reactFiber$") || k.startsWith("__reactInternalInstance$") || k.startsWith("__reactContainer$"))
+    ) {
+      cachedFiberKey = k;
       return (el as any)[k];
     }
   }

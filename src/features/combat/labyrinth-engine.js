@@ -859,10 +859,20 @@ export function createLabyrinthEngine(adapters) {
     ));
   }
 
+  let cachedFiberKey = null;
+
+  // MWI strips "__react*" from Object.keys and Object.getOwnPropertyNames on Elements; Reflect.ownKeys stays native.
   function findFiber(elNode) {
     if (!elNode) return null;
-    const k = Object.keys(elNode).find((key) => key.startsWith("__reactFiber$"));
-    return k ? elNode[k] : null;
+    if (cachedFiberKey && elNode[cachedFiberKey]) return elNode[cachedFiberKey];
+    const k = Reflect.ownKeys(elNode).find(
+      (key) => typeof key === "string" && (key.startsWith("__reactFiber$") || key.startsWith("__reactInternalInstance$"))
+    );
+    if (k) {
+      cachedFiberKey = k;
+      return elNode[k];
+    }
+    return null;
   }
 
   function getGameState() {

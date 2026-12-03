@@ -72,6 +72,12 @@ export function createMarketShortcutsModule(): FeatureModule {
       fn.call(core, itemHrid, level);
       return true;
     }
+    const panel = findVisibleMarketPanel(ctx);
+    const host = panel ? findMarketplaceHost(panel) : null;
+    if (host) {
+      host.handleViewOrderBook(itemHrid, level);
+      return true;
+    }
     return false;
   };
 

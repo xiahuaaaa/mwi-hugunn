@@ -481,7 +481,10 @@ class InMemoryGameData implements GameDataAPI {
       if (this.cachedCore && this.cachedCoreEl?.isConnected) return this.cachedCore;
       if (this.lastCoreMissTs > 0 && Date.now() - this.lastCoreMissTs < 500) return null;
     }
-    const el = document.querySelector('[class^="GamePage_gamePage"], [class*="GamePage_gamePage"], [class^="GamePage"]');
+    const el =
+      document.querySelector('[class^="GamePage_gamePage"]') ||
+      document.querySelector('[class*="GamePage_gamePage"]') ||
+      document.querySelector('[class^="GamePage"]');
     if (!el) {
       this.lastCoreMissTs = Date.now();
       return null;
