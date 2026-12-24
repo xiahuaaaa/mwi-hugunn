@@ -7,6 +7,7 @@ import {
 } from "./combat-light";
 import { createLabyrinthHelperModule } from "./labyrinth-helper";
 import { createLabyrinthRateModule, isLabyrinthWorkerActive } from "./labyrinth-rate";
+import { createCombatSimExportModule, runShykaiSimulatorAutoImport } from "./sim-export";
 
 export const combatModules: FeatureModule[] = [
   createLabyrinthRateModule(),
@@ -15,6 +16,7 @@ export const combatModules: FeatureModule[] = [
   createChestLuckModule(),
   createLoadoutBadgeModule(),
   createCombatScoreModule(),
+  createCombatSimExportModule(),
 ];
 
-export { isLabyrinthWorkerActive };
+export { isLabyrinthWorkerActive, runShykaiSimulatorAutoImport };
