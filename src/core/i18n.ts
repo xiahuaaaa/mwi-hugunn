@@ -1,6 +1,20 @@
 import { gameData } from "./game-data";
 import type { I18nAPI } from "./types";
 
+export const FALLBACK_MONSTER_NAMES_ZH: Readonly<Record<string, string>> = {
+  "/monsters/frostfire_dragon": "冰火龙",
+  "/monsters/ice_fire_dragon": "冰火龙",
+  "/monsters/evergreen_dragon": "常青龙",
+  "/monsters/sky_dragon": "天空龙",
+  "/monsters/ancient_dragon": "远古巨龙",
+  "/monsters/pegasus": "飞马座",
+  "/monsters/gemini": "双子座",
+  "/monsters/leo": "狮子座",
+  "/monsters/taurus": "金牛座",
+  "/monsters/draco": "天龙座",
+  "/monsters/orion": "猎户座",
+};
+
 class LiteI18n implements I18nAPI {
   private reverseItemMap: Map<string, string> | null = null;
   private reverseSourceRef: unknown = null;
@@ -24,9 +38,17 @@ class LiteI18n implements I18nAPI {
   getName = (hrid: string, category: string): string => {
     if (!hrid) return "";
     const core = gameData.getReactGameCore();
-    const lang = core?.language || this.getLang();
-    const val = core?.props?.i18n?.options?.resources?.[lang]?.translation?.[category]?.[hrid];
-    return typeof val === "string" ? val : "";
+    const i18nObj = core?.props?.i18n;
+    const rawLang = i18nObj?.language || core?.language || this.getLang();
+    const langs = Array.from(new Set([rawLang, typeof rawLang === "string" ? rawLang.split("-")[0] : "", this.getLang()].filter(Boolean) as string[]));
+    for (const resources of [i18nObj?.store?.data, i18nObj?.options?.resources]) {
+      if (!resources) continue;
+      for (const lang of langs) {
+        const val = resources[lang]?.translation?.[category]?.[hrid];
+        if (typeof val === "string" && val) return val;
+      }
+    }
+    return "";
   };
 
   private resolve = (hrid: string, cat: string, mapKey: string, prefix: string): string =>
@@ -39,6 +61,7 @@ class LiteI18n implements I18nAPI {
   getSkillName = (h: string): string => this.resolve(h, "skillNames", "skillDetailMap", "/skills/");
   getMonsterName = (h: string): string =>
     this.getName(h, "monsterNames") ||
+    (this.isZh() ? FALLBACK_MONSTER_NAMES_ZH[h] : "") ||
     gameData.getClientData()?.combatMonsterDetailMap?.[h]?.name ||
     gameData.getClientData()?.monsterDetailMap?.[h]?.name ||
     h.replace("/monsters/", "").replace(/_/g, " ");

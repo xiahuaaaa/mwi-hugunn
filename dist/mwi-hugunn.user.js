@@ -1354,6 +1354,19 @@
   var gameData = new InMemoryGameData();
 
   // src/core/i18n.ts
+  var FALLBACK_MONSTER_NAMES_ZH = {
+    "/monsters/frostfire_dragon": "冰火龙",
+    "/monsters/ice_fire_dragon": "冰火龙",
+    "/monsters/evergreen_dragon": "常青龙",
+    "/monsters/sky_dragon": "天空龙",
+    "/monsters/ancient_dragon": "远古巨龙",
+    "/monsters/pegasus": "飞马座",
+    "/monsters/gemini": "双子座",
+    "/monsters/leo": "狮子座",
+    "/monsters/taurus": "金牛座",
+    "/monsters/draco": "天龙座",
+    "/monsters/orion": "猎户座"
+  };
   var LiteI18n = class {
     reverseItemMap = null;
     reverseSourceRef = null;
@@ -1374,15 +1387,23 @@
     getName = (hrid, category) => {
       if (!hrid) return "";
       const core = gameData.getReactGameCore();
-      const lang = core?.language || this.getLang();
-      const val = core?.props?.i18n?.options?.resources?.[lang]?.translation?.[category]?.[hrid];
-      return typeof val === "string" ? val : "";
+      const i18nObj = core?.props?.i18n;
+      const rawLang = i18nObj?.language || core?.language || this.getLang();
+      const langs = Array.from(new Set([rawLang, typeof rawLang === "string" ? rawLang.split("-")[0] : "", this.getLang()].filter(Boolean)));
+      for (const resources of [i18nObj?.store?.data, i18nObj?.options?.resources]) {
+        if (!resources) continue;
+        for (const lang of langs) {
+          const val = resources[lang]?.translation?.[category]?.[hrid];
+          if (typeof val === "string" && val) return val;
+        }
+      }
+      return "";
     };
     resolve = (hrid, cat, mapKey, prefix) => this.getName(hrid, cat) || gameData.getClientData()?.[mapKey]?.[hrid]?.name || hrid.replace(prefix, "").replace(/_/g, " ");
     getItemName = (h) => this.resolve(h, "itemNames", "itemDetailMap", "/items/");
     getActionName = (h) => this.resolve(h, "actionNames", "actionDetailMap", "/actions/");
     getSkillName = (h) => this.resolve(h, "skillNames", "skillDetailMap", "/skills/");
-    getMonsterName = (h) => this.getName(h, "monsterNames") || gameData.getClientData()?.combatMonsterDetailMap?.[h]?.name || gameData.getClientData()?.monsterDetailMap?.[h]?.name || h.replace("/monsters/", "").replace(/_/g, " ");
+    getMonsterName = (h) => this.getName(h, "monsterNames") || (this.isZh() ? FALLBACK_MONSTER_NAMES_ZH[h] : "") || gameData.getClientData()?.combatMonsterDetailMap?.[h]?.name || gameData.getClientData()?.monsterDetailMap?.[h]?.name || h.replace("/monsters/", "").replace(/_/g, " ");
     getHouseRoomName = (h) => this.resolve(h, "houseRoomNames", "houseRoomDetailMap", "/house_rooms/");
     getItemHridByName = (name) => {
       const target = name.trim().toLowerCase();
@@ -16636,6 +16657,66 @@ ${PANEL_SEL} [class*="MarketplacePanel_listingCount__"]{margin-right:auto!import
     }
     return { spriteType: "actions", symbolId: key };
   }
+  function resolveMonsterHridFromText(taskTarget, clientData, monsterNameToHrid, getMonsterName) {
+    const clean = taskTarget.replace(/Z\d+$/i, "").trim().toLowerCase();
+    if (!clean) return null;
+    const mapped = monsterNameToHrid?.get(clean);
+    if (mapped) return mapped;
+    const monsterMap = clientData?.combatMonsterDetailMap || clientData?.monsterDetailMap || {};
+    for (const [id, detail] of Object.entries(monsterMap)) {
+      const eng = typeof detail?.name === "string" ? detail.name.trim().toLowerCase() : "";
+      if (eng && eng === clean) return id;
+      if (getMonsterName) {
+        const loc = getMonsterName(id).trim().toLowerCase();
+        if (loc && loc === clean) return id;
+      }
+      const zhFallback = FALLBACK_MONSTER_NAMES_ZH[id]?.trim().toLowerCase();
+      if (zhFallback && zhFallback === clean) return id;
+    }
+    for (const [id, zhName] of Object.entries(FALLBACK_MONSTER_NAMES_ZH)) {
+      if (zhName.trim().toLowerCase() === clean) return id;
+    }
+    return null;
+  }
+  function resolveTaskCardIcon(input) {
+    const {
+      isCombat,
+      taskTarget,
+      quest,
+      clientData,
+      monsterZoneOrder,
+      monsterNameToHrid,
+      getMonsterName,
+      resolveMonsterHrid,
+      resolveActionHrid
+    } = input;
+    const fiberMonsterHrid = typeof quest?.monsterHrid === "string" ? quest.monsterHrid.trim() : "";
+    if (fiberMonsterHrid) {
+      const symbolId = fiberMonsterHrid.split("/").pop() || "";
+      if (symbolId) {
+        return {
+          spriteType: "monsters",
+          symbolId,
+          monsterSortIndex: monsterZoneOrder?.get(fiberMonsterHrid) ?? 999999999
+        };
+      }
+    }
+    if (isCombat) {
+      const mHrid = resolveMonsterHrid?.(taskTarget) ?? resolveMonsterHridFromText(taskTarget, clientData, monsterNameToHrid, getMonsterName);
+      if (!mHrid) return null;
+      const symbolId = mHrid.split("/").pop() || "";
+      return symbolId ? {
+        spriteType: "monsters",
+        symbolId,
+        monsterSortIndex: monsterZoneOrder?.get(mHrid) ?? 999999999
+      } : null;
+    }
+    const fiberActionHrid = typeof quest?.actionHrid === "string" ? quest.actionHrid.trim() : "";
+    const aHrid = (fiberActionHrid && !fiberActionHrid.startsWith("/actions/combat/") ? fiberActionHrid : null) || resolveActionHrid?.(taskTarget) || null;
+    if (!aHrid) return null;
+    const sprite = resolveActionIconSprite(aHrid, clientData);
+    return sprite.symbolId ? { ...sprite, monsterSortIndex: 0 } : null;
+  }
   function collectBossMonsterHrids(clientData) {
     const bossSet = /* @__PURE__ */ new Set();
     for (const detail of Object.values(clientData?.actionDetailMap || {})) {
@@ -16757,6 +16838,7 @@ ${PANEL_SEL} [class*="MarketplacePanel_listingCount__"]{margin-right:auto!import
     let pendingUnreadReveal = null;
     const spriteUrls = {};
     let manifestFetching = null;
+    let manifestDone = false, manifestNextRetryTs = 0;
     let actionNameToHrid = null, monsterNameToHrid = null;
     let monsterZoneOrder = null, bossMonsterHrids = null;
     let clientLookupBuilt = false, i18nLookupBuilt = false;
@@ -16780,19 +16862,29 @@ ${PANEL_SEL} [class*="MarketplacePanel_listingCount__"]{margin-right:auto!import
       actionNameToHrid ||= /* @__PURE__ */ new Map();
       monsterNameToHrid ||= /* @__PURE__ */ new Map();
       if (!i18nLookupBuilt) {
-        const resources = ctx.gameData.getReactGameCore()?.props?.i18n?.options?.resources;
-        if (resources) {
-          for (const bundle of Object.values(resources)) {
-            const tr = bundle?.translation;
-            for (const [h, n] of Object.entries(tr?.actionNames || {})) if (typeof n === "string" && n.trim()) actionNameToHrid.set(n.trim().toLowerCase(), h);
-            for (const [h, n] of Object.entries(tr?.monsterNames || {})) if (typeof n === "string" && n.trim()) monsterNameToHrid.set(n.trim().toLowerCase(), h);
+        const i18nObj = ctx.gameData.getReactGameCore()?.props?.i18n;
+        const resourceSets = [i18nObj?.options?.resources, i18nObj?.store?.data].filter(Boolean);
+        if (resourceSets.length) {
+          for (const resources of resourceSets) {
+            for (const bundle of Object.values(resources)) {
+              const tr = bundle?.translation;
+              for (const [h, n] of Object.entries(tr?.actionNames || {})) if (typeof n === "string" && n.trim()) actionNameToHrid.set(n.trim().toLowerCase(), h);
+              for (const [h, n] of Object.entries(tr?.monsterNames || {})) if (typeof n === "string" && n.trim()) monsterNameToHrid.set(n.trim().toLowerCase(), h);
+            }
           }
           i18nLookupBuilt = true;
         }
       }
       if (!clientLookupBuilt) {
         for (const [h, d] of Object.entries(cd.actionDetailMap || {})) if (typeof d?.name === "string" && d.name.trim()) actionNameToHrid.set(d.name.trim().toLowerCase(), h);
-        for (const [h, d] of Object.entries(cd.combatMonsterDetailMap || cd.monsterDetailMap || {})) if (typeof d?.name === "string" && d.name.trim()) monsterNameToHrid.set(d.name.trim().toLowerCase(), h);
+        const monsterMap = cd.combatMonsterDetailMap || cd.monsterDetailMap || {};
+        for (const [h, d] of Object.entries(monsterMap)) if (typeof d?.name === "string" && d.name.trim()) monsterNameToHrid.set(d.name.trim().toLowerCase(), h);
+        for (const [h, zhName] of Object.entries(FALLBACK_MONSTER_NAMES_ZH)) {
+          const key = zhName.trim().toLowerCase();
+          if (!key) continue;
+          const existing = monsterNameToHrid.get(key);
+          if (!existing || monsterMap[h] && !monsterMap[existing]) monsterNameToHrid.set(key, h);
+        }
         monsterZoneOrder = buildMonsterZoneOrderMap(cd);
         bossMonsterHrids = collectBossMonsterHrids(cd);
         clientLookupBuilt = true;
@@ -16808,19 +16900,35 @@ ${PANEL_SEL} [class*="MarketplacePanel_listingCount__"]{margin-right:auto!import
     };
     const ensureManifestSprites = () => {
       detectDomSprites();
-      if (spriteUrls.items && spriteUrls.actions && spriteUrls.monsters || manifestFetching) return;
+      if (spriteUrls.items && spriteUrls.actions && spriteUrls.monsters || manifestFetching || manifestDone || Date.now() < manifestNextRetryTs) return;
       manifestFetching = (async () => {
         try {
           const res = await fetch("/asset-manifest.json");
-          if (!res.ok) return;
+          if (!res.ok) {
+            manifestNextRetryTs = Date.now() + 5e3;
+            return;
+          }
           const manifest = await res.json();
+          let updated = false;
           for (const [k, val] of Object.entries(manifest?.files || manifest || {})) {
             if (typeof val !== "string" || !val.endsWith(".svg")) continue;
-            if (!spriteUrls.items && k.includes("items_sprite")) spriteUrls.items = val;
-            else if (!spriteUrls.actions && k.includes("actions_sprite")) spriteUrls.actions = val;
-            else if (!spriteUrls.monsters && k.includes("combat_monsters_sprite")) spriteUrls.monsters = val;
+            if (!spriteUrls.items && (k.includes("items_sprite") || val.includes("items_sprite"))) {
+              spriteUrls.items = val;
+              updated = true;
+            } else if (!spriteUrls.actions && (k.includes("actions_sprite") || val.includes("actions_sprite"))) {
+              spriteUrls.actions = val;
+              updated = true;
+            } else if (!spriteUrls.monsters && (k.includes("combat_monsters_sprite") || val.includes("combat_monsters_sprite"))) {
+              spriteUrls.monsters = val;
+              updated = true;
+            }
           }
+          manifestDone = true;
+          if (updated && !destroyed) ctx?.domScheduler.scheduleRun(false);
         } catch {
+          manifestNextRetryTs = Date.now() + 5e3;
+        } finally {
+          manifestFetching = null;
         }
       })();
     };
@@ -16837,16 +16945,8 @@ ${PANEL_SEL} [class*="MarketplacePanel_listingCount__"]{margin-right:auto!import
     };
     const resolveMonsterHridByTarget = (taskTarget, cd) => {
       const clean = taskTarget.replace(/Z\d+$/i, "").trim().toLowerCase();
-      let hrid = monsterNameToHrid?.get(clean) || null;
-      if (!hrid && ctx) {
-        for (const id of Object.keys(cd?.combatMonsterDetailMap || cd?.monsterDetailMap || {})) {
-          const loc = ctx.i18n.getMonsterName(id).trim().toLowerCase();
-          if (loc && loc === clean) {
-            monsterNameToHrid?.set(loc, hrid = id);
-            break;
-          }
-        }
-      }
+      let hrid = resolveMonsterHridFromText(taskTarget, cd, monsterNameToHrid, ctx?.i18n.getMonsterName);
+      if (hrid && clean) monsterNameToHrid?.set(clean, hrid);
       if (!hrid && ctx) hrid = ctx.gameData.getCharacterQuests().find((it) => it?.monsterHrid && taskTarget.includes(ctx.i18n.getMonsterName(it.monsterHrid)))?.monsterHrid || null;
       return hrid;
     };
@@ -16864,20 +16964,28 @@ ${PANEL_SEL} [class*="MarketplacePanel_listingCount__"]{margin-right:auto!import
       }
       return hrid;
     };
-    const resolveIconForCard = (parsed) => {
+    const resolveQuestForCard = (card, fiberQuest, questById) => {
+      const fq = fiberQuest !== void 0 ? fiberQuest : readQuestFromCardFiber(card);
+      if (!fq) return null;
+      if (fq.monsterHrid || fq.actionHrid) return fq;
+      if (fq.id != null && questById) return questById.get(String(fq.id)) ?? fq;
+      return fq;
+    };
+    const resolveIconForCard = (parsed, quest) => {
       if (!ctx) return null;
       ensureLookupMaps();
       const cd = ctx.gameData.getClientData();
-      if (!cd) return null;
-      if (parsed.isCombat) {
-        const mHrid = resolveMonsterHridByTarget(parsed.taskTarget, cd);
-        return mHrid ? { spriteType: "monsters", symbolId: mHrid.split("/").pop() || "", monsterSortIndex: monsterZoneOrder?.get(mHrid) ?? 999999999 } : null;
-      }
-      const aHrid = resolveActionHridByTarget(parsed.taskTarget, cd);
-      if (!aHrid) return null;
-      return { ...resolveActionIconSprite(aHrid, cd), monsterSortIndex: 0 };
+      return resolveTaskCardIcon({
+        isCombat: parsed.isCombat,
+        taskTarget: parsed.taskTarget,
+        quest,
+        clientData: cd,
+        monsterZoneOrder,
+        resolveMonsterHrid: (target) => resolveMonsterHridByTarget(target, cd),
+        resolveActionHrid: (target) => cd ? resolveActionHridByTarget(target, cd) : null
+      });
     };
-    const renderTaskIcons = (cards) => {
+    const renderTaskIcons = (cards, fiberQuests, questById) => {
       detectDomSprites();
       let needManifest = false;
       for (const card of cards) {
@@ -16885,13 +16993,15 @@ ${PANEL_SEL} [class*="MarketplacePanel_listingCount__"]{margin-right:auto!import
         if (!parsed) continue;
         if (card.getAttribute("data-mwi-task-icon") === parsed.fullText && card.querySelector(".mwi-lite-task-icon")) continue;
         card.querySelector(".mwi-lite-task-icon")?.remove();
-        const resolved = resolveIconForCard(parsed);
+        const quest = resolveQuestForCard(card, fiberQuests ? fiberQuests.get(card) ?? null : void 0, questById);
+        const resolved = resolveIconForCard(parsed, quest);
         if (!resolved?.symbolId) {
-          card.setAttribute("data-mwi-task-icon", parsed.fullText);
+          card.removeAttribute("data-mwi-task-icon");
           continue;
         }
         const spriteUrl = spriteUrls[resolved.spriteType];
         if (!spriteUrl) {
+          card.removeAttribute("data-mwi-task-icon");
           needManifest = true;
           continue;
         }
@@ -16903,12 +17013,9 @@ ${PANEL_SEL} [class*="MarketplacePanel_listingCount__"]{margin-right:auto!import
         parsed.nameEl.insertBefore(wrap, parsed.nameEl.firstChild);
         card.setAttribute("data-mwi-task-icon", parsed.fullText);
       }
-      if (needManifest) {
-        ensureManifestSprites();
-        void manifestFetching?.then(() => ctx?.domScheduler.scheduleRun(false));
-      }
+      if (needManifest) ensureManifestSprites();
     };
-    const renderTaskStockBadges = (cards) => {
+    const renderTaskStockBadges = (cards, fiberQuests, questById) => {
       if (!ctx) return;
       ensureLookupMaps();
       const cd = ctx.gameData.getClientData();
@@ -16916,7 +17023,9 @@ ${PANEL_SEL} [class*="MarketplacePanel_listingCount__"]{margin-right:auto!import
       const invCounts = buildInventoryMap(ctx.gameData.getCharacterItems());
       for (const card of cards) {
         const parsed = parseCard(card);
-        const aHrid = parsed && !parsed.isCombat ? resolveActionHridByTarget(parsed.taskTarget, cd) : null;
+        const quest = parsed && !parsed.isCombat ? resolveQuestForCard(card, fiberQuests ? fiberQuests.get(card) ?? null : void 0, questById) : null;
+        const fiberAction = typeof quest?.actionHrid === "string" && !quest.actionHrid.startsWith("/actions/combat/") ? quest.actionHrid : null;
+        const aHrid = parsed && !parsed.isCombat ? fiberAction || resolveActionHridByTarget(parsed.taskTarget, cd) : null;
         const outputHrids = aHrid ? resolveActionOutputHrids(aHrid, cd) : [];
         if (!parsed || !outputHrids.length) {
           card.querySelector(".mwi-lite-task-stock-group, .mwi-lite-task-stock")?.remove();
@@ -17069,8 +17178,10 @@ ${PANEL_SEL} [class*="MarketplacePanel_listingCount__"]{margin-right:auto!import
         card.setAttribute("data-mwi-task-queued-sig", sig);
       }
     };
-    const buildCardSortKey = (card, idx) => {
-      const parsed = parseCard(card), resolved = parsed ? resolveIconForCard(parsed) : null;
+    const buildCardSortKey = (card, idx, fiberQuests, questById) => {
+      const parsed = parseCard(card);
+      const quest = parsed ? resolveQuestForCard(card, fiberQuests ? fiberQuests.get(card) ?? null : void 0, questById) : null;
+      const resolved = parsed ? resolveIconForCard(parsed, quest) : null;
       return {
         card,
         idx,
@@ -17090,7 +17201,7 @@ ${PANEL_SEL} [class*="MarketplacePanel_listingCount__"]{margin-right:auto!import
       const cmp = a.targetName.localeCompare(b.targetName, "zh-CN");
       return cmp !== 0 ? cmp : preserveIdx ? a.idx - b.idx : 0;
     };
-    const sortTaskCards = (force = false) => {
+    const sortTaskCards = (force = false, fiberQuests, questById) => {
       if (!ctx || !force && !autoSort) return;
       const taskList = getTaskList();
       if (!taskList) return;
@@ -17141,7 +17252,7 @@ ${PANEL_SEL} [class*="MarketplacePanel_listingCount__"]{margin-right:auto!import
       for (let i = 0; i < cards.length; i++) {
         const c = cards[i];
         if (!force && (pinnedUnreadCards.has(c) || pinnedRerollCards.has(c) || expandingRerollCards.has(c))) ordered[i] = c;
-        else unpinned.push(buildCardSortKey(c, i));
+        else unpinned.push(buildCardSortKey(c, i, fiberQuests, questById));
       }
       unpinned.sort((a, b) => compareCardSortKeys(a, b, true));
       let uIdx = 0;
@@ -17590,11 +17701,12 @@ ${PANEL_SEL} [class*="MarketplacePanel_listingCount__"]{margin-right:auto!import
       if (!cards.length) return;
       const fiberQuests = /* @__PURE__ */ new Map();
       for (const card of cards) fiberQuests.set(card, readQuestFromCardFiber(card));
-      renderTaskIcons(cards);
-      renderTaskStockBadges(cards);
+      const questById = buildQuestByIdMap(ctx);
+      renderTaskIcons(cards, fiberQuests, questById);
+      renderTaskStockBadges(cards, fiberQuests, questById);
       renderTaskQueuedIndicators(cards, fiberQuests);
       renderTaskProgressBars(cards, fiberQuests);
-      sortTaskCards(forceSort);
+      sortTaskCards(forceSort, fiberQuests, questById);
       renderTaskQueueButtons(cards);
     };
     return {
@@ -17673,6 +17785,8 @@ ${TASK_INFO_SEL} :has(> .${TASK_PROGRESS_CLASS}){display:flex!important;align-it
         ];
         return () => {
           destroyed = true;
+          manifestDone = false;
+          manifestNextRetryTs = 0;
           isQuickQueueing = false;
           manualSortedActive = false;
           clearTaskPins();

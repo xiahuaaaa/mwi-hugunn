@@ -1,4 +1,5 @@
 import { buildInventoryMap, createEl, findReactFiber, walkReactFiber } from "../../core/dom-utils";
+import { FALLBACK_MONSTER_NAMES_ZH } from "../../core/i18n";
 import type { FeatureModule, KernelContext } from "../../core/types";
 import {
   buildQuestByIdMap, findRealGameElement, findTaskPanelElement, formatActionCount, FREEZE_OVERLAY_ID,
@@ -65,6 +66,18 @@ export interface QuickQueueMergeInput {
 type TaskSortMode = "skill" | "name";
 export type SpriteType = "items" | "actions" | "monsters";
 export interface ActionIconSprite { readonly spriteType: SpriteType; readonly symbolId: string; }
+export interface ResolvedTaskCardIcon extends ActionIconSprite { readonly monsterSortIndex: number; }
+export interface ResolveTaskCardIconInput {
+  readonly isCombat: boolean;
+  readonly taskTarget: string;
+  readonly quest?: TaskQuestLike | null;
+  readonly clientData?: any;
+  readonly monsterZoneOrder?: ReadonlyMap<string, number> | null;
+  readonly monsterNameToHrid?: ReadonlyMap<string, string> | null;
+  readonly getMonsterName?: (hrid: string) => string;
+  readonly resolveMonsterHrid?: (taskTarget: string) => string | null;
+  readonly resolveActionHrid?: (taskTarget: string) => string | null;
+}
 interface TaskSortPref { mode: TaskSortMode; autoSort: boolean; }
 interface ParsedCard { nameEl: Element; fullText: string; skillType: string; taskTarget: string; isCombat: boolean; isCompleted: boolean; }
 interface QueueFeedback { label: string; tone: "ok" | "err"; }
@@ -213,6 +226,85 @@ export function resolveActionIconSprite(actionHrid: string, clientData: any): Ac
   return { spriteType: "actions", symbolId: key };
 }
 
+export function resolveMonsterHridFromText(
+  taskTarget: string,
+  clientData?: any,
+  monsterNameToHrid?: ReadonlyMap<string, string> | null,
+  getMonsterName?: (hrid: string) => string
+): string | null {
+  const clean = taskTarget.replace(/Z\d+$/i, "").trim().toLowerCase();
+  if (!clean) return null;
+  const mapped = monsterNameToHrid?.get(clean);
+  if (mapped) return mapped;
+
+  const monsterMap = clientData?.combatMonsterDetailMap || clientData?.monsterDetailMap || {};
+  for (const [id, detail] of Object.entries<any>(monsterMap)) {
+    const eng = typeof detail?.name === "string" ? detail.name.trim().toLowerCase() : "";
+    if (eng && eng === clean) return id;
+    if (getMonsterName) {
+      const loc = getMonsterName(id).trim().toLowerCase();
+      if (loc && loc === clean) return id;
+    }
+    const zhFallback = FALLBACK_MONSTER_NAMES_ZH[id]?.trim().toLowerCase();
+    if (zhFallback && zhFallback === clean) return id;
+  }
+
+  for (const [id, zhName] of Object.entries(FALLBACK_MONSTER_NAMES_ZH)) {
+    if (zhName.trim().toLowerCase() === clean) return id;
+  }
+  return null;
+}
+
+export function resolveTaskCardIcon(input: ResolveTaskCardIconInput): ResolvedTaskCardIcon | null {
+  const {
+    isCombat,
+    taskTarget,
+    quest,
+    clientData,
+    monsterZoneOrder,
+    monsterNameToHrid,
+    getMonsterName,
+    resolveMonsterHrid,
+    resolveActionHrid,
+  } = input;
+
+  const fiberMonsterHrid = typeof quest?.monsterHrid === "string" ? quest.monsterHrid.trim() : "";
+  if (fiberMonsterHrid) {
+    const symbolId = fiberMonsterHrid.split("/").pop() || "";
+    if (symbolId) {
+      return {
+        spriteType: "monsters",
+        symbolId,
+        monsterSortIndex: monsterZoneOrder?.get(fiberMonsterHrid) ?? 999_999_999,
+      };
+    }
+  }
+
+  if (isCombat) {
+    const mHrid =
+      resolveMonsterHrid?.(taskTarget) ??
+      resolveMonsterHridFromText(taskTarget, clientData, monsterNameToHrid, getMonsterName);
+    if (!mHrid) return null;
+    const symbolId = mHrid.split("/").pop() || "";
+    return symbolId
+      ? {
+          spriteType: "monsters",
+          symbolId,
+          monsterSortIndex: monsterZoneOrder?.get(mHrid) ?? 999_999_999,
+        }
+      : null;
+  }
+
+  const fiberActionHrid = typeof quest?.actionHrid === "string" ? quest.actionHrid.trim() : "";
+  const aHrid =
+    (fiberActionHrid && !fiberActionHrid.startsWith("/actions/combat/") ? fiberActionHrid : null) ||
+    resolveActionHrid?.(taskTarget) ||
+    null;
+  if (!aHrid) return null;
+  const sprite = resolveActionIconSprite(aHrid, clientData);
+  return sprite.symbolId ? { ...sprite, monsterSortIndex: 0 } : null;
+}
+
 export function collectBossMonsterHrids(clientData: any): Set<string> {
   const bossSet = new Set<string>();
   for (const detail of Object.values<any>(clientData?.actionDetailMap || {})) {
@@ -357,6 +449,7 @@ export function createTaskBoardModule(): FeatureModule {
 
   const spriteUrls: Partial<Record<SpriteType, string>> = {};
   let manifestFetching: Promise<void> | null = null;
+  let manifestDone = false, manifestNextRetryTs = 0;
   let actionNameToHrid: Map<string, string> | null = null, monsterNameToHrid: Map<string, string> | null = null;
   let monsterZoneOrder: Map<string, number> | null = null, bossMonsterHrids: Set<string> | null = null;
   let clientLookupBuilt = false, i18nLookupBuilt = false;
@@ -385,19 +478,29 @@ export function createTaskBoardModule(): FeatureModule {
     monsterNameToHrid ||= new Map();
 
     if (!i18nLookupBuilt) {
-      const resources = ctx.gameData.getReactGameCore()?.props?.i18n?.options?.resources;
-      if (resources) {
-        for (const bundle of Object.values<any>(resources)) {
-          const tr = bundle?.translation;
-          for (const [h, n] of Object.entries(tr?.actionNames || {})) if (typeof n === "string" && n.trim()) actionNameToHrid.set(n.trim().toLowerCase(), h);
-          for (const [h, n] of Object.entries(tr?.monsterNames || {})) if (typeof n === "string" && n.trim()) monsterNameToHrid.set(n.trim().toLowerCase(), h);
+      const i18nObj = ctx.gameData.getReactGameCore()?.props?.i18n;
+      const resourceSets = [i18nObj?.options?.resources, i18nObj?.store?.data].filter(Boolean);
+      if (resourceSets.length) {
+        for (const resources of resourceSets) {
+          for (const bundle of Object.values<any>(resources)) {
+            const tr = bundle?.translation;
+            for (const [h, n] of Object.entries(tr?.actionNames || {})) if (typeof n === "string" && n.trim()) actionNameToHrid.set(n.trim().toLowerCase(), h);
+            for (const [h, n] of Object.entries(tr?.monsterNames || {})) if (typeof n === "string" && n.trim()) monsterNameToHrid.set(n.trim().toLowerCase(), h);
+          }
         }
         i18nLookupBuilt = true;
       }
     }
     if (!clientLookupBuilt) {
       for (const [h, d] of Object.entries<any>(cd.actionDetailMap || {})) if (typeof d?.name === "string" && d.name.trim()) actionNameToHrid.set(d.name.trim().toLowerCase(), h);
-      for (const [h, d] of Object.entries<any>(cd.combatMonsterDetailMap || cd.monsterDetailMap || {})) if (typeof d?.name === "string" && d.name.trim()) monsterNameToHrid.set(d.name.trim().toLowerCase(), h);
+      const monsterMap = cd.combatMonsterDetailMap || cd.monsterDetailMap || {};
+      for (const [h, d] of Object.entries<any>(monsterMap)) if (typeof d?.name === "string" && d.name.trim()) monsterNameToHrid.set(d.name.trim().toLowerCase(), h);
+      for (const [h, zhName] of Object.entries(FALLBACK_MONSTER_NAMES_ZH)) {
+        const key = zhName.trim().toLowerCase();
+        if (!key) continue;
+        const existing = monsterNameToHrid.get(key);
+        if (!existing || (monsterMap[h] && !monsterMap[existing])) monsterNameToHrid.set(key, h);
+      }
       monsterZoneOrder = buildMonsterZoneOrderMap(cd);
       bossMonsterHrids = collectBossMonsterHrids(cd);
       clientLookupBuilt = true;
@@ -415,19 +518,26 @@ export function createTaskBoardModule(): FeatureModule {
 
   const ensureManifestSprites = () => {
     detectDomSprites();
-    if ((spriteUrls.items && spriteUrls.actions && spriteUrls.monsters) || manifestFetching) return;
+    if ((spriteUrls.items && spriteUrls.actions && spriteUrls.monsters) || manifestFetching || manifestDone || Date.now() < manifestNextRetryTs) return;
     manifestFetching = (async () => {
       try {
         const res = await fetch("/asset-manifest.json");
-        if (!res.ok) return;
+        if (!res.ok) { manifestNextRetryTs = Date.now() + 5000; return; }
         const manifest = await res.json();
+        let updated = false;
         for (const [k, val] of Object.entries<string>(manifest?.files || manifest || {})) {
           if (typeof val !== "string" || !val.endsWith(".svg")) continue;
-          if (!spriteUrls.items && k.includes("items_sprite")) spriteUrls.items = val;
-          else if (!spriteUrls.actions && k.includes("actions_sprite")) spriteUrls.actions = val;
-          else if (!spriteUrls.monsters && k.includes("combat_monsters_sprite")) spriteUrls.monsters = val;
+          if (!spriteUrls.items && (k.includes("items_sprite") || val.includes("items_sprite"))) { spriteUrls.items = val; updated = true; }
+          else if (!spriteUrls.actions && (k.includes("actions_sprite") || val.includes("actions_sprite"))) { spriteUrls.actions = val; updated = true; }
+          else if (!spriteUrls.monsters && (k.includes("combat_monsters_sprite") || val.includes("combat_monsters_sprite"))) { spriteUrls.monsters = val; updated = true; }
         }
-      } catch {}
+        manifestDone = true;
+        if (updated && !destroyed) ctx?.domScheduler.scheduleRun(false);
+      } catch {
+        manifestNextRetryTs = Date.now() + 5000;
+      } finally {
+        manifestFetching = null;
+      }
     })();
   };
 
@@ -445,13 +555,8 @@ export function createTaskBoardModule(): FeatureModule {
 
   const resolveMonsterHridByTarget = (taskTarget: string, cd: any): string | null => {
     const clean = taskTarget.replace(/Z\d+$/i, "").trim().toLowerCase();
-    let hrid = monsterNameToHrid?.get(clean) || null;
-    if (!hrid && ctx) {
-      for (const id of Object.keys(cd?.combatMonsterDetailMap || cd?.monsterDetailMap || {})) {
-        const loc = ctx.i18n.getMonsterName(id).trim().toLowerCase();
-        if (loc && loc === clean) { monsterNameToHrid?.set(loc, (hrid = id)); break; }
-      }
-    }
+    let hrid = resolveMonsterHridFromText(taskTarget, cd, monsterNameToHrid, ctx?.i18n.getMonsterName);
+    if (hrid && clean) monsterNameToHrid?.set(clean, hrid);
     if (!hrid && ctx) hrid = ctx.gameData.getCharacterQuests().find((it) => it?.monsterHrid && taskTarget.includes(ctx!.i18n.getMonsterName(it.monsterHrid)))?.monsterHrid || null;
     return hrid;
   };
@@ -468,21 +573,38 @@ export function createTaskBoardModule(): FeatureModule {
     return hrid;
   };
 
-  const resolveIconForCard = (parsed: ParsedCard): { spriteType: SpriteType; symbolId: string; monsterSortIndex: number } | null => {
+  const resolveQuestForCard = (
+    card: Element,
+    fiberQuest?: TaskQuestLike | null,
+    questById?: ReadonlyMap<string, TaskQuestLike>
+  ): TaskQuestLike | null => {
+    const fq = fiberQuest !== undefined ? fiberQuest : (readQuestFromCardFiber(card) as TaskQuestLike | null);
+    if (!fq) return null;
+    if (fq.monsterHrid || fq.actionHrid) return fq;
+    if (fq.id != null && questById) return questById.get(String(fq.id)) ?? fq;
+    return fq;
+  };
+
+  const resolveIconForCard = (parsed: ParsedCard, quest?: TaskQuestLike | null): ResolvedTaskCardIcon | null => {
     if (!ctx) return null;
     ensureLookupMaps();
     const cd = ctx.gameData.getClientData();
-    if (!cd) return null;
-    if (parsed.isCombat) {
-      const mHrid = resolveMonsterHridByTarget(parsed.taskTarget, cd);
-      return mHrid ? { spriteType: "monsters", symbolId: mHrid.split("/").pop() || "", monsterSortIndex: monsterZoneOrder?.get(mHrid) ?? 999_999_999 } : null;
-    }
-    const aHrid = resolveActionHridByTarget(parsed.taskTarget, cd);
-    if (!aHrid) return null;
-    return { ...resolveActionIconSprite(aHrid, cd), monsterSortIndex: 0 };
+    return resolveTaskCardIcon({
+      isCombat: parsed.isCombat,
+      taskTarget: parsed.taskTarget,
+      quest,
+      clientData: cd,
+      monsterZoneOrder,
+      resolveMonsterHrid: (target) => resolveMonsterHridByTarget(target, cd),
+      resolveActionHrid: (target) => (cd ? resolveActionHridByTarget(target, cd) : null),
+    });
   };
 
-  const renderTaskIcons = (cards: HTMLElement[]) => {
+  const renderTaskIcons = (
+    cards: HTMLElement[],
+    fiberQuests?: Map<HTMLElement, TaskQuestLike | null>,
+    questById?: Map<string, TaskQuestLike>
+  ) => {
     detectDomSprites();
     let needManifest = false;
     for (const card of cards) {
@@ -490,10 +612,18 @@ export function createTaskBoardModule(): FeatureModule {
       if (!parsed) continue;
       if (card.getAttribute("data-mwi-task-icon") === parsed.fullText && card.querySelector(".mwi-lite-task-icon")) continue;
       card.querySelector(".mwi-lite-task-icon")?.remove();
-      const resolved = resolveIconForCard(parsed);
-      if (!resolved?.symbolId) { card.setAttribute("data-mwi-task-icon", parsed.fullText); continue; }
+      const quest = resolveQuestForCard(card, fiberQuests ? (fiberQuests.get(card) ?? null) : undefined, questById);
+      const resolved = resolveIconForCard(parsed, quest);
+      if (!resolved?.symbolId) {
+        card.removeAttribute("data-mwi-task-icon");
+        continue;
+      }
       const spriteUrl = spriteUrls[resolved.spriteType];
-      if (!spriteUrl) { needManifest = true; continue; }
+      if (!spriteUrl) {
+        card.removeAttribute("data-mwi-task-icon");
+        needManifest = true;
+        continue;
+      }
       const wrap = createEl("span", {
         className: "mwi-lite-task-icon", "data-mwi-lite": "1",
         innerHTML: `<svg width="20" height="20" aria-hidden="true"><use href="${spriteUrl}#${resolved.symbolId}"></use></svg>`,
@@ -501,10 +631,14 @@ export function createTaskBoardModule(): FeatureModule {
       parsed.nameEl.insertBefore(wrap, parsed.nameEl.firstChild);
       card.setAttribute("data-mwi-task-icon", parsed.fullText);
     }
-    if (needManifest) { ensureManifestSprites(); void manifestFetching?.then(() => ctx?.domScheduler.scheduleRun(false)); }
+    if (needManifest) ensureManifestSprites();
   };
 
-  const renderTaskStockBadges = (cards: HTMLElement[]) => {
+  const renderTaskStockBadges = (
+    cards: HTMLElement[],
+    fiberQuests?: Map<HTMLElement, TaskQuestLike | null>,
+    questById?: Map<string, TaskQuestLike>
+  ) => {
     if (!ctx) return;
     ensureLookupMaps();
     const cd = ctx.gameData.getClientData();
@@ -513,7 +647,9 @@ export function createTaskBoardModule(): FeatureModule {
 
     for (const card of cards) {
       const parsed = parseCard(card);
-      const aHrid = parsed && !parsed.isCombat ? resolveActionHridByTarget(parsed.taskTarget, cd) : null;
+      const quest = parsed && !parsed.isCombat ? resolveQuestForCard(card, fiberQuests ? (fiberQuests.get(card) ?? null) : undefined, questById) : null;
+      const fiberAction = typeof quest?.actionHrid === "string" && !quest.actionHrid.startsWith("/actions/combat/") ? quest.actionHrid : null;
+      const aHrid = parsed && !parsed.isCombat ? (fiberAction || resolveActionHridByTarget(parsed.taskTarget, cd)) : null;
       const outputHrids = aHrid ? resolveActionOutputHrids(aHrid, cd) : [];
       if (!parsed || !outputHrids.length) {
         card.querySelector(".mwi-lite-task-stock-group, .mwi-lite-task-stock")?.remove();
@@ -688,8 +824,15 @@ export function createTaskBoardModule(): FeatureModule {
     }
   };
 
-  const buildCardSortKey = (card: HTMLElement, idx: number) => {
-    const parsed = parseCard(card), resolved = parsed ? resolveIconForCard(parsed) : null;
+  const buildCardSortKey = (
+    card: HTMLElement,
+    idx: number,
+    fiberQuests?: Map<HTMLElement, TaskQuestLike | null>,
+    questById?: Map<string, TaskQuestLike>
+  ) => {
+    const parsed = parseCard(card);
+    const quest = parsed ? resolveQuestForCard(card, fiberQuests ? (fiberQuests.get(card) ?? null) : undefined, questById) : null;
+    const resolved = parsed ? resolveIconForCard(parsed, quest) : null;
     return {
       card, idx, isCompleted: parsed?.isCompleted ?? false,
       skillOrder: parsed ? SKILL_ORDER[parsed.skillType] ?? 999 : 999,
@@ -710,7 +853,11 @@ export function createTaskBoardModule(): FeatureModule {
     return cmp !== 0 ? cmp : preserveIdx ? a.idx - b.idx : 0;
   };
 
-  const sortTaskCards = (force = false) => {
+  const sortTaskCards = (
+    force = false,
+    fiberQuests?: Map<HTMLElement, TaskQuestLike | null>,
+    questById?: Map<string, TaskQuestLike>
+  ) => {
     if (!ctx || (!force && !autoSort)) return;
     const taskList = getTaskList();
     if (!taskList) return;
@@ -762,7 +909,7 @@ export function createTaskBoardModule(): FeatureModule {
     for (let i = 0; i < cards.length; i++) {
       const c = cards[i];
       if (!force && (pinnedUnreadCards.has(c) || pinnedRerollCards.has(c) || expandingRerollCards.has(c))) ordered[i] = c;
-      else unpinned.push(buildCardSortKey(c, i));
+      else unpinned.push(buildCardSortKey(c, i, fiberQuests, questById));
     }
     unpinned.sort((a, b) => compareCardSortKeys(a, b, true));
 
@@ -1213,12 +1360,13 @@ export function createTaskBoardModule(): FeatureModule {
 
     const fiberQuests = new Map<HTMLElement, TaskQuestLike | null>();
     for (const card of cards) fiberQuests.set(card, readQuestFromCardFiber(card) as TaskQuestLike | null);
+    const questById = buildQuestByIdMap<TaskQuestLike>(ctx);
 
-    renderTaskIcons(cards);
-    renderTaskStockBadges(cards);
+    renderTaskIcons(cards, fiberQuests, questById);
+    renderTaskStockBadges(cards, fiberQuests, questById);
     renderTaskQueuedIndicators(cards, fiberQuests);
     renderTaskProgressBars(cards, fiberQuests);
-    sortTaskCards(forceSort);
+    sortTaskCards(forceSort, fiberQuests, questById);
     renderTaskQueueButtons(cards);
   };
 
@@ -1298,6 +1446,8 @@ ${TASK_INFO_SEL} :has(> .${TASK_PROGRESS_CLASS}){display:flex!important;align-it
 
       return () => {
         destroyed = true;
+        manifestDone = false;
+        manifestNextRetryTs = 0;
         isQuickQueueing = false;
         manualSortedActive = false;
         clearTaskPins();

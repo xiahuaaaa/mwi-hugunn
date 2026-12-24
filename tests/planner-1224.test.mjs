@@ -735,4 +735,165 @@ test("resolveSkillStockOutputHrids shows only Lv100 primary resource on Lv100 ga
   );
 });
 
+test("resolveTaskCardIcon resolves combat monster icons Fiber-first even with Chinese text and missing i18n", async () => {
+  const board = await loadTsModule("src/features/planner/task-board.ts");
+  const zoneOrder = new Map([
+    ["/monsters/sky_dragon", 1200010],
+    ["/monsters/ancient_dragon", 1200500],
+    ["/monsters/orion", 1300500],
+  ]);
+
+  // Fiber quest provides monsterHrid directly; i18n & clientData lack Chinese translation
+  assert.deepEqual(
+    board.resolveTaskCardIcon({
+      isCombat: true,
+      taskTarget: "天空龙",
+      quest: { id: 101, monsterHrid: "/monsters/sky_dragon" },
+      clientData: null,
+      monsterZoneOrder: zoneOrder,
+      resolveMonsterHrid: () => null,
+    }),
+    { spriteType: "monsters", symbolId: "sky_dragon", monsterSortIndex: 1200010 }
+  );
+
+  assert.deepEqual(
+    board.resolveTaskCardIcon({
+      isCombat: true,
+      taskTarget: "远古巨龙",
+      quest: { id: 102, monsterHrid: "/monsters/ancient_dragon" },
+      clientData: { combatMonsterDetailMap: {} },
+      monsterZoneOrder: zoneOrder,
+      resolveMonsterHrid: () => null,
+    }),
+    { spriteType: "monsters", symbolId: "ancient_dragon", monsterSortIndex: 1200500 }
+  );
+
+  // Even when a brand-new monster is unknown to any static dictionary, Fiber monsterHrid still resolves
+  assert.deepEqual(
+    board.resolveTaskCardIcon({
+      isCombat: true,
+      taskTarget: "未知新星神",
+      quest: { id: 103, monsterHrid: "/monsters/future_cosmic_boss" },
+      clientData: null,
+      monsterZoneOrder: zoneOrder,
+      resolveMonsterHrid: () => null,
+    }),
+    { spriteType: "monsters", symbolId: "future_cosmic_boss", monsterSortIndex: 999_999_999 }
+  );
+});
+
+test("resolveTaskCardIcon & resolveMonsterHridFromText support English and Chinese fallback for 12/24 monsters", async () => {
+  const board = await loadTsModule("src/features/planner/task-board.ts");
+  const dragonClientData = {
+    combatMonsterDetailMap: {
+      "/monsters/frostfire_dragon": { hrid: "/monsters/frostfire_dragon", name: "Frostfire Dragon" },
+      "/monsters/evergreen_dragon": { hrid: "/monsters/evergreen_dragon", name: "Evergreen Dragon" },
+      "/monsters/sky_dragon": { hrid: "/monsters/sky_dragon", name: "Sky Dragon" },
+      "/monsters/ancient_dragon": { hrid: "/monsters/ancient_dragon", name: "Ancient Dragon" },
+      "/monsters/pegasus": { hrid: "/monsters/pegasus", name: "Pegasus" },
+      "/monsters/gemini": { hrid: "/monsters/gemini", name: "Gemini" },
+      "/monsters/leo": { hrid: "/monsters/leo", name: "Leo" },
+      "/monsters/taurus": { hrid: "/monsters/taurus", name: "Taurus" },
+      "/monsters/draco": { hrid: "/monsters/draco", name: "Draco" },
+      "/monsters/orion": { hrid: "/monsters/orion", name: "Orion" },
+    },
+  };
+
+  // English fallback matching (no Fiber quest)
+  assert.deepEqual(
+    board.resolveTaskCardIcon({ isCombat: true, taskTarget: "Sky Dragon", clientData: dragonClientData }),
+    { spriteType: "monsters", symbolId: "sky_dragon", monsterSortIndex: 999_999_999 }
+  );
+  assert.deepEqual(
+    board.resolveTaskCardIcon({ isCombat: true, taskTarget: "Orion", clientData: dragonClientData }),
+    { spriteType: "monsters", symbolId: "orion", monsterSortIndex: 999_999_999 }
+  );
+
+  // Chinese fallback matching for all 12/24 Dragon Planet & Constellation Temple monsters
+  const zhCases = [
+    ["冰火龙", "frostfire_dragon"],
+    ["常青龙", "evergreen_dragon"],
+    ["天空龙Z1", "sky_dragon"],
+    ["远古巨龙", "ancient_dragon"],
+    ["飞马座", "pegasus"],
+    ["双子座", "gemini"],
+    ["狮子座", "leo"],
+    ["金牛座", "taurus"],
+    ["天龙座", "draco"],
+    ["猎户座", "orion"],
+  ];
+  for (const [label, expectedSymbol] of zhCases) {
+    assert.deepEqual(
+      board.resolveTaskCardIcon({ isCombat: true, taskTarget: label, clientData: dragonClientData }),
+      { spriteType: "monsters", symbolId: expectedSymbol, monsterSortIndex: 999_999_999 },
+      `Chinese fallback failed for ${label}`
+    );
+  }
+
+  // Prefers ice_fire_dragon when clientData uses /monsters/ice_fire_dragon
+  const altClientData = {
+    combatMonsterDetailMap: {
+      "/monsters/ice_fire_dragon": { hrid: "/monsters/ice_fire_dragon", name: "Ice Fire Dragon" },
+    },
+  };
+  assert.equal(board.resolveMonsterHridFromText("冰火龙", altClientData), "/monsters/ice_fire_dragon");
+});
+
+test("resolveTaskCardIcon resolves non-combat Lv100 gathering tasks via Fiber actionHrid and text fallback", async () => {
+  const board = await loadTsModule("src/features/planner/task-board.ts");
+  const clientData = makeClientData();
+
+  // Fiber actionHrid resolves Lv100 gathering icon directly without text lookup
+  assert.deepEqual(
+    board.resolveTaskCardIcon({
+      isCombat: false,
+      taskTarget: "永恒圣牛",
+      quest: { id: 201, actionHrid: "/actions/milking/eternal_holy_cow" },
+      clientData,
+      resolveActionHrid: () => null,
+    }),
+    { spriteType: "items", symbolId: "eternal_milk", monsterSortIndex: 0 }
+  );
+
+  // Text fallback still works when Fiber is unavailable
+  assert.deepEqual(
+    board.resolveTaskCardIcon({
+      isCombat: false,
+      taskTarget: "Eternal Holy Cow",
+      quest: null,
+      clientData,
+      resolveActionHrid: () => "/actions/milking/eternal_holy_cow",
+    }),
+    { spriteType: "items", symbolId: "eternal_milk", monsterSortIndex: 0 }
+  );
+});
+
+test("i18n.getMonsterName falls back to Chinese names for 12/24 Dragon Planet & Constellation Temple monsters", async () => {
+  const prevStorage = globalThis.localStorage;
+  const prevDoc = globalThis.document;
+  const prevLoc = globalThis.location;
+  globalThis.localStorage = { getItem: () => "zh-CN" };
+  globalThis.document = { documentElement: { lang: "zh" }, querySelector: () => null };
+  globalThis.location = { hostname: "www.milkywayidle.com" };
+
+  try {
+    const { i18n } = await loadTsModule("src/core/i18n.ts");
+    assert.equal(i18n.getMonsterName("/monsters/frostfire_dragon"), "冰火龙");
+    assert.equal(i18n.getMonsterName("/monsters/ice_fire_dragon"), "冰火龙");
+    assert.equal(i18n.getMonsterName("/monsters/evergreen_dragon"), "常青龙");
+    assert.equal(i18n.getMonsterName("/monsters/sky_dragon"), "天空龙");
+    assert.equal(i18n.getMonsterName("/monsters/ancient_dragon"), "远古巨龙");
+    assert.equal(i18n.getMonsterName("/monsters/pegasus"), "飞马座");
+    assert.equal(i18n.getMonsterName("/monsters/gemini"), "双子座");
+    assert.equal(i18n.getMonsterName("/monsters/leo"), "狮子座");
+    assert.equal(i18n.getMonsterName("/monsters/taurus"), "金牛座");
+    assert.equal(i18n.getMonsterName("/monsters/draco"), "天龙座");
+    assert.equal(i18n.getMonsterName("/monsters/orion"), "猎户座");
+  } finally {
+    globalThis.localStorage = prevStorage;
+    globalThis.document = prevDoc;
+    globalThis.location = prevLoc;
+  }
+});
+
 
