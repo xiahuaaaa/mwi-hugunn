@@ -4,6 +4,19 @@ import { formatActionCount, getLocalizedNameLookup, type LocalizedNameLookup, re
 
 const STOCK_BADGE_CLASS = "mwi-lite-skill-stock";
 
+export function resolveSkillStockOutputHrids(actionHrid: string, clientData: any): string[] {
+  const outs = resolveActionOutputHrids(actionHrid, clientData);
+  if (outs.length <= 1) return outs;
+
+  const actionSlug = typeof actionHrid === "string" ? actionHrid.split("/").pop() || "" : "";
+  const prefix = actionSlug.split("_").filter(Boolean)[0] || "";
+  if (prefix) {
+    const matches = outs.filter((hrid) => (hrid.split("/").pop() || "").startsWith(`${prefix}_`));
+    if (matches.length === 1) return matches;
+  }
+  return outs;
+}
+
 function resolveTileOutputs(tile: Element, clientData: any, byKey: Map<string, string>, lookup: LocalizedNameLookup): string[] {
   const itemMap = clientData?.itemDetailMap || {};
   let spriteType: "items" | "actions" | "" = "", key = "";
@@ -21,7 +34,7 @@ function resolveTileOutputs(tile: Element, clientData: any, byKey: Map<string, s
   if (key && (spriteType === "items" || spriteType === "actions")) {
     const actionHrid = byKey.get(key);
     if (actionHrid) {
-      const outs = resolveActionOutputHrids(actionHrid, clientData);
+      const outs = resolveSkillStockOutputHrids(actionHrid, clientData);
       if (outs.length > 0 || spriteType === "actions") return outs;
     }
     if (spriteType === "items") return itemMap[`/items/${key}`] ? [`/items/${key}`] : [];
@@ -30,7 +43,7 @@ function resolveTileOutputs(tile: Element, clientData: any, byKey: Map<string, s
   const name = tile.querySelector('[class*="SkillAction_name"]')?.textContent?.trim() || "";
   if (name) {
     for (const hrid of lookup.actionNameToHrids.get(name.toLowerCase()) || []) {
-      const outs = resolveActionOutputHrids(hrid, clientData);
+      const outs = resolveSkillStockOutputHrids(hrid, clientData);
       if (outs.length > 0) return outs;
     }
   }

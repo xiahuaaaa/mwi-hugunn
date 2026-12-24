@@ -2,7 +2,7 @@
 // @name         MWI · Hugunn
 // @name:zh-CN   MWI · Hugunn
 // @namespace    https://milkywayidle.com/mwi-hugunn
-// @version      1.9.3
+// @version      1.9.4
 // @description  Tired of reinstalling a pile of laggy, mismatched scripts on every device? Fast! Lightweight! One script is all you need—come fight me if it's not! 15-in-1 MWI suite, zero deps & 100% read-only.
 // @description:zh-CN 受够了换设备就重装一堆卡顿又杂乱的脚本？快速！轻量！一个就够！不好用你来打我！15合1 MWI 聚合插件（市场/规划/迷宫/战斗），零依赖纯只读。
 // @author       adudu
@@ -2266,7 +2266,7 @@
   }
 
   // src/core/version.ts
-  var HUGUNN_VERSION = true ? "1.9.3" : "dev";
+  var HUGUNN_VERSION = true ? "1.9.4" : "dev";
 
   // src/core/settings-ui.ts
   var SETTINGS_BTN_ID = "mwi-lite-settings-btn";
@@ -15475,6 +15475,17 @@ ${PANEL_SEL} [class*="MarketplacePanel_listingCount__"]{margin-right:auto!import
 
   // src/features/planner/skill-stock.ts
   var STOCK_BADGE_CLASS = "mwi-lite-skill-stock";
+  function resolveSkillStockOutputHrids(actionHrid, clientData) {
+    const outs = resolveActionOutputHrids(actionHrid, clientData);
+    if (outs.length <= 1) return outs;
+    const actionSlug = typeof actionHrid === "string" ? actionHrid.split("/").pop() || "" : "";
+    const prefix = actionSlug.split("_").filter(Boolean)[0] || "";
+    if (prefix) {
+      const matches = outs.filter((hrid) => (hrid.split("/").pop() || "").startsWith(`${prefix}_`));
+      if (matches.length === 1) return matches;
+    }
+    return outs;
+  }
   function resolveTileOutputs(tile, clientData, byKey, lookup) {
     const itemMap = clientData?.itemDetailMap || {};
     let spriteType = "", key = "";
@@ -15491,7 +15502,7 @@ ${PANEL_SEL} [class*="MarketplacePanel_listingCount__"]{margin-right:auto!import
     if (key && (spriteType === "items" || spriteType === "actions")) {
       const actionHrid = byKey.get(key);
       if (actionHrid) {
-        const outs = resolveActionOutputHrids(actionHrid, clientData);
+        const outs = resolveSkillStockOutputHrids(actionHrid, clientData);
         if (outs.length > 0 || spriteType === "actions") return outs;
       }
       if (spriteType === "items") return itemMap[`/items/${key}`] ? [`/items/${key}`] : [];
@@ -15499,7 +15510,7 @@ ${PANEL_SEL} [class*="MarketplacePanel_listingCount__"]{margin-right:auto!import
     const name = tile.querySelector('[class*="SkillAction_name"]')?.textContent?.trim() || "";
     if (name) {
       for (const hrid of lookup.actionNameToHrids.get(name.toLowerCase()) || []) {
-        const outs = resolveActionOutputHrids(hrid, clientData);
+        const outs = resolveSkillStockOutputHrids(hrid, clientData);
         if (outs.length > 0) return outs;
       }
     }
