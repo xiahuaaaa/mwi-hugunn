@@ -63,7 +63,8 @@ export interface QuickQueueMergeInput {
 }
 
 type TaskSortMode = "skill" | "name";
-type SpriteType = "items" | "actions" | "monsters";
+export type SpriteType = "items" | "actions" | "monsters";
+export interface ActionIconSprite { readonly spriteType: SpriteType; readonly symbolId: string; }
 interface TaskSortPref { mode: TaskSortMode; autoSort: boolean; }
 interface ParsedCard { nameEl: Element; fullText: string; skillType: string; taskTarget: string; isCombat: boolean; isCompleted: boolean; }
 interface QueueFeedback { label: string; tone: "ok" | "err"; }
@@ -168,6 +169,48 @@ export function computeMergedQuickQueueCount(input: QuickQueueMergeInput): numbe
   if (input.baseInputCount === null || !Number.isFinite(input.baseInputCount) || input.baseInputCount <= 0) return null;
   const normalized = Math.floor(input.baseInputCount);
   return applyMinusOne && normalized > step ? normalized - step : normalized;
+}
+
+export function resolveActionIconSprite(actionHrid: string, clientData: any): ActionIconSprite {
+  const key = typeof actionHrid === "string" ? actionHrid.split("/").pop() || "" : "";
+  const detail = actionHrid ? clientData?.actionDetailMap?.[actionHrid] : null;
+  const itemMap = clientData?.itemDetailMap || {};
+
+  const outHrid: string | undefined = Array.isArray(detail?.outputItems) ? detail.outputItems[0]?.itemHrid : undefined;
+  if (typeof outHrid === "string" && itemMap[outHrid]) {
+    return { spriteType: "items", symbolId: outHrid.split("/").pop() || "" };
+  }
+
+  if (key && itemMap[`/items/${key}`]) {
+    return { spriteType: "items", symbolId: key };
+  }
+
+  if (Array.isArray(detail?.dropTable) && detail.dropTable.length > 0) {
+    const dropSlugs: string[] = [];
+    for (const entry of detail.dropTable) {
+      const hrid = entry?.itemHrid;
+      if (typeof hrid === "string" && itemMap[hrid]) {
+        const slug = hrid.split("/").pop() || "";
+        if (slug && !dropSlugs.includes(slug)) dropSlugs.push(slug);
+      }
+    }
+    if (dropSlugs.length > 0) {
+      const actionTokens = key.split("_").filter(Boolean);
+      const leadToken = actionTokens[0] || "";
+      if (leadToken) {
+        const prefixHit = dropSlugs.find((s) => s === leadToken || s.startsWith(`${leadToken}_`));
+        if (prefixHit) return { spriteType: "items", symbolId: prefixHit };
+      }
+      if (actionTokens.length > 0) {
+        const tokenSet = new Set(actionTokens);
+        const tokenHit = dropSlugs.find((s) => s.split("_").some((t) => tokenSet.has(t)));
+        if (tokenHit) return { spriteType: "items", symbolId: tokenHit };
+      }
+      return { spriteType: "items", symbolId: dropSlugs[0] };
+    }
+  }
+
+  return { spriteType: "actions", symbolId: key };
 }
 
 export function collectBossMonsterHrids(clientData: any): Set<string> {
@@ -434,12 +477,9 @@ export function createTaskBoardModule(): FeatureModule {
       const mHrid = resolveMonsterHridByTarget(parsed.taskTarget, cd);
       return mHrid ? { spriteType: "monsters", symbolId: mHrid.split("/").pop() || "", monsterSortIndex: monsterZoneOrder?.get(mHrid) ?? 999_999_999 } : null;
     }
-    const aHrid = actionNameToHrid?.get(parsed.taskTarget.toLowerCase()) || null;
+    const aHrid = resolveActionHridByTarget(parsed.taskTarget, cd);
     if (!aHrid) return null;
-    const outHrid: string | undefined = cd.actionDetailMap?.[aHrid]?.outputItems?.[0]?.itemHrid;
-    if (outHrid && cd.itemDetailMap?.[outHrid]) return { spriteType: "items", symbolId: outHrid.split("/").pop() || "", monsterSortIndex: 0 };
-    const key = aHrid.split("/").pop() || "";
-    return { spriteType: cd.itemDetailMap?.[`/items/${key}`] ? "items" : "actions", symbolId: key, monsterSortIndex: 0 };
+    return { ...resolveActionIconSprite(aHrid, cd), monsterSortIndex: 0 };
   };
 
   const renderTaskIcons = (cards: HTMLElement[]) => {

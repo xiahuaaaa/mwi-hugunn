@@ -2,7 +2,7 @@
 // @name         MWI · Hugunn
 // @name:zh-CN   MWI · Hugunn
 // @namespace    https://milkywayidle.com/mwi-hugunn
-// @version      1.9.2
+// @version      1.9.3
 // @description  Tired of reinstalling a pile of laggy, mismatched scripts on every device? Fast! Lightweight! One script is all you need—come fight me if it's not! 15-in-1 MWI suite, zero deps & 100% read-only.
 // @description:zh-CN 受够了换设备就重装一堆卡顿又杂乱的脚本？快速！轻量！一个就够！不好用你来打我！15合1 MWI 聚合插件（市场/规划/迷宫/战斗），零依赖纯只读。
 // @author       adudu
@@ -1381,7 +1381,7 @@
     getItemName = (h) => this.resolve(h, "itemNames", "itemDetailMap", "/items/");
     getActionName = (h) => this.resolve(h, "actionNames", "actionDetailMap", "/actions/");
     getSkillName = (h) => this.resolve(h, "skillNames", "skillDetailMap", "/skills/");
-    getMonsterName = (h) => this.resolve(h, "monsterNames", "monsterDetailMap", "/monsters/");
+    getMonsterName = (h) => this.getName(h, "monsterNames") || gameData.getClientData()?.combatMonsterDetailMap?.[h]?.name || gameData.getClientData()?.monsterDetailMap?.[h]?.name || h.replace("/monsters/", "").replace(/_/g, " ");
     getHouseRoomName = (h) => this.resolve(h, "houseRoomNames", "houseRoomDetailMap", "/house_rooms/");
     getItemHridByName = (name) => {
       const target = name.trim().toLowerCase();
@@ -2266,7 +2266,7 @@
   }
 
   // src/core/version.ts
-  var HUGUNN_VERSION = true ? "1.9.2" : "dev";
+  var HUGUNN_VERSION = true ? "1.9.3" : "dev";
 
   // src/core/settings-ui.ts
   var SETTINGS_BTN_ID = "mwi-lite-settings-btn";
@@ -15743,6 +15743,43 @@ ${PANEL_SEL} [class*="MarketplacePanel_listingCount__"]{margin-right:auto!import
     const normalized = Math.floor(input.baseInputCount);
     return applyMinusOne && normalized > step ? normalized - step : normalized;
   }
+  function resolveActionIconSprite(actionHrid, clientData) {
+    const key = typeof actionHrid === "string" ? actionHrid.split("/").pop() || "" : "";
+    const detail = actionHrid ? clientData?.actionDetailMap?.[actionHrid] : null;
+    const itemMap = clientData?.itemDetailMap || {};
+    const outHrid = Array.isArray(detail?.outputItems) ? detail.outputItems[0]?.itemHrid : void 0;
+    if (typeof outHrid === "string" && itemMap[outHrid]) {
+      return { spriteType: "items", symbolId: outHrid.split("/").pop() || "" };
+    }
+    if (key && itemMap[`/items/${key}`]) {
+      return { spriteType: "items", symbolId: key };
+    }
+    if (Array.isArray(detail?.dropTable) && detail.dropTable.length > 0) {
+      const dropSlugs = [];
+      for (const entry of detail.dropTable) {
+        const hrid = entry?.itemHrid;
+        if (typeof hrid === "string" && itemMap[hrid]) {
+          const slug = hrid.split("/").pop() || "";
+          if (slug && !dropSlugs.includes(slug)) dropSlugs.push(slug);
+        }
+      }
+      if (dropSlugs.length > 0) {
+        const actionTokens = key.split("_").filter(Boolean);
+        const leadToken = actionTokens[0] || "";
+        if (leadToken) {
+          const prefixHit = dropSlugs.find((s) => s === leadToken || s.startsWith(`${leadToken}_`));
+          if (prefixHit) return { spriteType: "items", symbolId: prefixHit };
+        }
+        if (actionTokens.length > 0) {
+          const tokenSet = new Set(actionTokens);
+          const tokenHit = dropSlugs.find((s) => s.split("_").some((t) => tokenSet.has(t)));
+          if (tokenHit) return { spriteType: "items", symbolId: tokenHit };
+        }
+        return { spriteType: "items", symbolId: dropSlugs[0] };
+      }
+    }
+    return { spriteType: "actions", symbolId: key };
+  }
   function collectBossMonsterHrids(clientData) {
     const bossSet = /* @__PURE__ */ new Set();
     for (const detail of Object.values(clientData?.actionDetailMap || {})) {
@@ -15980,12 +16017,9 @@ ${PANEL_SEL} [class*="MarketplacePanel_listingCount__"]{margin-right:auto!import
         const mHrid = resolveMonsterHridByTarget(parsed.taskTarget, cd);
         return mHrid ? { spriteType: "monsters", symbolId: mHrid.split("/").pop() || "", monsterSortIndex: monsterZoneOrder?.get(mHrid) ?? 999999999 } : null;
       }
-      const aHrid = actionNameToHrid?.get(parsed.taskTarget.toLowerCase()) || null;
+      const aHrid = resolveActionHridByTarget(parsed.taskTarget, cd);
       if (!aHrid) return null;
-      const outHrid = cd.actionDetailMap?.[aHrid]?.outputItems?.[0]?.itemHrid;
-      if (outHrid && cd.itemDetailMap?.[outHrid]) return { spriteType: "items", symbolId: outHrid.split("/").pop() || "", monsterSortIndex: 0 };
-      const key = aHrid.split("/").pop() || "";
-      return { spriteType: cd.itemDetailMap?.[`/items/${key}`] ? "items" : "actions", symbolId: key, monsterSortIndex: 0 };
+      return { ...resolveActionIconSprite(aHrid, cd), monsterSortIndex: 0 };
     };
     const renderTaskIcons = (cards) => {
       detectDomSprites();
