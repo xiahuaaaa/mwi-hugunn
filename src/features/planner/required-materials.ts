@@ -93,6 +93,7 @@ export function createRequiredMaterialsModule(): FeatureModule {
         actionDetail: action, clientData, characterItems: ctx.gameData.getCharacterItems(),
         drinkSlotsMap: ctx.gameData.getActionTypeDrinkSlots(), loadout, upgradeItemHash,
         activeConsumableBuffs: ctx.gameData.getActionTypeBuffSources().consumable?.[action.type || ""],
+        characterTalismans: ctx.gameData.getCharacterTalismans(),
       },
       targetCount
     );

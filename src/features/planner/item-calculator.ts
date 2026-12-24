@@ -96,7 +96,8 @@ export function createItemCalculatorModule(): FeatureModule {
     const cd = ctx?.gameData.getClientData();
     if (!cd) return 1;
     const items = ctx?.gameData.getCharacterItems() || [];
-    const equippedConc = computeDrinkConcentrationScale(cd, items, null);
+    const talismans = ctx?.gameData.getCharacterTalismans() || [];
+    const equippedConc = computeDrinkConcentrationScale(cd, items, null, talismans);
     if (equippedConc > 1) return equippedConc;
     const gp = cd.itemDetailMap?.["/items/guzzling_pouch"]?.equipmentDetail;
     const mult = cd.enhancementLevelTotalBonusMultiplierTable || [];
