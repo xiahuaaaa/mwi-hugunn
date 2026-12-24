@@ -57,6 +57,414 @@ export function extractEquipmentChallengeSuccess(totals, skillId) {
   );
 }
 
+export function extractEquipmentDoubleProgress(totals, skillId) {
+  if (!totals || typeof totals !== "object") return 0;
+  const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
+  return (
+    num(skillId ? totals[`${skillId}ChallengeDoubleProgress`] : 0) +
+    num(totals.skillingChallengeDoubleProgress) +
+    num(totals.challengeDoubleProgress) +
+    num(totals.labyrinthDoubleProgress) +
+    num(totals.doubleProgress)
+  );
+}
+
+function readFiniteNum(v) {
+  if (v === null || v === undefined || v === "") return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+}
+
+function normalizeTalismanStatKey(rawKey, modifierDetail = null) {
+  const candidate =
+    (typeof modifierDetail?.noncombatStat === "string" && modifierDetail.noncombatStat) ||
+    (typeof modifierDetail?.stat === "string" && modifierDetail.stat) ||
+    (typeof modifierDetail?.statKey === "string" && modifierDetail.statKey) ||
+    String(rawKey || "");
+  if (!candidate) return "";
+  const tail = candidate.includes("/") ? candidate.slice(candidate.lastIndexOf("/") + 1) : candidate;
+  if (!tail) return "";
+  if (tail.includes("_")) {
+    return tail.toLowerCase().replace(/_([a-z0-9])/g, (_, ch) => ch.toUpperCase());
+  }
+  return tail.charAt(0).toLowerCase() + tail.slice(1);
+}
+
+function parseLoadoutItemRef(rawValue) {
+  if (!rawValue) return null;
+  if (typeof rawValue === "object") {
+    const itemHrid = typeof rawValue.itemHrid === "string" ? rawValue.itemHrid : (typeof rawValue.hrid === "string" ? rawValue.hrid : "");
+    if (!itemHrid) return null;
+    const enh = readFiniteNum(rawValue.enhancementLevel);
+    return {
+      itemHrid,
+      enhancementLevel: enh !== null ? Math.max(0, Math.floor(enh)) : 0,
+      fromCurrentEquipment: Boolean(rawValue.fromCurrentEquipment),
+    };
+  }
+  const str = String(rawValue);
+  if (str.includes("::")) {
+    const parts = str.split("::");
+    const itemHrid = parts[2] || "";
+    if (!itemHrid) return null;
+    const enh = readFiniteNum(parts[3]);
+    return { itemHrid, enhancementLevel: enh !== null ? Math.max(0, Math.floor(enh)) : 0, fromCurrentEquipment: false };
+  }
+  if (str.startsWith("/items/")) {
+    return { itemHrid: str, enhancementLevel: 0, fromCurrentEquipment: false };
+  }
+  return null;
+}
+
+function getItemDetailLookup(state, initClientData, itemHrid) {
+  if (!itemHrid) return null;
+  const fromState = state?.itemDetailDict instanceof Map ? state.itemDetailDict.get(itemHrid) : state?.itemDetailDict?.[itemHrid];
+  if (fromState) return fromState;
+  const fromClient = initClientData?.itemDetailMap instanceof Map ? initClientData.itemDetailMap.get(itemHrid) : initClientData?.itemDetailMap?.[itemHrid];
+  return fromClient || null;
+}
+
+function resolveItemEnhancementLevel(entry, loadout, maxEnhByItem) {
+  if (!entry) return 0;
+  const baseEnh = Math.max(0, Math.floor(readFiniteNum(entry.enhancementLevel) ?? 0));
+  if (entry.fromCurrentEquipment || loadout?.useExactEnhancement) return baseEnh;
+  const highest = maxEnhByItem instanceof Map
+    ? readFiniteNum(maxEnhByItem.get(entry.itemHrid))
+    : (maxEnhByItem && typeof maxEnhByItem === "object" ? readFiniteNum(maxEnhByItem[entry.itemHrid]) : null);
+  return highest !== null ? Math.max(0, Math.floor(highest)) : baseEnh;
+}
+
+function getEnhancementMultiplier(initClientData, lv) {
+  const level = Math.max(0, Math.floor(readFiniteNum(lv) ?? 0));
+  const tbl = initClientData?.enhancementLevelTotalBonusMultiplierTable;
+  if (tbl && Object.hasOwn(tbl, level) && Number.isFinite(Number(tbl[level]))) return Number(tbl[level]);
+  return level;
+}
+
+function iterContainerEntries(container) {
+  if (!container) return [];
+  if (container instanceof Map) return Array.from(container.entries());
+  if (Array.isArray(container)) return container.map((v, i) => [String(i), v]);
+  if (typeof container === "object") return Object.entries(container);
+  return [];
+}
+
+function isCharacterTalismanEquipped(t) {
+  if (!t || typeof t !== "object") return false;
+  if (typeof t.isEquipped === "boolean") return t.isEquipped;
+  const slotIdx = readFiniteNum(t.slotIndex) ?? readFiniteNum(t.talismanSlotIndex);
+  if (slotIdx !== null && slotIdx >= 0) return true;
+  if (typeof t.itemLocationHrid === "string" && t.itemLocationHrid && t.itemLocationHrid !== "/item_locations/inventory") return true;
+  return false;
+}
+
+export function applyLoadoutTalismanBonuses(totals, loadout, state, initClientData, maxEnhByItem) {
+  if (!totals || typeof totals !== "object") {
+    return { talismanSlots: 0, talismanPower: 0, activeCount: 0 };
+  }
+  const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
+
+  let beltEntry = null;
+  const wearableTalismans = [];
+  if (loadout?.wearableMap) {
+    for (const [slotKey, rawRef] of iterContainerEntries(loadout.wearableMap)) {
+      const parsed = parseLoadoutItemRef(rawRef);
+      if (!parsed) continue;
+      const eq = getItemDetailLookup(state, initClientData, parsed.itemHrid)?.equipmentDetail;
+      if (eq?.type === "/equipment_types/talisman") {
+        wearableTalismans.push({ entry: parsed, slotIdx: null });
+        continue;
+      }
+      const hasBeltSlots =
+        (readFiniteNum(eq?.combatStats?.talismanSlots) ?? 0) > 0 ||
+        (readFiniteNum(eq?.noncombatStats?.talismanSlots) ?? 0) > 0 ||
+        (readFiniteNum(eq?.talismanSlots) ?? 0) > 0;
+      if (!beltEntry && (slotKey === "/item_locations/belt" || eq?.type === "/equipment_types/belt" || hasBeltSlots)) {
+        beltEntry = parsed;
+      }
+    }
+  } else if (state) {
+    const locMap = state.characterItemByLocationMap;
+    const rawBelt = locMap instanceof Map ? locMap.get("/item_locations/belt") : locMap?.["/item_locations/belt"];
+    if (rawBelt?.itemHrid && !(readFiniteNum(rawBelt.count) !== null && Number(rawBelt.count) <= 0)) {
+      beltEntry = {
+        itemHrid: String(rawBelt.itemHrid),
+        enhancementLevel: Math.max(0, Math.floor(readFiniteNum(rawBelt.enhancementLevel) ?? 0)),
+        fromCurrentEquipment: true,
+      };
+    }
+  }
+
+  let talismanSlots = 0;
+  let talismanPower = 0;
+  if (beltEntry) {
+    const eq = getItemDetailLookup(state, initClientData, beltEntry.itemHrid)?.equipmentDetail;
+    if (eq) {
+      const lv = resolveItemEnhancementLevel(beltEntry, loadout, maxEnhByItem);
+      const mult = getEnhancementMultiplier(initClientData, lv);
+      const rawSlots =
+        readFiniteNum(eq.combatStats?.talismanSlots) ??
+        readFiniteNum(eq.noncombatStats?.talismanSlots) ??
+        readFiniteNum(eq.talismanSlots) ??
+        0;
+      talismanSlots = Math.max(0, Math.trunc(rawSlots));
+
+      const hasNestedPower = eq.combatStats?.talismanPower != null || eq.noncombatStats?.talismanPower != null;
+      const basePower = hasNestedPower
+        ? num(eq.combatStats?.talismanPower) + num(eq.noncombatStats?.talismanPower)
+        : num(eq.talismanPower);
+      const hasNestedEnhPower = eq.combatEnhancementBonuses?.talismanPower != null || eq.noncombatEnhancementBonuses?.talismanPower != null;
+      const enhPower = hasNestedEnhPower
+        ? num(eq.combatEnhancementBonuses?.talismanPower) + num(eq.noncombatEnhancementBonuses?.talismanPower)
+        : num(eq.enhancementBonuses?.talismanPower);
+      talismanPower = Math.max(0, basePower + enhPower * mult);
+    }
+  }
+
+  if (talismanSlots <= 0) {
+    return { talismanSlots: 0, talismanPower, activeCount: 0 };
+  }
+
+  const charTalismanLookup = new Map();
+  const charTalismans = [];
+  for (const [k, t] of iterContainerEntries(state?.characterTalismanMap)) {
+    if (!t || typeof t !== "object") continue;
+    charTalismans.push(t);
+    charTalismanLookup.set(String(k), t);
+    if (t.id != null) charTalismanLookup.set(String(t.id), t);
+    if (typeof t.itemHash === "string" && t.itemHash) charTalismanLookup.set(t.itemHash, t);
+    if (typeof t.talismanHash === "string" && t.talismanHash) charTalismanLookup.set(t.talismanHash, t);
+    if (typeof t.talismanHrid === "string" && t.talismanHrid) charTalismanLookup.set(t.talismanHrid, t);
+    if (typeof t.itemHrid === "string" && t.itemHrid) charTalismanLookup.set(t.itemHrid, t);
+  }
+
+  const rawEntries = [...wearableTalismans];
+  let hasExplicitLoadoutTalismans = false;
+  if (loadout && typeof loadout === "object") {
+    const mapSource = loadout.talismanMap ?? loadout.talismanItemHashMap;
+    const arrSource = Array.isArray(loadout.talismans)
+      ? loadout.talismans
+      : Array.isArray(loadout.talismanItemHrids)
+        ? loadout.talismanItemHrids
+        : Array.isArray(loadout.talismanIds)
+          ? loadout.talismanIds
+          : null;
+    if (mapSource && typeof mapSource === "object") {
+      hasExplicitLoadoutTalismans = true;
+      for (const [slotKey, val] of iterContainerEntries(mapSource)) {
+        if (val == null || val === "") continue;
+        const slotIdx = /^\d+$/.test(String(slotKey)) ? Number(slotKey) : null;
+        rawEntries.push({ entry: val, slotIdx });
+      }
+    } else if (arrSource) {
+      hasExplicitLoadoutTalismans = true;
+      for (const val of arrSource) {
+        if (val == null || val === "") continue;
+        rawEntries.push({ entry: val, slotIdx: null });
+      }
+    }
+  }
+
+  if (!hasExplicitLoadoutTalismans && rawEntries.length === 0 && charTalismans.length > 0) {
+    for (const t of charTalismans) {
+      if (!isCharacterTalismanEquipped(t)) continue;
+      rawEntries.push({ entry: t, slotIdx: null });
+    }
+  }
+
+  const scale = 1 + talismanPower;
+  const modDetailMap = initClientData?.talismanModifierDetailMap || {};
+  let activeCount = 0;
+
+  const applyModifierList = (rawMods) => {
+    if (!rawMods) return;
+    if (Array.isArray(rawMods)) {
+      for (const mod of rawMods) {
+        if (!mod || typeof mod !== "object") continue;
+        const rawKey =
+          (typeof mod.talismanModifierHrid === "string" && mod.talismanModifierHrid) ||
+          (typeof mod.modifierHrid === "string" && mod.modifierHrid) ||
+          (typeof mod.typeHrid === "string" && mod.typeHrid) ||
+          (typeof mod.statHrid === "string" && mod.statHrid) ||
+          (typeof mod.stat === "string" && mod.stat) ||
+          (typeof mod.key === "string" && mod.key) ||
+          (typeof mod.name === "string" && mod.name) ||
+          "";
+        if (!rawKey) continue;
+        const detail = modDetailMap[rawKey] || null;
+        const val =
+          readFiniteNum(mod.value) ??
+          readFiniteNum(mod.amount) ??
+          readFiniteNum(mod.ratioBoost) ??
+          readFiniteNum(mod.flatBoost) ??
+          readFiniteNum(detail?.baseValue) ??
+          readFiniteNum(detail?.value) ??
+          readFiniteNum(detail?.ratioBoost) ??
+          readFiniteNum(detail?.flatBoost) ??
+          0;
+        const statKey = normalizeTalismanStatKey(rawKey, detail);
+        if (!statKey || val === 0) continue;
+        totals[statKey] = num(totals[statKey]) + val * scale;
+      }
+      return;
+    }
+    if (typeof rawMods === "object") {
+      for (const [rawKey, rawVal] of Object.entries(rawMods)) {
+        const detail = modDetailMap[rawKey] || null;
+        const val = rawVal && typeof rawVal === "object"
+          ? (
+              readFiniteNum(rawVal.value) ??
+              readFiniteNum(rawVal.amount) ??
+              readFiniteNum(rawVal.ratioBoost) ??
+              readFiniteNum(rawVal.flatBoost) ??
+              readFiniteNum(detail?.baseValue) ??
+              0
+            )
+          : (readFiniteNum(rawVal) ?? readFiniteNum(detail?.baseValue) ?? 0);
+        const statKey = normalizeTalismanStatKey(rawKey, detail);
+        if (!statKey || val === 0) continue;
+        totals[statKey] = num(totals[statKey]) + val * scale;
+      }
+    }
+  };
+
+  for (const item of rawEntries) {
+    if (activeCount >= talismanSlots) break;
+    let tal = item.entry;
+    if (typeof tal === "number" || typeof tal === "string") {
+      const lookedUp = charTalismanLookup.get(String(tal));
+      tal = lookedUp || parseLoadoutItemRef(tal);
+    } else if (tal && typeof tal === "object" && !tal.modifiers && !tal.talismanModifiers && !tal.modifierMap) {
+      const lookupKey = tal.id != null ? String(tal.id) : (tal.talismanId != null ? String(tal.talismanId) : (typeof tal.itemHash === "string" ? tal.itemHash : ""));
+      const lookedUp = lookupKey ? charTalismanLookup.get(lookupKey) : null;
+      if (lookedUp) tal = { ...lookedUp, ...tal };
+    }
+    if (!tal || typeof tal !== "object") continue;
+
+    const slotIdx = readFiniteNum(tal.slotIndex) ?? readFiniteNum(tal.talismanSlotIndex) ?? item.slotIdx;
+    if (slotIdx !== null && (slotIdx < 0 || slotIdx >= talismanSlots)) continue;
+
+    activeCount += 1;
+    applyModifierList(tal.modifiers ?? tal.talismanModifiers ?? tal.modifierMap);
+
+    const itemHrid = typeof tal.itemHrid === "string" ? tal.itemHrid : (typeof tal.talismanHrid === "string" ? tal.talismanHrid : "");
+    if (itemHrid) {
+      const detail = getItemDetailLookup(state, initClientData, itemHrid);
+      const td = detail?.talismanDetail;
+      const eq = detail?.equipmentDetail;
+      const lv = resolveItemEnhancementLevel(tal, loadout, maxEnhByItem);
+      const mult = getEnhancementMultiplier(initClientData, lv);
+      if (td?.modifiers) applyModifierList(td.modifiers);
+      const statsSrc = eq?.type === "/equipment_types/talisman" && eq.noncombatStats ? eq.noncombatStats : td?.noncombatStats;
+      const enhSrc = eq?.type === "/equipment_types/talisman" && eq.noncombatEnhancementBonuses ? eq.noncombatEnhancementBonuses : td?.noncombatEnhancementBonuses;
+      for (const [k, v] of Object.entries(statsSrc || {})) {
+        if (Number.isFinite(Number(v))) totals[k] = num(totals[k]) + Number(v) * scale;
+      }
+      for (const [k, v] of Object.entries(enhSrc || {})) {
+        if (Number.isFinite(Number(v))) totals[k] = num(totals[k]) + Number(v) * mult * scale;
+      }
+    }
+  }
+
+  return { talismanSlots, talismanPower, activeCount };
+}
+
+export function buildSkillingLoadoutBuffs(totals, skillId) {
+  const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
+  const src = totals && typeof totals === "object" ? totals : {};
+  const buffs = [];
+  const pushBuff = (typeHrid, val, isRatio) => {
+    const n = num(val);
+    if (typeHrid && n !== 0) {
+      buffs.push({
+        typeHrid,
+        flatBoost: isRatio ? 0 : n,
+        flatBoostLevelBonus: 0,
+        ratioBoost: isRatio ? n : 0,
+        ratioBoostLevelBonus: 0,
+      });
+    }
+  };
+  if (skillId) {
+    pushBuff(`/buff_types/${skillId}_level`, num(src[`${skillId}Level`]) + num(src.skillingLevel), false);
+    pushBuff(`/buff_types/${skillId}_success`, src[`${skillId}Success`], true);
+  }
+  pushBuff("/buff_types/action_speed", num(skillId ? src[`${skillId}Speed`] : 0) + num(src.skillingSpeed), false);
+  pushBuff("/buff_types/efficiency", num(skillId ? src[`${skillId}Efficiency`] : 0) + num(src.skillingEfficiency), false);
+  pushBuff("/buff_types/gathering", src.gatheringQuantity, false);
+  pushBuff("/buff_types/success_rate", extractEquipmentChallengeSuccess(src, skillId), true);
+  pushBuff("/buff_types/labyrinth_double_progress", extractEquipmentDoubleProgress(src, skillId), false);
+  pushBuff("/buff_types/wisdom", num(src.wisdom) + num(src.skillingExperience), true);
+  pushBuff(
+    "/buff_types/action_experience",
+    num(skillId ? src[`${skillId}Experience`] : 0) + num(src.actionExperience) + num(skillId ? src[`${skillId}ActionExperience`] : 0),
+    true
+  );
+  return buffs;
+}
+
+export function evaluateSkillingBuffMetrics(skillId, buffs) {
+  const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
+  const m = {
+    skillLevelBonus: 0,
+    efficiencyBonus: 0,
+    actionSpeedBonus: 0,
+    successBonus: 0,
+    experienceBonus: 0,
+    genericExperienceBonus: 0,
+    skillingExperienceBonus: 0,
+    skillExperienceBonus: 0,
+    crateDoubleProgressBonus: 0,
+    gatheringBonus: 0,
+  };
+  const lvlType = `/buff_types/${skillId}_level`;
+  const succType = `/buff_types/${skillId}_success`;
+  const expType = `/buff_types/${skillId}_experience`;
+  const dblType = `/buff_types/${skillId}_challenge_double_progress`;
+  const isGatherOrGourmet = (type) => {
+    if (type === "/buff_types/gathering") return skillId === "milking" || skillId === "foraging" || skillId === "woodcutting";
+    if (type === "/buff_types/gourmet") return skillId === "cooking" || skillId === "brewing";
+    return false;
+  };
+  for (const buff of Array.isArray(buffs) ? buffs : []) {
+    const type = buff?.typeHrid;
+    if (!type) continue;
+    const amt =
+      num(buff.flatBoost) +
+      num(buff.flatBoostLevelBonus) +
+      num(buff.ratioBoost) +
+      num(buff.ratioBoostLevelBonus);
+    if (!Number.isFinite(amt) || amt === 0) continue;
+    if (type === lvlType) m.skillLevelBonus += amt;
+    else if (type === "/buff_types/efficiency") m.efficiencyBonus += amt;
+    else if (type === "/buff_types/action_speed") m.actionSpeedBonus += amt;
+    else if (
+      type === "/buff_types/labyrinth_double_progress" ||
+      type === "/buff_types/skilling_challenge_double_progress" ||
+      type === dblType ||
+      type === "/buff_types/double_progress"
+    ) m.crateDoubleProgressBonus += amt;
+    else if (type === "/buff_types/experience" || type === "/buff_types/wisdom") {
+      m.experienceBonus += amt;
+      m.genericExperienceBonus += amt;
+    } else if (type === "/buff_types/skilling_experience") {
+      m.experienceBonus += amt;
+      m.skillingExperienceBonus += amt;
+    } else if (type === expType || type === "/buff_types/action_experience") {
+      m.experienceBonus += amt;
+      m.skillExperienceBonus += amt;
+    } else if (isGatherOrGourmet(type)) m.gatheringBonus += amt;
+    else if (
+      type === "/buff_types/success_rate" ||
+      type === succType ||
+      type === `/buff_types/${skillId}_challenge_success` ||
+      type === "/buff_types/skilling_challenge_success" ||
+      type === "/buff_types/challenge_success"
+    ) m.successBonus += amt;
+  }
+  return m;
+}
+
 export function computeFloorExitRewards(floor) {
   const f = Math.max(1, Math.floor(Number.isFinite(floor) ? Number(floor) : 1));
   const tokens = f >= 6 ? 5 * f + (5 * (f - 5) * (f - 4)) / 2 : 5 * f;
@@ -644,9 +1052,10 @@ export function createLabyrinthEngine(adapters) {
       const baseExp = Math.max(0, finiteNumber(liveRoom?.recommendedLevel, roomContext.recommendedLevel)) * 50;
       if (baseExp > 0) {
         const eqM = getSkillingActionMetricsFromState(state, skillId, actionTypeHrid, "equipmentActionTypeBuffsDict");
+        const talM = getSkillingActionMetricsFromState(state, skillId, actionTypeHrid, "talismanActionTypeBuffsDict");
         const conM = getSkillingActionMetricsFromState(state, skillId, actionTypeHrid, "consumableActionTypeBuffsDict");
         const detail = computeSkillingExperienceBonusForRoom(
-          state, skillId, actionTypeHrid, [eqM, conM], true, getLabyrinthUpgradeExperienceBonus(getLabyrinthUpgradeLevels())
+          state, skillId, actionTypeHrid, [eqM, talM, conM], true, getLabyrinthUpgradeExperienceBonus(getLabyrinthUpgradeLevels())
         );
         predicted = Math.max(0, baseExp * Math.max(0, finiteNumber(detail?.multiplier, 1)));
       }
@@ -1114,37 +1523,7 @@ export function createLabyrinthEngine(adapters) {
   }
 
   function getSkillingBuffMetrics(skillId, buffs) {
-    const m = createEmptySkillingMetrics();
-    const lvlType = `/buff_types/${skillId}_level`;
-    const succType = `/buff_types/${skillId}_success`;
-    const expType = `/buff_types/${skillId}_experience`;
-    for (const buff of Array.isArray(buffs) ? buffs : []) {
-      const type = buff?.typeHrid;
-      if (!type) continue;
-      const amt = getBuffAmount(buff);
-      if (!Number.isFinite(amt) || amt === 0) continue;
-      if (type === lvlType) m.skillLevelBonus += amt;
-      else if (type === "/buff_types/efficiency") m.efficiencyBonus += amt;
-      else if (type === "/buff_types/action_speed") m.actionSpeedBonus += amt;
-      else if (type === "/buff_types/labyrinth_double_progress") m.crateDoubleProgressBonus += amt;
-      else if (type === "/buff_types/experience" || type === "/buff_types/wisdom") {
-        m.experienceBonus += amt;
-        m.genericExperienceBonus += amt;
-      } else if (type === "/buff_types/skilling_experience") {
-        m.experienceBonus += amt;
-        m.skillingExperienceBonus += amt;
-      } else if (type === expType) {
-        m.experienceBonus += amt;
-        m.skillExperienceBonus += amt;
-      } else if (isDoubleProgressBuffApplicable(skillId, type)) m.gatheringBonus += amt;
-      else if (
-        type === "/buff_types/success_rate" ||
-        type === succType ||
-        type === `/buff_types/${skillId}_challenge_success` ||
-        type === "/buff_types/challenge_success"
-      ) m.successBonus += amt;
-    }
-    return m;
+    return evaluateSkillingBuffMetrics(skillId, buffs);
   }
 
   function getSkillingActionMetricsFromState(state, skillId, actionTypeHrid, stateKey) {
@@ -1155,6 +1534,7 @@ export function createLabyrinthEngine(adapters) {
   function getSkillingGlobalMetrics(state, skillId, actionTypeHrid, options = {}) {
     const includePersonal = options?.includePersonalBuffs !== false;
     const equipmentMetrics = getSkillingActionMetricsFromState(state, skillId, actionTypeHrid, "equipmentActionTypeBuffsDict");
+    const talismanMetrics = getSkillingActionMetricsFromState(state, skillId, actionTypeHrid, "talismanActionTypeBuffsDict");
     if (!Array.isArray(state?.skillingActionTypeBuffsDict?.[actionTypeHrid])) {
       const globalMetrics = createEmptySkillingMetrics();
       const keys = [
@@ -1165,15 +1545,16 @@ export function createLabyrinthEngine(adapters) {
         "mooPassActionTypeBuffsDict",
       ];
       for (const k of keys) addSkillingMetrics(globalMetrics, getSkillingActionMetricsFromState(state, skillId, actionTypeHrid, k));
-      return { equipmentMetrics, globalMetrics };
+      return { equipmentMetrics, talismanMetrics, globalMetrics };
     }
     const globalMetrics = cloneSkillingMetrics(getSkillingActionMetricsFromState(state, skillId, actionTypeHrid, "skillingActionTypeBuffsDict"));
     subtractSkillingMetrics(globalMetrics, equipmentMetrics);
+    subtractSkillingMetrics(globalMetrics, talismanMetrics);
     subtractSkillingMetrics(globalMetrics, getSkillingActionMetricsFromState(state, skillId, actionTypeHrid, "consumableActionTypeBuffsDict"));
     if (!includePersonal) {
       subtractSkillingMetrics(globalMetrics, getSkillingActionMetricsFromState(state, skillId, actionTypeHrid, "personalActionTypeBuffsDict"));
     }
-    return { equipmentMetrics, globalMetrics };
+    return { equipmentMetrics, talismanMetrics, globalMetrics };
   }
 
   function buildLoanSealEffectCatalog(state, initClientData = null) {
@@ -3635,8 +4016,9 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
     const upgLevels = resolveLabyrinthUpgradeLevels(options);
     const upgMetrics = buildLabyrinthUpgradeSkillingMetrics(upgLevels);
     const labExpBonus = getLabyrinthUpgradeExperienceBonus(upgLevels);
-    const { equipmentMetrics, globalMetrics } = getSkillingGlobalMetrics(state, skillId, actionTypeHrid, { includePersonalBuffs: false });
-    const roomLoadout = getSkillingRoomLoadoutMetrics(state, initClientData, room, skillId, actionTypeHrid, maxEnhancementByItem, equipmentMetrics);
+    const { equipmentMetrics, talismanMetrics, globalMetrics } = getSkillingGlobalMetrics(state, skillId, actionTypeHrid, { includePersonalBuffs: false });
+    const fallbackLoadoutMetrics = addSkillingMetrics(cloneSkillingMetrics(equipmentMetrics), talismanMetrics);
+    const roomLoadout = getSkillingRoomLoadoutMetrics(state, initClientData, room, skillId, actionTypeHrid, maxEnhancementByItem, fallbackLoadoutMetrics);
     const crateMetrics = getSkillingBuffMetrics(skillId, getCrateBuffs(initClientData, String(crateSel?.teaCrateItemHrid || "")));
     const combined = createEmptySkillingMetrics();
     for (const part of [globalMetrics, roomLoadout.metrics, crateMetrics, upgMetrics]) {
@@ -4123,7 +4505,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
     const totals = {};
     const addEntry = (entry) => {
       const eq = entry?.itemHrid ? getItemDetailByHrid(state, initClientData, entry.itemHrid)?.equipmentDetail : null;
-      if (!eq) return;
+      if (!eq || eq.type === "/equipment_types/talisman") return;
       const lv = nonNegInt(resolveWearableEnhancement(entry, loadout, maxEnhByItem), 0);
       const tbl = initClientData?.enhancementLevelTotalBonusMultiplierTable;
       const mult = tbl && Object.hasOwn(tbl, lv) && Number.isFinite(Number(tbl[lv])) ? Number(tbl[lv]) : lv;
@@ -4137,18 +4519,9 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
       addEntry(parseWearableReference(rawRef) || (reqTool && slotKey === reqTool ? getCurTool() : null));
     }
     if (reqTool && !sawTool) addEntry(getCurTool());
+    applyLoadoutTalismanBonuses(totals, loadout, state, initClientData, maxEnhByItem);
 
-    const buffs = [];
-    const pushBuff = (typeHrid, val, isRatio) => {
-      const n = finiteNumber(val);
-      if (typeHrid && n !== 0) buffs.push({ typeHrid, flatBoost: isRatio ? 0 : n, flatBoostLevelBonus: 0, ratioBoost: isRatio ? n : 0, ratioBoostLevelBonus: 0 });
-    };
-    pushBuff("/buff_types/action_speed", finiteNumber(totals[`${skillId}Speed`]) + finiteNumber(totals.skillingSpeed), false);
-    pushBuff("/buff_types/efficiency", finiteNumber(totals[`${skillId}Efficiency`]) + finiteNumber(totals.skillingEfficiency), false);
-    pushBuff("/buff_types/gathering", totals.gatheringQuantity, false);
-    pushBuff(`/buff_types/${skillId}_success`, totals[`${skillId}Success`], true);
-    pushBuff("/buff_types/success_rate", extractEquipmentChallengeSuccess(totals, skillId), true);
-    pushBuff("/buff_types/wisdom", finiteNumber(totals.wisdom) + finiteNumber(totals.skillingExperience) + finiteNumber(totals[`${skillId}Experience`]), true);
+    const buffs = buildSkillingLoadoutBuffs(totals, skillId);
 
     return {
       metrics: getSkillingBuffMetrics(skillId, buffs),

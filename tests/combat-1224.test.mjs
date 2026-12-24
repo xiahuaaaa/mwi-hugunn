@@ -8,9 +8,13 @@ import {
   COMBAT_MODEL_SIGNATURE,
   COMBAT_SIM_CHUNK_CACHE_BUST,
   SIMULATOR_SUPPORTED_EQUIPMENT_TYPES,
+  applyLoadoutTalismanBonuses,
+  buildSkillingLoadoutBuffs,
   computeFloorExitRewards,
   computeSkillingSuccessChance,
+  evaluateSkillingBuffMetrics,
   extractEquipmentChallengeSuccess,
+  extractEquipmentDoubleProgress,
   resolveCombatSimUrls,
 } from "../src/features/combat/labyrinth-engine.js";
 
@@ -69,6 +73,155 @@ describe("MWI 2026/12/24 Wave 3 — Labyrinth Skilling Success Rate", () => {
 
     // Does not leak unrelated skill challenge success
     assert.equal(extractEquipmentChallengeSuccess({ foragingChallengeSuccess: 0.14 }, "milking"), 0);
+  });
+
+  it("extracts Explorer gear skillingChallengeDoubleProgress (+0 and +10) into crateDoubleProgressBonus", () => {
+    const enhMult10 = 16.5;
+    // 4-piece Explorer's gear at +0: 4 * 0.02 = 0.08
+    const baseTotals = { skillingChallengeDoubleProgress: 4 * 0.02 };
+    assert.ok(Math.abs(extractEquipmentDoubleProgress(baseTotals, "alchemy") - 0.08) < 1e-9);
+    const baseMetrics = evaluateSkillingBuffMetrics("alchemy", buildSkillingLoadoutBuffs(baseTotals, "alchemy"));
+    assert.ok(Math.abs(baseMetrics.crateDoubleProgressBonus - 0.08) < 1e-9);
+
+    // 4-piece Explorer's gear at +10: 4 * (0.02 + 0.0004 * 16.5) = 4 * 0.0266 = 0.1064
+    const enhTotals = {
+      skillingChallengeDoubleProgress: 4 * (0.02 + 0.0004 * enhMult10),
+      alchemyChallengeDoubleProgress: 0.015,
+    };
+    const expectedDouble = 4 * (0.02 + 0.0004 * enhMult10) + 0.015;
+    assert.ok(Math.abs(extractEquipmentDoubleProgress(enhTotals, "alchemy") - expectedDouble) < 1e-9);
+    const enhMetrics = evaluateSkillingBuffMetrics("alchemy", buildSkillingLoadoutBuffs(enhTotals, "alchemy"));
+    assert.ok(Math.abs(enhMetrics.crateDoubleProgressBonus - expectedDouble) < 1e-9);
+
+    // Does not leak unrelated skill double progress
+    assert.equal(extractEquipmentDoubleProgress({ foragingChallengeDoubleProgress: 0.05 }, "alchemy"), 0);
+  });
+
+  it("applies Belt talismanPower x skilling talisman modifiers capped at talismanSlots with safe fallback", () => {
+    const initClientData = {
+      enhancementLevelTotalBonusMultiplierTable: [0, 1, 2, 3, 4, 5, 6.5, 8, 10, 12, 16.5],
+      itemDetailMap: {
+        "/items/dragon_belt": {
+          hrid: "/items/dragon_belt",
+          equipmentDetail: {
+            type: "/equipment_types/belt",
+            combatStats: { talismanSlots: 2, talismanPower: 0.2 },
+            combatEnhancementBonuses: { talismanPower: 0.01 },
+          },
+        },
+      },
+      talismanModifierDetailMap: {
+        AlchemySpeed: { baseValue: 0.03 },
+        SkillingEfficiency: { baseValue: 0.04 },
+        SkillingChallengeSuccess: { baseValue: 0.02 },
+        SkillingChallengeDoubleProgress: { baseValue: 0.015 },
+        AlchemyExperience: { baseValue: 0.05 },
+      },
+    };
+
+    // Dragon Belt +10 => talismanPower = 0.2 + 0.01 * 16.5 = 0.365 => scale = 1.365, slots = 2
+    // 3 talismans provided, third must be capped out by talismanSlots = 2
+    const loadout = {
+      useExactEnhancement: true,
+      wearableMap: {
+        "/item_locations/belt": "123::/item_locations/belt::/items/dragon_belt::10",
+      },
+      talismanMap: {
+        "0": {
+          slotIndex: 0,
+          modifiers: [
+            { talismanModifierHrid: "AlchemySpeed", value: 0.03 },
+            { talismanModifierHrid: "SkillingChallengeSuccess", value: 0.02 },
+          ],
+        },
+        "1": {
+          slotIndex: 1,
+          modifiers: [
+            { talismanModifierHrid: "SkillingEfficiency", value: 0.04 },
+            { talismanModifierHrid: "SkillingChallengeDoubleProgress", value: 0.015 },
+            { talismanModifierHrid: "AlchemyExperience", value: 0.05 },
+          ],
+        },
+        "2": {
+          slotIndex: 2,
+          modifiers: [
+            { talismanModifierHrid: "AlchemySpeed", value: 0.99 },
+          ],
+        },
+      },
+    };
+
+    const totals = {};
+    const info = applyLoadoutTalismanBonuses(totals, loadout, {}, initClientData, new Map());
+    const scale = 1 + (0.2 + 0.01 * 16.5);
+    assert.equal(info.talismanSlots, 2);
+    assert.equal(info.activeCount, 2);
+    assert.ok(Math.abs(info.talismanPower - 0.365) < 1e-9);
+    assert.ok(Math.abs(totals.alchemySpeed - 0.03 * scale) < 1e-9);
+    assert.ok(Math.abs(totals.skillingEfficiency - 0.04 * scale) < 1e-9);
+    assert.ok(Math.abs(totals.skillingChallengeSuccess - 0.02 * scale) < 1e-9);
+    assert.ok(Math.abs(totals.skillingChallengeDoubleProgress - 0.015 * scale) < 1e-9);
+    assert.ok(Math.abs(totals.alchemyExperience - 0.05 * scale) < 1e-9);
+
+    const metrics = evaluateSkillingBuffMetrics("alchemy", buildSkillingLoadoutBuffs(totals, "alchemy"));
+    assert.ok(Math.abs(metrics.actionSpeedBonus - 0.03 * scale) < 1e-9);
+    assert.ok(Math.abs(metrics.efficiencyBonus - 0.04 * scale) < 1e-9);
+    assert.ok(Math.abs(metrics.successBonus - 0.02 * scale) < 1e-9);
+    assert.ok(Math.abs(metrics.crateDoubleProgressBonus - 0.015 * scale) < 1e-9);
+    assert.ok(Math.abs(metrics.skillExperienceBonus - 0.05 * scale) < 1e-9);
+    assert.equal(metrics.genericExperienceBonus, 0);
+
+    // Safe no-op when belt or talismans are absent (older saves/servers)
+    const emptyTotals = {};
+    const noBelt = applyLoadoutTalismanBonuses(emptyTotals, { wearableMap: {} }, {}, initClientData, new Map());
+    assert.equal(noBelt.talismanSlots, 0);
+    assert.equal(noBelt.activeCount, 0);
+    assert.deepEqual(emptyTotals, {});
+
+    // Fallback to state.characterTalismanMap when loadout omits talismanMap
+    const fallbackTotals = {};
+    const fallbackState = {
+      characterTalismanMap: {
+        t1: { id: "t1", isEquipped: true, slotIndex: 0, modifiers: [{ talismanModifierHrid: "SkillingSpeed", value: 0.02 }] },
+        t2: { id: "t2", isEquipped: false, modifiers: [{ talismanModifierHrid: "SkillingSpeed", value: 0.5 }] },
+      },
+    };
+    const fallbackInfo = applyLoadoutTalismanBonuses(
+      fallbackTotals,
+      { useExactEnhancement: true, wearableMap: { "/item_locations/belt": "123::/item_locations/belt::/items/dragon_belt::0" } },
+      fallbackState,
+      initClientData,
+      new Map()
+    );
+    assert.equal(fallbackInfo.activeCount, 1);
+    assert.ok(Math.abs(fallbackTotals.skillingSpeed - 0.02 * 1.2) < 1e-9);
+  });
+
+  it("routes equipment ${skillId}Experience to multiplicative action_experience rather than additive wisdom", () => {
+    const totals = {
+      wisdom: 0.5,
+      alchemyExperience: 0.3,
+    };
+    const buffs = buildSkillingLoadoutBuffs(totals, "alchemy");
+    const wisdomBuff = buffs.find((b) => b.typeHrid === "/buff_types/wisdom");
+    const actionExpBuff = buffs.find((b) => b.typeHrid === "/buff_types/action_experience");
+    assert.ok(wisdomBuff && Math.abs(wisdomBuff.ratioBoost - 0.5) < 1e-9);
+    assert.ok(actionExpBuff && Math.abs(actionExpBuff.ratioBoost - 0.3) < 1e-9);
+
+    const metrics = evaluateSkillingBuffMetrics("alchemy", [
+      ...buffs,
+      { typeHrid: "/buff_types/skilling_experience", flatBoost: 0, ratioBoost: 0.2 },
+    ]);
+    assert.ok(Math.abs(metrics.genericExperienceBonus - 0.5) < 1e-9);
+    assert.ok(Math.abs(metrics.skillingExperienceBonus - 0.2) < 1e-9);
+    assert.ok(Math.abs(metrics.skillExperienceBonus - 0.3) < 1e-9);
+
+    // Independent multiplicative product: (1 + 0.5) * (1 + 0.2) * (1 + 0.3) = 2.34 (NOT (1 + 0.8) * 1.2 = 2.16)
+    const mult =
+      (1 + metrics.genericExperienceBonus) *
+      (1 + metrics.skillingExperienceBonus) *
+      (1 + metrics.skillExperienceBonus);
+    assert.ok(Math.abs(mult - 2.34) < 1e-9);
   });
 });
 
