@@ -95,13 +95,41 @@ export interface ActionTypeBuffSources {
   readonly consumable: Record<string, any[]>;
   readonly equipment: Record<string, any[]>;
   readonly personal: Record<string, any[]>;
+  readonly talisman?: Record<string, any[]>;
   readonly equipmentTaskActionBuffs: any[];
+}
+
+export interface CharacterTalisman {
+  readonly id?: number | string;
+  readonly itemHrid?: string;
+  readonly talismanHrid?: string;
+  readonly talismanTypeHrid?: string;
+  readonly iconHrid?: string;
+  readonly slotIndex?: number | null;
+  readonly isEquipped?: boolean;
+  readonly modifiers?: ReadonlyArray<Record<string, any>>;
+  readonly [key: string]: any;
+}
+
+export interface ActiveBeltInfo {
+  readonly itemHrid: string | null;
+  readonly enhancementLevel: number;
+  readonly talismanSlots: number;
+  readonly talismanPower: number;
+}
+
+export interface TalismanModifierSummary {
+  readonly belt: ActiveBeltInfo;
+  readonly equippedCount: number;
+  readonly activeCount: number;
+  readonly modifiers: Readonly<Record<string, number>>;
 }
 
 export interface LabyrinthMeta {
   readonly pathCap: number;
   readonly maxAttempts: number;
   readonly fullAutoFloor: number;
+  readonly autoRestart: boolean;
   readonly skipThresholds: Readonly<Record<string, number>>;
   readonly rev: number;
 }
@@ -125,6 +153,10 @@ export interface GameDataAPI {
   getGuildActionBuffs(): Record<string, any[]>;
   getActionTypeBuffSources(): ActionTypeBuffSources;
   getCharacterLoadouts(): Record<string, any>;
+  getCharacterTalismans(): CharacterTalisman[];
+  getEquippedTalismans(): CharacterTalisman[];
+  getActiveBeltInfo(): ActiveBeltInfo;
+  getTalismanModifiers(): TalismanModifierSummary;
   getLabyrinthData(): any | null;
   getLabyrinthMeta(): LabyrinthMeta;
   getBattleData(): any | null;

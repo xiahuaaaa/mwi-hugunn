@@ -1,7 +1,185 @@
 import { walkReactFiber } from "./dom-utils";
 import { decompressFromUTF16 } from "./lz-utf16";
-import type { ActionTypeBuffSources, GameDataAPI, LabyrinthMeta } from "./types";
+import type {
+  ActionTypeBuffSources,
+  ActiveBeltInfo,
+  CharacterTalisman,
+  GameDataAPI,
+  LabyrinthMeta,
+  TalismanModifierSummary,
+} from "./types";
 import { wsBus } from "./ws-bus";
+
+const FALLBACK_ENHANCEMENT_MULT_TABLE: readonly number[] = [
+  0, 1, 2.1, 3.3, 4.6, 6, 7.5, 9.1, 10.8, 12.6, 14.5, 16.7, 19.2, 22, 25.1, 28.5, 32.2, 36.2, 40.5, 45.1, 50,
+];
+
+const FALLBACK_BELT_SPECS: Readonly<Record<string, { readonly slots: number; readonly basePower: number; readonly enhPower: number }>> = {
+  "/items/talisman_belt": { slots: 1, basePower: 0.1, enhPower: 0.002 },
+  "/items/dragon_belt": { slots: 2, basePower: 0.15, enhPower: 0.003 },
+  "/items/orions_belt": { slots: 3, basePower: 0.2, enhPower: 0.004 },
+  "/items/orions_belt_refined": { slots: 3, basePower: 0.216, enhPower: 0.00432 },
+};
+
+const EMPTY_BELT: ActiveBeltInfo = {
+  itemHrid: null,
+  enhancementLevel: 0,
+  talismanSlots: 0,
+  talismanPower: 0,
+};
+
+function readFiniteNumber(val: unknown): number | null {
+  return typeof val === "number" && Number.isFinite(val) ? val : null;
+}
+
+function normalizeTalismanCollection(raw: unknown): CharacterTalisman[] {
+  if (!raw) return [];
+  if (Array.isArray(raw)) return raw.filter((t): t is CharacterTalisman => Boolean(t && typeof t === "object"));
+  if (raw instanceof Map) {
+    return Array.from(raw.values()).filter((t): t is CharacterTalisman => Boolean(t && typeof t === "object"));
+  }
+  if (typeof raw === "object") {
+    return Object.values(raw as Record<string, unknown>).filter((t): t is CharacterTalisman => Boolean(t && typeof t === "object"));
+  }
+  return [];
+}
+
+function isTalismanEquipped(t: CharacterTalisman | null | undefined): boolean {
+  if (!t || typeof t !== "object") return false;
+  if (typeof t.isEquipped === "boolean") return t.isEquipped;
+  if (typeof t.slotIndex === "number" && Number.isFinite(t.slotIndex) && t.slotIndex >= 0) return true;
+  if (typeof t.talismanSlotIndex === "number" && Number.isFinite(t.talismanSlotIndex) && t.talismanSlotIndex >= 0) return true;
+  if (typeof t.itemLocationHrid === "string" && t.itemLocationHrid && t.itemLocationHrid !== "/item_locations/inventory") return true;
+  return false;
+}
+
+function patchTalismans(target: CharacterTalisman[], delta: readonly CharacterTalisman[]): void {
+  for (const t of delta) {
+    if (!t || typeof t !== "object") continue;
+    const key = t.id ?? t.talismanHrid ?? t.itemHrid;
+    const idx = key != null ? target.findIndex((cur) => (cur.id ?? cur.talismanHrid ?? cur.itemHrid) === key) : -1;
+    const removed = t.count === 0 || t.isDeleted === true || t.deleted === true;
+    if (idx !== -1) {
+      if (removed) target.splice(idx, 1);
+      else target[idx] = { ...target[idx], ...t };
+    } else if (!removed) {
+      target.push(t);
+    }
+  }
+}
+
+export function computeActiveBeltInfo(characterItems: readonly any[], clientData: any): ActiveBeltInfo {
+  if (!Array.isArray(characterItems) || !characterItems.length) return EMPTY_BELT;
+  const itemDetailMap = clientData?.itemDetailMap || {};
+  let beltItem: any = null;
+  for (const item of characterItems) {
+    if (!item || (item.count !== undefined && item.count <= 0)) continue;
+    if (item.itemLocationHrid === "/item_locations/inventory") continue;
+    const eqType = itemDetailMap[item.itemHrid]?.equipmentDetail?.type;
+    if (item.itemLocationHrid === "/item_locations/belt" || eqType === "/equipment_types/belt") {
+      beltItem = item;
+      break;
+    }
+  }
+  if (!beltItem?.itemHrid) return EMPTY_BELT;
+
+  const itemHrid: string = beltItem.itemHrid;
+  const enhLevel = Math.max(0, Math.trunc(Number(beltItem.enhancementLevel) || 0));
+  const eq = itemDetailMap[itemHrid]?.equipmentDetail;
+  const fallback = FALLBACK_BELT_SPECS[itemHrid];
+
+  const slots =
+    readFiniteNumber(eq?.talismanSlots) ??
+    readFiniteNumber(eq?.noncombatStats?.talismanSlots) ??
+    readFiniteNumber(eq?.combatStats?.talismanSlots) ??
+    fallback?.slots ??
+    0;
+  const basePower =
+    readFiniteNumber(eq?.talismanPower) ??
+    readFiniteNumber(eq?.noncombatStats?.talismanPower) ??
+    readFiniteNumber(eq?.combatStats?.talismanPower) ??
+    fallback?.basePower ??
+    0;
+  const enhPowerBonus =
+    readFiniteNumber(eq?.noncombatEnhancementBonuses?.talismanPower) ??
+    readFiniteNumber(eq?.combatEnhancementBonuses?.talismanPower) ??
+    readFiniteNumber(eq?.enhancementBonuses?.talismanPower) ??
+    fallback?.enhPower ??
+    0;
+
+  const multTable = clientData?.enhancementLevelTotalBonusMultiplierTable;
+  const mult =
+    Array.isArray(multTable) && typeof multTable[enhLevel] === "number" && Number.isFinite(multTable[enhLevel])
+      ? multTable[enhLevel]
+      : FALLBACK_ENHANCEMENT_MULT_TABLE[enhLevel] ?? 0;
+
+  const talismanPower = Math.max(0, basePower + enhPowerBonus * mult);
+  return {
+    itemHrid,
+    enhancementLevel: enhLevel,
+    talismanSlots: Math.max(0, Math.trunc(slots)),
+    talismanPower: Number.isFinite(talismanPower) ? talismanPower : 0,
+  };
+}
+
+export function computeTalismanModifiers(
+  talismans: readonly CharacterTalisman[],
+  belt: ActiveBeltInfo,
+  clientData?: any
+): TalismanModifierSummary {
+  const equipped = Array.isArray(talismans) ? talismans.filter(isTalismanEquipped) : [];
+  if (!equipped.length || belt.talismanSlots <= 0) {
+    return { belt, equippedCount: equipped.length, activeCount: 0, modifiers: {} };
+  }
+
+  const active: CharacterTalisman[] = [];
+  for (const t of equipped) {
+    const slotIdx = readFiniteNumber(t.slotIndex) ?? readFiniteNumber(t.talismanSlotIndex);
+    if (slotIdx !== null && slotIdx >= belt.talismanSlots) continue;
+    if (active.length >= belt.talismanSlots) break;
+    active.push(t);
+  }
+
+  const power = Number.isFinite(belt.talismanPower) && belt.talismanPower > 0 ? belt.talismanPower : 0;
+  const modifierDetailMap = clientData?.talismanModifierDetailMap || {};
+  const totals: Record<string, number> = {};
+
+  for (const t of active) {
+    const rawMods = Array.isArray(t.modifiers)
+      ? t.modifiers
+      : Array.isArray(t.talismanModifiers)
+        ? t.talismanModifiers
+        : [];
+    for (const mod of rawMods) {
+      if (!mod || typeof mod !== "object") continue;
+      const key =
+        (typeof mod.talismanModifierHrid === "string" && mod.talismanModifierHrid) ||
+        (typeof mod.modifierHrid === "string" && mod.modifierHrid) ||
+        (typeof mod.typeHrid === "string" && mod.typeHrid) ||
+        (typeof mod.statHrid === "string" && mod.statHrid) ||
+        "";
+      if (!key) continue;
+      const detail = modifierDetailMap[key];
+      const baseVal =
+        readFiniteNumber(mod.value) ??
+        readFiniteNumber(mod.ratioBoost) ??
+        readFiniteNumber(mod.flatBoost) ??
+        readFiniteNumber(mod.amount) ??
+        readFiniteNumber(detail?.baseValue) ??
+        0;
+      const scaled = baseVal * power;
+      if (!Number.isFinite(scaled) || scaled === 0) continue;
+      totals[key] = (totals[key] || 0) + scaled;
+    }
+  }
+
+  return {
+    belt,
+    equippedCount: equipped.length,
+    activeCount: active.length,
+    modifiers: totals,
+  };
+}
 
 function mergeMarketListings(cur: any[] = [], upd: any[] = []): any[] {
   if (!upd.length) return [...cur];
@@ -58,6 +236,7 @@ const BUFF_EVENTS: ReadonlyArray<[string, string, keyof InMemoryGameData, boolea
   ["guild_buffs_updated", "guildActionTypeBuffsMap", "guildActionBuffs"],
   ["achievement_buffs_updated", "achievementActionTypeBuffsMap", "achievementBuffs"],
   ["consumable_buffs_updated", "consumableActionTypeBuffsMap", "consumableBuffs"],
+  ["talisman_buffs_updated", "talismanActionTypeBuffsMap", "talismanBuffs"],
 ];
 
 class InMemoryGameData implements GameDataAPI {
@@ -81,13 +260,17 @@ class InMemoryGameData implements GameDataAPI {
   achievementBuffs: Record<string, any[]> = {};
   consumableBuffs: Record<string, any[]> = {};
   equipmentBuffs: Record<string, any[]> = {};
+  talismanBuffs: Record<string, any[]> = {};
   private equipmentTaskActionBuffs: any[] = [];
   private characterLoadouts: Record<string, any> = {};
+  private characterTalismans: CharacterTalisman[] = [];
+  private hasInitCharTalismans = false;
   private hasInitCharBuffs = false;
   private labyrinthData: any | null = null;
   private labyrinthPathCap = 0;
   private labyrinthMaxAttempts = 0;
   private labyrinthFullAutoFloor = 0;
+  private labyrinthAutoRestart = false;
   private labyrinthSkipThresholds: Record<string, number> = {};
   private hasLabyrinthSetting = false;
   private labyrinthRev = 0;
@@ -138,14 +321,19 @@ class InMemoryGameData implements GameDataAPI {
       this.achievementBuffs = data.achievementActionTypeBuffsMap || {};
       this.consumableBuffs = data.consumableActionTypeBuffsMap || {};
       this.equipmentBuffs = data.equipmentActionTypeBuffsMap || {};
+      this.talismanBuffs = data.talismanActionTypeBuffsMap || {};
       this.equipmentTaskActionBuffs = Array.isArray(data.equipmentTaskActionBuffs) ? data.equipmentTaskActionBuffs : [];
       this.characterLoadouts = data.characterLoadoutMap || {};
+      this.characterTalismans = this.extractTalismansFromPayload(data);
+      this.hasInitCharTalismans =
+        "characterTalismans" in data || "characterTalismanMap" in data || "equippedTalismans" in data || "equippedTalismanMap" in data;
       this.hasInitCharBuffs = true;
 
       this.labyrinthData = data.labyrinth ?? null;
       this.labyrinthPathCap = Number(data.characterInfo?.labyrinthPathCap) || 0;
       this.labyrinthMaxAttempts = 0;
       this.labyrinthFullAutoFloor = 0;
+      this.labyrinthAutoRestart = false;
       this.labyrinthSkipThresholds = {};
       this.hasLabyrinthSetting = false;
       this.labyrinthRev++;
@@ -293,6 +481,41 @@ class InMemoryGameData implements GameDataAPI {
       this.emit("labyrinth_updated", data);
     });
 
+    for (const ev of [
+      "talismans_updated",
+      "talisman_updated",
+      "character_talismans_updated",
+      "equipped_talismans_updated",
+      "talisman_slots_updated",
+    ]) {
+      wsBus.on(ev, (data) => {
+        if (!data || typeof data !== "object") return;
+        const delta = normalizeTalismanCollection(data.endCharacterTalismans);
+        if (delta.length) {
+          patchTalismans(this.characterTalismans, delta);
+          this.hasInitCharTalismans = true;
+        } else {
+          const full = this.extractTalismansFromPayload(data);
+          if (
+            full.length ||
+            "characterTalismans" in data ||
+            "characterTalismanMap" in data ||
+            "equippedTalismans" in data ||
+            "equippedTalismanMap" in data
+          ) {
+            this.characterTalismans = full;
+            this.hasInitCharTalismans = true;
+          }
+        }
+        if (data.talismanActionTypeBuffsMap) {
+          this.talismanBuffs = data.talismanActionTypeBuffsMap;
+          this.hasInitCharBuffs = true;
+          this.emit("buffs_updated", data);
+        }
+        this.emit("talismans_updated", data);
+      });
+    }
+
     wsBus.on("new_battle", (data) => {
       this.battleData = data;
       this.emit("new_battle", data);
@@ -329,8 +552,19 @@ class InMemoryGameData implements GameDataAPI {
   private applyLabyrinthSetting(setting: Record<string, any>): void {
     this.labyrinthMaxAttempts = setting.labyrinthMaxAttemptsPerRoom ?? 1;
     this.labyrinthFullAutoFloor = setting.labyrinthFullAutoFloor || 0;
+    this.labyrinthAutoRestart = Boolean(
+      setting.labyrinthAutoRestart ?? setting.isLabyrinthAutoRestart ?? setting.labyrinthAutoRestartEnabled ?? false
+    );
     this.labyrinthSkipThresholds = extractSkipThresholds(setting);
     this.hasLabyrinthSetting = true;
+  }
+
+  private extractTalismansFromPayload(data: any): CharacterTalisman[] {
+    if (!data || typeof data !== "object") return [];
+    const primary = normalizeTalismanCollection(data.characterTalismans ?? data.characterTalismanMap ?? data.characterTalismanDict);
+    if (primary.length) return primary;
+    const equipped = normalizeTalismanCollection(data.equippedTalismans ?? data.equippedTalismanMap ?? data.talismanSlots);
+    return equipped.map((t, idx) => (t.isEquipped !== undefined || t.slotIndex !== undefined ? t : { ...t, isEquipped: true, slotIndex: idx }));
   }
 
   getClientData(): any | null {
@@ -432,6 +666,7 @@ class InMemoryGameData implements GameDataAPI {
       consumable: st?.consumableActionTypeBuffsDict || this.consumableBuffs,
       equipment: st?.equipmentActionTypeBuffsDict || this.equipmentBuffs,
       personal: st?.personalActionTypeBuffsDict || this.personalBuffs,
+      talisman: st?.talismanActionTypeBuffsDict || this.talismanBuffs,
       equipmentTaskActionBuffs: Array.isArray(st?.equipmentTaskActionBuffs)
         ? st.equipmentTaskActionBuffs
         : this.equipmentTaskActionBuffs,
@@ -442,6 +677,24 @@ class InMemoryGameData implements GameDataAPI {
     return Object.keys(this.characterLoadouts).length
       ? this.characterLoadouts
       : this.getReactGameCore()?.state?.characterLoadoutDict || this.characterLoadouts;
+  }
+
+  getCharacterTalismans(): CharacterTalisman[] {
+    if (this.hasInitCharTalismans || this.characterTalismans.length) return this.characterTalismans;
+    const st = this.getReactGameCore()?.state;
+    return this.extractTalismansFromPayload(st);
+  }
+
+  getEquippedTalismans(): CharacterTalisman[] {
+    return this.getCharacterTalismans().filter(isTalismanEquipped);
+  }
+
+  getActiveBeltInfo(): ActiveBeltInfo {
+    return computeActiveBeltInfo(this.getCharacterItems(), this.getClientData());
+  }
+
+  getTalismanModifiers(): TalismanModifierSummary {
+    return computeTalismanModifiers(this.getCharacterTalismans(), this.getActiveBeltInfo(), this.getClientData());
   }
 
   getLabyrinthData(): any | null {
@@ -467,6 +720,14 @@ class InMemoryGameData implements GameDataAPI {
       pathCap: this.labyrinthPathCap > 0 ? this.labyrinthPathCap : Number(st?.characterInfo?.labyrinthPathCap) || 3,
       maxAttempts: this.hasLabyrinthSetting ? this.labyrinthMaxAttempts : st?.characterSetting?.labyrinthMaxAttemptsPerRoom ?? 1,
       fullAutoFloor: this.hasLabyrinthSetting ? this.labyrinthFullAutoFloor : st?.characterSetting?.labyrinthFullAutoFloor || 0,
+      autoRestart: this.hasLabyrinthSetting
+        ? this.labyrinthAutoRestart
+        : Boolean(
+            st?.characterSetting?.labyrinthAutoRestart ??
+              st?.characterSetting?.isLabyrinthAutoRestart ??
+              st?.characterSetting?.labyrinthAutoRestartEnabled ??
+              false
+          ),
       skipThresholds: this.hasLabyrinthSetting ? this.labyrinthSkipThresholds : extractSkipThresholds(st?.characterSetting),
       rev: this.labyrinthRev,
     };
