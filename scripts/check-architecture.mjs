@@ -36,17 +36,43 @@ function compareSemver(a, b) {
 
 // Enforce package.json version bump whenever runtime sources (src/ or build.mjs) change since the last version-bump commit
 try {
-  const verCommit = execFileSync(
+  const verCommits = execFileSync(
     "git",
-    ["log", "-1", "--format=%H", '-G"version"', "--", "package.json"],
+    ["log", "--full-history", "-n", "20", "--format=%H", '-G"version"', "--", "package.json"],
     { cwd: root, stdio: "pipe" }
-  ).toString("utf8").trim();
-  if (verCommit) {
-    const basePkgRaw = execFileSync("git", ["show", `${verCommit}:package.json`], { cwd: root, stdio: "pipe" }).toString("utf8");
-    const baseVer = JSON.parse(basePkgRaw).version;
-    const changedSinceBase = execFileSync(
+  ).toString("utf8").split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+  if (verCommits.length > 0) {
+    let maxVerCommit = verCommits[0];
+    let maxBaseVer = "0.0.0";
+    for (const c of verCommits) {
+      try {
+        const raw = execFileSync("git", ["show", `${c}:package.json`], { cwd: root, stdio: "pipe" }).toString("utf8");
+        const ver = JSON.parse(raw).version;
+        if (compareSemver(ver, maxBaseVer) > 0) {
+          maxBaseVer = ver;
+          maxVerCommit = c;
+        }
+      } catch {
+        // Ignore commits where package.json cannot be parsed.
+      }
+    }
+    if (compareSemver(pkg.version, maxBaseVer) < 0) {
+      fail(`package.json version (${pkg.version}) is lower than ancestor version commit ${maxVerCommit.slice(0, 7)} (v${maxBaseVer})`);
+    }
+    const excludeVerCommits = verCommits.map((c) => `^${c}`);
+    const committedSrc = execFileSync(
       "git",
-      ["diff", "--name-only", verCommit, "--", "src/", "build.mjs"],
+      ["log", "--no-merges", "--name-only", "--pretty=format:", "HEAD", ...excludeVerCommits, "--", "src/", "build.mjs"],
+      { cwd: root, stdio: "pipe" }
+    ).toString("utf8").trim();
+    const mergeConflictSrc = execFileSync(
+      "git",
+      ["log", "--merges", "--cc", "--name-only", "--pretty=format:", "HEAD", ...excludeVerCommits, "--", "src/", "build.mjs"],
+      { cwd: root, stdio: "pipe" }
+    ).toString("utf8").trim();
+    const workingTreeSrc = execFileSync(
+      "git",
+      ["diff", "--name-only", "HEAD", "--", "src/", "build.mjs"],
       { cwd: root, stdio: "pipe" }
     ).toString("utf8").trim();
     const untrackedSrc = execFileSync(
@@ -54,8 +80,8 @@ try {
       ["ls-files", "--others", "--exclude-standard", "--", "src/"],
       { cwd: root, stdio: "pipe" }
     ).toString("utf8").trim();
-    if ((changedSinceBase || untrackedSrc) && compareSemver(pkg.version, baseVer) <= 0) {
-      fail(`Runtime sources changed since version commit ${verCommit.slice(0, 7)} (v${baseVer}), but package.json version (${pkg.version}) was not bumped`);
+    if ((committedSrc || mergeConflictSrc || workingTreeSrc || untrackedSrc) && compareSemver(pkg.version, maxBaseVer) <= 0) {
+      fail(`Runtime sources changed since version commit ${maxVerCommit.slice(0, 7)} (v${maxBaseVer}), but package.json version (${pkg.version}) was not bumped`);
     }
   }
 } catch {
