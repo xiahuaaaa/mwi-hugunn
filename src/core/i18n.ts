@@ -37,7 +37,11 @@ class LiteI18n implements I18nAPI {
   getItemName = (h: string): string => this.resolve(h, "itemNames", "itemDetailMap", "/items/");
   getActionName = (h: string): string => this.resolve(h, "actionNames", "actionDetailMap", "/actions/");
   getSkillName = (h: string): string => this.resolve(h, "skillNames", "skillDetailMap", "/skills/");
-  getMonsterName = (h: string): string => this.resolve(h, "monsterNames", "monsterDetailMap", "/monsters/");
+  getMonsterName = (h: string): string =>
+    this.getName(h, "monsterNames") ||
+    gameData.getClientData()?.combatMonsterDetailMap?.[h]?.name ||
+    gameData.getClientData()?.monsterDetailMap?.[h]?.name ||
+    h.replace("/monsters/", "").replace(/_/g, " ");
   getHouseRoomName = (h: string): string => this.resolve(h, "houseRoomNames", "houseRoomDetailMap", "/house_rooms/");
 
   getItemHridByName = (name: string): string | null => {

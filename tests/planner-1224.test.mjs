@@ -486,3 +486,149 @@ test("live loadout.talismanIdMap + characterTalismanMap resolves slotted skillin
   assert.ok(Math.abs(est.efficiency - 0.04 * beltScale) < 1e-12);
   assert.ok(Math.abs(est.processingChance - 0.12 * expectedTeaScale) < 1e-12);
 });
+
+test("resolveActionIconSprite resolves Lv100 gathering dropTable icons, production outputs, and existing gathering actions cleanly", async () => {
+  const board = await loadTsModule("src/features/planner/task-board.ts");
+  const clientData = makeClientData({
+    actionDetailMap: {
+      ...makeClientData().actionDetailMap,
+      "/actions/woodcutting/ancient_arcane_tree": {
+        hrid: "/actions/woodcutting/ancient_arcane_tree",
+        name: "Ancient Arcane Tree",
+        type: "/action_types/woodcutting",
+        outputItems: null,
+        dropTable: [
+          { itemHrid: "/items/arcane_log", dropRate: 1, minCount: 1, maxCount: 2 },
+          { itemHrid: "/items/ancient_log", dropRate: 1, minCount: 1, maxCount: 2 },
+        ],
+      },
+      "/actions/foraging/ethereal_radiant_fiber": {
+        hrid: "/actions/foraging/ethereal_radiant_fiber",
+        name: "Ethereal Radiant Fiber",
+        type: "/action_types/foraging",
+        outputItems: null,
+        dropTable: [
+          { itemHrid: "/items/radiant_fiber", dropRate: 1, minCount: 1, maxCount: 2 },
+          { itemHrid: "/items/ethereal_fiber", dropRate: 1, minCount: 1, maxCount: 2 },
+        ],
+      },
+      "/actions/milking/holy_cow": {
+        hrid: "/actions/milking/holy_cow",
+        name: "Holy Cow",
+        type: "/action_types/milking",
+        outputItems: null,
+        dropTable: [{ itemHrid: "/items/holy_milk", dropRate: 1, minCount: 1, maxCount: 2 }],
+      },
+      "/actions/milking/cow": {
+        hrid: "/actions/milking/cow",
+        name: "Cow",
+        type: "/action_types/milking",
+        outputItems: null,
+        dropTable: [{ itemHrid: "/items/milk", dropRate: 1, minCount: 1, maxCount: 2 }],
+      },
+      "/actions/foraging/radiant_fiber": {
+        hrid: "/actions/foraging/radiant_fiber",
+        name: "Radiant Fiber",
+        type: "/action_types/foraging",
+        outputItems: null,
+        dropTable: [{ itemHrid: "/items/radiant_fiber", dropRate: 1, minCount: 1, maxCount: 2 }],
+      },
+      "/actions/enhancing/enhance": {
+        hrid: "/actions/enhancing/enhance",
+        name: "Enhance",
+        type: "/action_types/enhancing",
+        outputItems: null,
+        dropTable: null,
+      },
+    },
+    itemDetailMap: {
+      ...makeClientData().itemDetailMap,
+      "/items/milk": { hrid: "/items/milk", name: "Milk" },
+      "/items/arcane_log": { hrid: "/items/arcane_log", name: "Arcane Log" },
+      "/items/ancient_log": { hrid: "/items/ancient_log", name: "Ancient Log" },
+      "/items/radiant_fiber": { hrid: "/items/radiant_fiber", name: "Radiant Fiber" },
+      "/items/ethereal_fiber": { hrid: "/items/ethereal_fiber", name: "Ethereal Fiber" },
+    },
+  });
+
+  // Lv100 dual-drop gathering actions -> iconic Lv100 item from items_sprite.svg
+  assert.deepEqual(
+    board.resolveActionIconSprite("/actions/milking/eternal_holy_cow", clientData),
+    { spriteType: "items", symbolId: "eternal_milk" }
+  );
+  assert.deepEqual(
+    board.resolveActionIconSprite("/actions/woodcutting/ancient_arcane_tree", clientData),
+    { spriteType: "items", symbolId: "ancient_log" }
+  );
+  assert.deepEqual(
+    board.resolveActionIconSprite("/actions/foraging/ethereal_radiant_fiber", clientData),
+    { spriteType: "items", symbolId: "ethereal_fiber" }
+  );
+
+  // Production action with outputItems
+  assert.deepEqual(
+    board.resolveActionIconSprite("/actions/cheesesmithing/eternal_cheese", clientData),
+    { spriteType: "items", symbolId: "eternal_cheese" }
+  );
+
+  // Existing gathering actions (prefix match, exact item slug match, and first-drop fallback)
+  assert.deepEqual(
+    board.resolveActionIconSprite("/actions/milking/holy_cow", clientData),
+    { spriteType: "items", symbolId: "holy_milk" }
+  );
+  assert.deepEqual(
+    board.resolveActionIconSprite("/actions/foraging/radiant_fiber", clientData),
+    { spriteType: "items", symbolId: "radiant_fiber" }
+  );
+  assert.deepEqual(
+    board.resolveActionIconSprite("/actions/milking/cow", clientData),
+    { spriteType: "items", symbolId: "milk" }
+  );
+
+  // Non-item / non-drop action falls back cleanly to actions_sprite
+  assert.deepEqual(
+    board.resolveActionIconSprite("/actions/enhancing/enhance", clientData),
+    { spriteType: "actions", symbolId: "enhance" }
+  );
+});
+
+test("combat task helpers handle Dragon Planet and Constellation Temple monsters via combatMonsterDetailMap", async () => {
+  const board = await loadTsModule("src/features/planner/task-board.ts");
+  const combatClientData = {
+    actionDetailMap: {
+      "/actions/combat/dragon_planet": {
+        hrid: "/actions/combat/dragon_planet",
+        type: "/action_types/combat",
+        combatZoneInfo: {
+          isDungeon: false,
+          fightInfo: {
+            randomSpawnInfo: { spawns: [{ combatMonsterHrid: "/monsters/dragon_whelp" }] },
+            bossSpawns: [{ combatMonsterHrid: "/monsters/elder_dragon" }],
+          },
+        },
+      },
+      "/actions/combat/constellation_temple": {
+        hrid: "/actions/combat/constellation_temple",
+        type: "/action_types/combat",
+        combatZoneInfo: {
+          isDungeon: true,
+          dungeonInfo: {
+            fixedSpawnsMap: { 10: [{ combatMonsterHrid: "/monsters/celestial_overlord" }] },
+          },
+        },
+      },
+    },
+    combatMonsterDetailMap: {
+      "/monsters/dragon_whelp": { hrid: "/monsters/dragon_whelp", name: "Dragon Whelp" },
+      "/monsters/elder_dragon": { hrid: "/monsters/elder_dragon", name: "Elder Dragon" },
+      "/monsters/celestial_overlord": { hrid: "/monsters/celestial_overlord", name: "Celestial Overlord" },
+    },
+  };
+
+  const bosses = board.collectBossMonsterHrids(combatClientData);
+  assert.equal(bosses.has("/monsters/elder_dragon"), true);
+  assert.equal(bosses.has("/monsters/dragon_whelp"), false);
+  // Dungeon bosses are intentionally excluded from open-zone bossSpawns (10x step rule)
+  assert.equal(bosses.has("/monsters/celestial_overlord"), false);
+});
+
