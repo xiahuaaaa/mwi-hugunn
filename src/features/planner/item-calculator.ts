@@ -1,5 +1,7 @@
 import { buildInventoryMap, createEl, escapeHtml, isFastVisible, resolveSpriteBase, walkReactFiber } from "../../core/dom-utils";
 import { DOM_SCOPE, type FeatureModule, type KernelContext, type PanelRoute } from "../../core/types";
+import { readBuffValueFromItem } from "./action-time-math";
+import { computeDrinkConcentrationScale } from "./material-limit";
 import { setReactInputValue } from "./planner-utils";
 
 const STORAGE_KEY_TARGETS = "calc_targets_v1";
@@ -17,10 +19,10 @@ const ITEM_CATEGORIES = [
 
 const PROCESSABLE_OUTPUTS = new Set(
   [
-    "cheese", "verdant_cheese", "azure_cheese", "burble_cheese", "crimson_cheese", "rainbow_cheese", "holy_cheese",
-    "lumber", "birch_lumber", "cedar_lumber", "purpleheart_lumber", "ginkgo_lumber", "redwood_lumber", "arcane_lumber",
-    "cotton_fabric", "linen_fabric", "bamboo_fabric", "silk_fabric", "radiant_fabric",
-    "rough_leather", "reptile_leather", "gobo_leather", "beast_leather", "umbral_leather",
+    "cheese", "verdant_cheese", "azure_cheese", "burble_cheese", "crimson_cheese", "rainbow_cheese", "holy_cheese", "eternal_cheese",
+    "lumber", "birch_lumber", "cedar_lumber", "purpleheart_lumber", "ginkgo_lumber", "redwood_lumber", "arcane_lumber", "ancient_lumber",
+    "cotton_fabric", "linen_fabric", "bamboo_fabric", "silk_fabric", "radiant_fabric", "ethereal_fabric",
+    "rough_leather", "reptile_leather", "gobo_leather", "beast_leather", "umbral_leather", "dragon_leather",
   ].map((s) => `/items/${s}`)
 );
 
@@ -56,6 +58,8 @@ export function createItemCalculatorModule(): FeatureModule {
   let tabAbort: AbortController | null = null;
   let targets = new Map<string, TargetEntry>(), catEnabled = new Map<string, boolean>();
   let tabButton: HTMLButtonElement | null = null, tabPanel: HTMLDivElement | null = null, listHost: HTMLDivElement | null = null;
+  let houseSelectEl: HTMLSelectElement | null = null, houseLvEl: HTMLInputElement | null = null;
+  let cachedRecipeClient: any = null, cachedRecipeByOutput = new Map<string, { actType: string; action: any }>();
   let renderTimer: number | null = null, lastCharId: string | number | null = null;
   let pendingPrefill: { itemHrid: string; quantity: number; seen: boolean; filledInputs: WeakSet<HTMLInputElement>; expiresAt: number } | null = null;
 
@@ -89,15 +93,52 @@ export function createItemCalculatorModule(): FeatureModule {
   };
 
   const getDrinkConcentration = (): number => {
-    const cd = ctx?.gameData.getClientData(), gp = cd?.itemDetailMap?.["/items/guzzling_pouch"]?.equipmentDetail;
-    const mult = cd?.enhancementLevelTotalBonusMultiplierTable || [];
+    const cd = ctx?.gameData.getClientData();
+    if (!cd) return 1;
+    const items = ctx?.gameData.getCharacterItems() || [];
+    const equippedConc = computeDrinkConcentrationScale(cd, items, null);
+    if (equippedConc > 1) return equippedConc;
+    const gp = cd.itemDetailMap?.["/items/guzzling_pouch"]?.equipmentDetail;
+    const mult = cd.enhancementLevelTotalBonusMultiplierTable || [];
     let bestEnh = -1;
-    for (const item of ctx?.gameData.getCharacterItems() || []) {
+    for (const item of items) {
       if (item?.itemHrid === "/items/guzzling_pouch") bestEnh = Math.max(bestEnh, item.enhancementLevel || 0);
     }
     return bestEnh < 0 || !gp
       ? 1
       : 1 + (gp.noncombatStats?.drinkConcentration || 0) + (gp.noncombatEnhancementBonuses?.drinkConcentration || 0) * (mult[bestEnh] || 0);
+  };
+
+  const getProductionActionByOutput = (cd: any, itemHrid: string): { actType: string; action: any } | null => {
+    if (cachedRecipeClient !== cd) {
+      cachedRecipeClient = cd;
+      cachedRecipeByOutput = new Map();
+      for (const act of Object.values<any>(cd?.actionDetailMap || {})) {
+        if (!act || act.function !== "/action_functions/production" || !Array.isArray(act.outputItems)) continue;
+        const actType = typeof act.type === "string" ? act.type.split("/").pop() || "" : "";
+        for (const out of act.outputItems) {
+          if (typeof out?.itemHrid === "string" && out.itemHrid && !cachedRecipeByOutput.has(out.itemHrid)) {
+            cachedRecipeByOutput.set(out.itemHrid, { actType, action: act });
+          }
+        }
+      }
+    }
+    return cachedRecipeByOutput.get(itemHrid) || null;
+  };
+
+  const getHouseMaxLevel = (cd: any, roomHrid?: string): number => {
+    const rooms = roomHrid
+      ? [cd?.houseRoomDetailMap?.[roomHrid]]
+      : Object.values<any>(cd?.houseRoomDetailMap || {});
+    let maxLv = 8;
+    for (const r of rooms) {
+      if (!r?.upgradeCostsMap || typeof r.upgradeCostsMap !== "object") continue;
+      for (const k of Object.keys(r.upgradeCostsMap)) {
+        const n = Number(k);
+        if (Number.isFinite(n) && n > maxLv) maxLv = Math.floor(n);
+      }
+    }
+    return maxLv;
   };
 
   const tryGetRecipe = (itemHrid: string) => {
@@ -108,19 +149,26 @@ export function createItemCalculatorModule(): FeatureModule {
     if (shop?.category === "/shop_categories/dungeon" && Array.isArray(shop.costs)) {
       return { inputs: shop.costs.map((c: any) => ({ itemHrid: c.itemHrid, count: c.count })), outputCount: 1 };
     }
-    const drinkSlots = ctx.gameData.getActionTypeDrinkSlots(), conc = getDrinkConcentration();
+    let matchedActType = "", act: any = null;
     for (const actType of ["cheesesmithing", "crafting", "tailoring", "cooking", "brewing"]) {
-      const act = cd.actionDetailMap?.[`/actions/${actType}/${slug}`];
-      if (!act) continue;
-      const drinks = drinkSlots.get(`/action_types/${actType}`) || [];
-      const artisan = drinks.some((d: any) => d?.itemHrid === "/items/artisan_tea") ? 0.1 * conc : 0;
-      const gourmet = drinks.some((d: any) => d?.itemHrid === "/items/gourmet_tea") && (actType === "cooking" || actType === "brewing") ? 0.12 * conc : 0;
-      const inputs: Array<{ itemHrid: string; count: number }> = (act.inputItems || []).map((i: any) => ({ itemHrid: i.itemHrid, count: i.count * (1 - artisan) }));
-      if (act.upgradeItemHrid) inputs.push({ itemHrid: act.upgradeItemHrid, count: 1 });
-      const out = (act.outputItems || []).find((o: any) => o.itemHrid === itemHrid);
-      return { inputs, outputCount: (out?.count || 1) * (1 + gourmet) };
+      const candidate = cd.actionDetailMap?.[`/actions/${actType}/${slug}`];
+      if (candidate) { matchedActType = actType; act = candidate; break; }
     }
-    return null;
+    if (!act) {
+      const fallback = getProductionActionByOutput(cd, itemHrid);
+      if (fallback) { matchedActType = fallback.actType; act = fallback.action; }
+    }
+    if (!act) return null;
+    const drinkSlots = ctx.gameData.getActionTypeDrinkSlots(), conc = getDrinkConcentration();
+    const drinks = drinkSlots.get(`/action_types/${matchedActType}`) || [];
+    const artisanRate = readBuffValueFromItem(cd, "/items/artisan_tea", "/buff_types/artisan") || 0.1;
+    const gourmetRate = readBuffValueFromItem(cd, "/items/gourmet_tea", "/buff_types/gourmet") || 0.12;
+    const artisan = drinks.some((d: any) => d?.itemHrid === "/items/artisan_tea") ? artisanRate * conc : 0;
+    const gourmet = drinks.some((d: any) => d?.itemHrid === "/items/gourmet_tea") && (matchedActType === "cooking" || matchedActType === "brewing") ? gourmetRate * conc : 0;
+    const inputs: Array<{ itemHrid: string; count: number }> = (act.inputItems || []).map((i: any) => ({ itemHrid: i.itemHrid, count: i.count * (1 - artisan) }));
+    if (act.upgradeItemHrid) inputs.push({ itemHrid: act.upgradeItemHrid, count: 1 });
+    const out = (act.outputItems || []).find((o: any) => o.itemHrid === itemHrid);
+    return { inputs, outputCount: (out?.count || 1) * (1 + gourmet) };
   };
 
   const computeRequiredMap = (inventoryPool: Map<string, number>): Map<string, number> => {
@@ -138,7 +186,8 @@ export function createItemCalculatorModule(): FeatureModule {
       if (target.itemHrid.startsWith("/house_rooms/")) {
         const curLv = houseRooms.get(target.itemHrid)?.level || 0;
         const costsMap = cd?.houseRoomDetailMap?.[target.itemHrid]?.upgradeCostsMap;
-        for (let lv = curLv + 1; costsMap && lv <= target.count && lv <= 8; lv++) {
+        const maxLv = getHouseMaxLevel(cd, target.itemHrid);
+        for (let lv = curLv + 1; costsMap && lv <= target.count && lv <= maxLv; lv++) {
           for (const c of Array.isArray(costsMap[lv]) ? costsMap[lv] : []) queue.set(c.itemHrid, (queue.get(c.itemHrid) || 0) + c.count);
         }
       } else if (target.count < 0) {
@@ -269,8 +318,9 @@ export function createItemCalculatorModule(): FeatureModule {
     if (!leftEl || !rightEl) return;
 
     const buyTitle = escapeHtml(t("双击前往市场购买缺口", "Dbl-click to buy shortage in Market"));
+    const orderedCats = [...ITEM_CATEGORIES, ...Array.from(catRows.keys()).filter((c) => !ITEM_CATEGORIES.includes(c))];
     const leftHtml: string[] = [];
-    for (const cat of ITEM_CATEGORIES) {
+    for (const cat of orderedCats) {
       const list = catRows.get(cat);
       if (!list?.length) continue;
       list.sort((a, b) => sortIdx(a.itemHrid) - sortIdx(b.itemHrid));
@@ -315,9 +365,28 @@ export function createItemCalculatorModule(): FeatureModule {
     renderTimer = window.setTimeout(() => { renderTimer = null; renderCalculatorContent(); }, 180);
   };
 
+  const syncHouseSelectOptions = () => {
+    if (!ctx || !houseSelectEl) return;
+    const cd = ctx.gameData.getClientData();
+    const rooms = Object.values<any>(cd?.houseRoomDetailMap || {}).sort((a, b) => (a.sortIndex ?? 99) - (b.sortIndex ?? 99));
+    if (!rooms.length) return;
+    const prevVal = houseSelectEl.value;
+    const sig = `${ctx.i18n.getLang()}|${rooms.map((r) => r.hrid).join(",")}`;
+    if (houseSelectEl.dataset.mwiHouseSig !== sig) {
+      houseSelectEl.dataset.mwiHouseSig = sig;
+      houseSelectEl.innerHTML = rooms
+        .map((hr) => `<option value="${escapeHtml(hr.hrid)}">${escapeHtml(ctx!.i18n.getHouseRoomName(hr.hrid))}</option>`)
+        .join("");
+      if (prevVal && rooms.some((r) => r.hrid === prevVal)) houseSelectEl.value = prevVal;
+    }
+    if (houseLvEl) houseLvEl.max = String(getHouseMaxLevel(cd, houseSelectEl.value || undefined));
+  };
+
   const buildCalculatorPanelDom = (): HTMLDivElement => {
     const { t } = ctx!.i18n;
-    const houseOpts = Object.values<any>(ctx!.gameData.getClientData()?.houseRoomDetailMap || {})
+    const cd = ctx!.gameData.getClientData();
+    const maxLv = getHouseMaxLevel(cd);
+    const houseOpts = Object.values<any>(cd?.houseRoomDetailMap || {})
       .sort((a, b) => (a.sortIndex ?? 99) - (b.sortIndex ?? 99))
       .map((hr) => `<option value="${escapeHtml(hr.hrid)}">${escapeHtml(ctx!.i18n.getHouseRoomName(hr.hrid))}</option>`)
       .join("");
@@ -329,7 +398,7 @@ export function createItemCalculatorModule(): FeatureModule {
         <div class="mwi-lite-calc-searchbox"><input type="text" class="mwi-px-input mwi-lite-calc-search" placeholder="${escapeHtml(t("搜索物品名称...", "Search item..."))}"/>
           <input type="text" class="mwi-px-input mwi-lite-calc-qty" value="1"/><button type="button" class="mwi-px-btn mwi-px-btn-green mwi-lite-calc-add" data-act="add-item">${escapeHtml(t("添加", "Add"))}</button>
           <button type="button" class="mwi-px-btn mwi-px-btn-red mwi-lite-calc-clear" data-act="clear-all">${escapeHtml(t("清空", "Clear"))}</button><div class="mwi-lite-calc-dropdown" style="display:none"></div></div>
-        <div class="mwi-lite-calc-housebox"><select class="mwi-px-input mwi-lite-calc-house">${houseOpts}</select><input type="number" min="1" max="8" value="1" class="mwi-px-input mwi-lite-calc-lv"/>
+        <div class="mwi-lite-calc-housebox"><select class="mwi-px-input mwi-lite-calc-house">${houseOpts}</select><input type="number" min="1" max="${maxLv}" value="1" class="mwi-px-input mwi-lite-calc-lv"/>
           <button type="button" class="mwi-px-btn mwi-px-btn-green mwi-lite-calc-add" data-act="add-house">${escapeHtml(t("房屋", "+Room"))}</button></div>
       </div><div class="mwi-lite-calc-columns"><div class="mwi-lite-calc-left"></div><div class="mwi-lite-calc-right"></div></div>`,
     });
@@ -337,9 +406,10 @@ export function createItemCalculatorModule(): FeatureModule {
     const searchInput = root.querySelector<HTMLInputElement>(".mwi-lite-calc-search")!;
     const qtyInput = root.querySelector<HTMLInputElement>(".mwi-lite-calc-qty")!;
     const dropdown = root.querySelector<HTMLDivElement>(".mwi-lite-calc-dropdown")!;
-    const houseSelect = root.querySelector<HTMLSelectElement>(".mwi-lite-calc-house")!;
-    const houseLv = root.querySelector<HTMLInputElement>(".mwi-lite-calc-lv")!;
+    const houseSelect = (houseSelectEl = root.querySelector<HTMLSelectElement>(".mwi-lite-calc-house")!);
+    const houseLv = (houseLvEl = root.querySelector<HTMLInputElement>(".mwi-lite-calc-lv")!);
     listHost = root.querySelector<HTMLDivElement>(".mwi-lite-calc-columns")!;
+    syncHouseSelectOptions();
 
     const commitItem = () => {
       const hrid = ctx!.i18n.getItemHridByName(searchInput.value.trim());
@@ -370,7 +440,8 @@ export function createItemCalculatorModule(): FeatureModule {
       if (act === "add-item") commitItem();
       else if (act === "clear-all") { targets.clear(); saveAndRender(); }
       else if (act === "add-house" && houseSelect.value) {
-        targets.set(houseSelect.value, { itemHrid: houseSelect.value, count: Math.max(1, Math.min(8, parseInt(houseLv.value, 10) || 1)), needCalc: true });
+        const maxLv = getHouseMaxLevel(ctx!.gameData.getClientData(), houseSelect.value);
+        targets.set(houseSelect.value, { itemHrid: houseSelect.value, count: Math.max(1, Math.min(maxLv, parseInt(houseLv.value, 10) || 1)), needCalc: true });
         saveAndRender();
       } else if (act === "cat-clear" && el.dataset.cat) {
         e.preventDefault();
@@ -412,7 +483,9 @@ export function createItemCalculatorModule(): FeatureModule {
   const ensureTabInjected = (route: PanelRoute) => {
     if (!ctx) return;
     if (lastTabMissTs > 0 && lastTabMissRoute === route && Date.now() - lastTabMissTs < 600) return;
-    const container = document.querySelector('[class^="CharacterManagement_tabsComponentContainer"]');
+    const container =
+      document.querySelector('[class^="CharacterManagement_tabsComponentContainer"]') ||
+      document.querySelector('[class*="CharacterManagement_tabsComponentContainer"]');
     if (!container) {
       lastTabMissTs = Date.now();
       lastTabMissRoute = route;
@@ -445,6 +518,8 @@ export function createItemCalculatorModule(): FeatureModule {
     tabButton = gameButtons[gameButtons.length - 1].cloneNode(true) as HTMLButtonElement;
     tabButton.id = TAB_BTN_ID;
     tabButton.setAttribute("data-mwi-lite", "1");
+    tabButton.classList.remove("Mui-selected");
+    tabButton.tabIndex = -1;
     ((tabButton.children[0] as HTMLElement | undefined) || tabButton).textContent = ctx.i18n.t("MWI计算器", "Calculator");
     gameButtons[0].parentElement?.appendChild(tabButton);
 
@@ -502,9 +577,10 @@ export function createItemCalculatorModule(): FeatureModule {
       );
 
       unsubs = [
-        ctx.gameData.on("character_initialized", () => { loadSaved(); scheduleRender(); }),
+        ctx.gameData.on("client_data_ready", () => { syncHouseSelectOptions(); scheduleRender(); }),
+        ctx.gameData.on("character_initialized", () => { loadSaved(); syncHouseSelectOptions(); scheduleRender(); }),
         ctx.gameData.on("items_updated", scheduleRender),
-        ctx.gameData.on("house_rooms_updated", scheduleRender),
+        ctx.gameData.on("house_rooms_updated", () => { syncHouseSelectOptions(); scheduleRender(); }),
         ctx.marketStore.onPriceUpdate(scheduleRender),
       ];
 
@@ -526,6 +602,10 @@ export function createItemCalculatorModule(): FeatureModule {
         tabButton = null;
         tabPanel = null;
         listHost = null;
+        houseSelectEl = null;
+        houseLvEl = null;
+        cachedRecipeClient = null;
+        cachedRecipeByOutput.clear();
         ctx = null;
       };
     },

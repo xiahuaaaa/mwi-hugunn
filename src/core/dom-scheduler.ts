@@ -8,12 +8,12 @@ interface DomTask {
   cb: (doc: Document, route: PanelRoute, dirty: number) => void;
 }
 
-const ROUTE_SELECTORS: ReadonlyArray<[PanelRoute, string]> = [
+const ROUTE_SELECTORS: ReadonlyArray<[PanelRoute, string | readonly string[]]> = [
   ["market", '[class*="MarketplacePanel_marketplacePanel"]'],
   ["labyrinth", '[class*="LabyrinthPanel_labyrinthPanel"]'],
   ["combat", '[class*="BattlePanel_"], [class*="CombatPanel_"], [class*="DungeonPanel_"]'],
   ["tasks", '[class*="TasksPanel_"]'],
-  ["house", '[class*="HousePanel_"]'],
+  ["house", ['[class*="HousePanel_housePanel"]', '[class*="HousePanel_"]']],
   ["guild", '[class*="GuildPanel_guildPanel"]'],
   [
     "production",
@@ -132,16 +132,19 @@ class SingleRafDomScheduler implements DomScheduler {
     attach();
   }
 
-  private findVisibleEl(selector: string): HTMLElement | null {
-    const els = document.querySelectorAll<HTMLElement>(selector);
-    for (let i = 0; i < els.length; i++) {
-      if (isFastVisible(els[i])) return els[i];
+  private findVisibleEl(selector: string | readonly string[]): HTMLElement | null {
+    const selectors = typeof selector === "string" ? [selector] : selector;
+    for (let s = 0; s < selectors.length; s++) {
+      const els = document.querySelectorAll<HTMLElement>(selectors[s]);
+      for (let i = 0; i < els.length; i++) {
+        if (isFastVisible(els[i])) return els[i];
+      }
     }
     return null;
   }
 
   detectRoute(): PanelRoute {
-    if (this.activeRoute !== "other" && isFastVisible(this.activeRouteEl)) {
+    if (this.activeRoute !== "other" && this.activeRoute !== "calculator" && isFastVisible(this.activeRouteEl)) {
       return this.activeRoute;
     }
     for (let i = 0; i < ROUTE_SELECTORS.length; i++) {

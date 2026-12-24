@@ -39,25 +39,88 @@ export function parseItemHash(hash: unknown): { itemHrid: string; enhancementLev
 export function computeDrinkConcentrationScale(clientData: any, characterItems: readonly any[], loadout: any | null): number {
   const itemDetailMap = clientData?.itemDetailMap || {};
   const multTable: readonly number[] = clientData?.enhancementLevelTotalBonusMultiplierTable || [];
-  const statOf = (hrid: string, enh: number) => {
+  const beltPowerOf = (hrid: string, enh: number) => {
     const eq = itemDetailMap[hrid]?.equipmentDetail;
-    return eq ? (eq.noncombatStats?.drinkConcentration || 0) + (eq.noncombatEnhancementBonuses?.drinkConcentration || 0) * (multTable[enh] || 0) : 0;
+    if (!eq) return 0;
+    const mult = multTable[enh] || 0;
+    return (
+      (typeof eq.combatStats?.talismanPower === "number" ? eq.combatStats.talismanPower : 0) +
+      (typeof eq.combatEnhancementBonuses?.talismanPower === "number" ? eq.combatEnhancementBonuses.talismanPower * mult : 0) +
+      (typeof eq.noncombatStats?.talismanPower === "number" ? eq.noncombatStats.talismanPower : 0) +
+      (typeof eq.noncombatEnhancementBonuses?.talismanPower === "number" ? eq.noncombatEnhancementBonuses.talismanPower * mult : 0)
+    );
   };
+  const statOf = (hrid: string, enh: number) => {
+    const detail = itemDetailMap[hrid];
+    const eq = detail?.equipmentDetail;
+    const td = detail?.talismanDetail;
+    const mult = multTable[enh] || 0;
+    let dc = 0;
+    if (eq?.noncombatStats || eq?.noncombatEnhancementBonuses) {
+      dc += (eq.noncombatStats?.drinkConcentration || 0) + (eq.noncombatEnhancementBonuses?.drinkConcentration || 0) * mult;
+    } else if (td?.noncombatStats || td?.noncombatEnhancementBonuses) {
+      dc += (td.noncombatStats?.drinkConcentration || 0) + (td.noncombatEnhancementBonuses?.drinkConcentration || 0) * mult;
+    }
+    const buffs = Array.isArray(td?.buffs) ? td.buffs : Array.isArray(eq?.buffs) ? eq.buffs : null;
+    if (buffs) {
+      for (const b of buffs) {
+        if (b?.typeHrid === "/buff_types/drink_concentration") dc += (Number(b.flatBoost) || 0) + (Number(b.ratioBoost) || 0);
+      }
+    }
+    return dc;
+  };
+  const isTalismanItem = (hrid: string, loc?: string) =>
+    itemDetailMap[hrid]?.equipmentDetail?.type === "/equipment_types/talisman" ||
+    Boolean(itemDetailMap[hrid]?.talismanDetail) ||
+    (typeof loc === "string" && loc.includes("talisman"));
 
   let conc = 0;
+  let beltPower = 0;
   if (loadout?.wearableMap && typeof loadout.wearableMap === "object") {
     let hasItem = false;
+    const wearableTalismans: Array<{ itemHrid: string; enhancementLevel: number }> = [];
     for (const raw of Object.values(loadout.wearableMap)) {
       const p = parseItemHash(raw);
-      if (p) { hasItem = true; conc += statOf(p.itemHrid, p.enhancementLevel); }
+      if (!p) continue;
+      hasItem = true;
+      beltPower += beltPowerOf(p.itemHrid, p.enhancementLevel);
+      if (isTalismanItem(p.itemHrid)) wearableTalismans.push(p);
+      else conc += statOf(p.itemHrid, p.enhancementLevel);
+    }
+    const extraRaw: unknown[] =
+      loadout.talismanMap && typeof loadout.talismanMap === "object" ? Object.values(loadout.talismanMap)
+      : loadout.talismanItemHashMap && typeof loadout.talismanItemHashMap === "object" ? Object.values(loadout.talismanItemHashMap)
+      : Array.isArray(loadout.talismans) ? loadout.talismans
+      : Array.isArray(loadout.talismanItemHrids) ? loadout.talismanItemHrids
+      : [];
+    const talScale = 1 + Math.max(0, beltPower);
+    for (const t of wearableTalismans) conc += statOf(t.itemHrid, t.enhancementLevel) * talScale;
+    for (const raw of extraRaw) {
+      const p = typeof raw === "string"
+        ? parseItemHash(raw)
+        : raw && typeof raw === "object" && typeof (raw as any).itemHash === "string"
+          ? parseItemHash((raw as any).itemHash)
+          : raw && typeof raw === "object" && typeof (raw as any).itemHrid === "string"
+            ? { itemHrid: (raw as any).itemHrid, enhancementLevel: Math.max(0, Math.floor(Number((raw as any).enhancementLevel) || 0)) }
+            : null;
+      if (p) {
+        hasItem = true;
+        conc += statOf(p.itemHrid, p.enhancementLevel) * talScale;
+      }
     }
     if (hasItem) return 1 + Math.max(0, conc);
   }
+  const equippedTalismans: Array<{ itemHrid: string; enhancementLevel: number }> = [];
   for (const it of characterItems) {
     if (it?.itemHrid && it.itemLocationHrid && it.itemLocationHrid !== "/item_locations/inventory") {
-      conc += statOf(it.itemHrid, it.enhancementLevel || 0);
+      const enh = it.enhancementLevel || 0;
+      beltPower += beltPowerOf(it.itemHrid, enh);
+      if (isTalismanItem(it.itemHrid, it.itemLocationHrid)) equippedTalismans.push({ itemHrid: it.itemHrid, enhancementLevel: enh });
+      else conc += statOf(it.itemHrid, enh);
     }
   }
+  const talScale = 1 + Math.max(0, beltPower);
+  for (const t of equippedTalismans) conc += statOf(t.itemHrid, t.enhancementLevel) * talScale;
   return 1 + Math.max(0, conc);
 }
 
