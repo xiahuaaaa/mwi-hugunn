@@ -5,8 +5,9 @@ import {
   type BattlePlayerSnapshot, type CombatPriceMode, type CountedLootItem, type PlayerBattleAnalysis,
 } from "./combat-luck-engine";
 import {
-  getCombatPixelStyles, PIXEL_BAR_ICON_SVG, PIXEL_SWORD_SVG, renderLootBarState,
-  renderModalDetailsHtml, renderModalHistoryHtml, renderModalOverviewHtml, type CombatHistoryViewEntry,
+  ensureItemsSpriteUrl, getCachedItemsSpriteUrl, getCombatPixelStyles, PIXEL_BAR_ICON_SVG, PIXEL_SWORD_SVG,
+  renderLootBarState, renderModalDetailsHtml, renderModalHistoryHtml, renderModalOverviewHtml,
+  type CombatHistoryViewEntry,
 } from "./combat-pixel-ui";
 
 const COUNTER_ID = "mwi-lite-combat-counter";
@@ -274,11 +275,18 @@ export function createCombatLightTrackerModule(): FeatureModule {
       .map(([id, lbl]) => `<button type="button" class="mwi-combat-tab ${modalTab === id ? "active" : ""}" data-tab="${id}">${escapeHtml(lbl)}</button>`)
       .join("");
 
-    if (modalTab === "overview") bodyEl.innerHTML = renderModalOverviewHtml({ analyses, primary, i18n: ctx.i18n });
+    const itemSpriteUrl = getCachedItemsSpriteUrl();
+    if (!itemSpriteUrl && (modalTab === "overview" || modalTab === "details")) {
+      void ensureItemsSpriteUrl(() => {
+        if (document.getElementById(MODAL_ID)?.classList.contains("open")) renderModalContent();
+      });
+    }
+
+    if (modalTab === "overview") bodyEl.innerHTML = renderModalOverviewHtml({ analyses, primary, i18n: ctx.i18n, itemSpriteUrl });
     else if (modalTab === "details") {
       const activeStat = analyses.find((a) => String(a.characterId) === selectedPlayerKey) || primary || analyses[0] || null;
       if (activeStat) selectedPlayerKey = String(activeStat.characterId);
-      bodyEl.innerHTML = renderModalDetailsHtml({ analyses, activeStat, selectedPlayerKey, i18n: ctx.i18n });
+      bodyEl.innerHTML = renderModalDetailsHtml({ analyses, activeStat, selectedPlayerKey, i18n: ctx.i18n, itemSpriteUrl });
     } else bodyEl.innerHTML = renderModalHistoryHtml({ history: loadHistory(), i18n: ctx.i18n });
   };
 

@@ -42,6 +42,71 @@ const PIXEL_CHEST_SVG = `<svg width="24" height="24" viewBox="0 0 16 16" shape-r
 const pixelGemSvg = (color: string) =>
   `<svg width="20" height="20" viewBox="0 0 12 12" shape-rendering="crispEdges" aria-hidden="true" style="flex-shrink:0"><rect x="4" y="1" width="4" height="2" fill="#fff" fill-opacity="0.45"/><rect x="2" y="3" width="8" height="6" fill="${color}"/><rect x="3" y="3" width="2" height="2" fill="#fff" fill-opacity="0.6"/><rect x="4" y="9" width="4" height="2" fill="${color}"/></svg>`;
 
+const ITEM_HRID_SYMBOL_RE = /^\/items\/([a-zA-Z0-9_-]+)$/;
+
+let cachedItemsSpriteUrl: string | null = null;
+let itemsSpriteManifestPromise: Promise<string | null> | null = null;
+
+export function resolveItemSpriteSymbol(itemHrid: string): string | null {
+  if (typeof itemHrid !== "string") return null;
+  const match = ITEM_HRID_SYMBOL_RE.exec(itemHrid.trim());
+  return match ? match[1] : null;
+}
+
+function detectItemsSpriteFromDom(): string | null {
+  if (typeof document === "undefined") return null;
+  const u = document.querySelector('use[href*="items_sprite"]');
+  const href = u?.getAttribute("href") || u?.getAttribute("xlink:href") || (u as SVGUseElement | null)?.href?.baseVal || "";
+  const base = href.split("#")[0].trim();
+  if (base) cachedItemsSpriteUrl = base;
+  return cachedItemsSpriteUrl;
+}
+
+export function getCachedItemsSpriteUrl(): string | null {
+  return cachedItemsSpriteUrl || detectItemsSpriteFromDom();
+}
+
+export function ensureItemsSpriteUrl(onResolved?: (url: string) => void): Promise<string | null> {
+  const existing = getCachedItemsSpriteUrl();
+  if (existing) return Promise.resolve(existing);
+  if (!itemsSpriteManifestPromise) {
+    if (typeof fetch !== "function") return Promise.resolve(null);
+    itemsSpriteManifestPromise = (async () => {
+      try {
+        const res = await fetch("/asset-manifest.json");
+        if (!res.ok) return null;
+        const manifest = await res.json();
+        for (const [k, val] of Object.entries<unknown>(manifest?.files || manifest || {})) {
+          if (typeof val !== "string" || !val.endsWith(".svg")) continue;
+          if (k.includes("items_sprite") || val.includes("items_sprite")) {
+            cachedItemsSpriteUrl = val.trim();
+            return cachedItemsSpriteUrl;
+          }
+        }
+      } catch {
+        // Ignore network/manifest failures and keep graceful text fallback.
+      }
+      return null;
+    })();
+  }
+  return itemsSpriteManifestPromise.then((url) => {
+    if (url && onResolved) onResolved(url);
+    return url;
+  });
+}
+
+export function renderItemIconHtml(
+  itemHrid: string,
+  spriteUrl: string | null | undefined,
+  size = 16
+): string {
+  const symbolId = resolveItemSpriteSymbol(itemHrid);
+  const base = typeof spriteUrl === "string" ? spriteUrl.split("#")[0].trim() : "";
+  if (!symbolId || !base) return "";
+  const px = Number.isFinite(size) && size > 0 ? Math.round(size) : 16;
+  return `<svg class="mwi-combat-item-icon" width="${px}" height="${px}" style="width:${px}px;height:${px}px" aria-hidden="true"><use href="${escapeHtml(base)}#${escapeHtml(symbolId)}"></use></svg>`;
+}
+
 export function getCombatPixelStyles(ids: { counterId: string; lootBarId: string; modalId: string }): string {
   const { counterId, lootBarId, modalId } = ids;
   const m = `#${modalId}`;
@@ -109,10 +174,13 @@ export function getCombatPixelStyles(ids: { counterId: string; lootBarId: string
     ${m} .mwi-combat-row-gap td { height: 4px; }
     ${m} .mwi-combat-sep { height: 2px; background: #2b3f77; margin: 6px 0; }
     ${m} .mwi-combat-drops-list { margin-top: 8px; padding-top: 6px; border-top: 2px solid #2b3f77; display: flex; flex-direction: column; gap: 4px; font-family: var(--mwi-px-mono); }
-    ${m} .mwi-combat-drop-row { display: flex; justify-content: space-between; gap: 6px; font-size: 12px; }
-    ${m} .mwi-combat-drop-cnt { color: var(--mwi-px-text); min-width: 34px; font-weight: 700; }
-    ${m} .mwi-combat-drop-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    ${m} .mwi-combat-drop-val { color: #cbd5e1; font-weight: 700; }
+    ${m} .mwi-combat-drop-row { display: flex; justify-content: space-between; align-items: center; gap: 6px; font-size: 12px; }
+    ${m} .mwi-combat-drop-cnt { color: var(--mwi-px-text); min-width: 34px; font-weight: 700; flex-shrink: 0; }
+    ${m} .mwi-combat-drop-name { flex: 1; min-width: 0; display: inline-flex; align-items: center; gap: 6px; }
+    ${m} .mwi-combat-drop-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    ${m} .mwi-combat-drop-val { color: #cbd5e1; font-weight: 700; flex-shrink: 0; }
+    ${m} .mwi-combat-item-cell { display: inline-flex; align-items: center; gap: 6px; vertical-align: middle; }
+    ${m} .mwi-combat-item-icon { width: 16px; height: 16px; flex-shrink: 0; display: block; }
 
     ${m} .mwi-combat-player-pills { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
     ${m} .mwi-combat-pill { padding: 4px 10px; border: 1px solid #6b8ee0; background: #1b2852; box-shadow: 0 0 0 1px var(--mwi-px-border-dark); color: #cbd5e1; font-size: 12px; font-weight: 700; cursor: pointer; }
@@ -156,10 +224,10 @@ function renderLuckGauge(stat: PlayerBattleAnalysis, isZh: boolean, compact: boo
   </div>`;
 }
 
-const renderDropRow = (d: AnalyzedLootEntry, i18n: I18nAPI) =>
+const renderDropRow = (d: AnalyzedLootEntry, i18n: I18nAPI, itemSpriteUrl: string | null) =>
   `<div class="mwi-combat-drop-row">
     <span class="mwi-combat-drop-cnt">${escapeHtml(formatCombatPrice(d.count))}</span>
-    <span class="mwi-combat-drop-name" style="color:${getRarityColor(d.rarity)}">${escapeHtml(formatItemLabel(i18n, d))}</span>
+    <span class="mwi-combat-drop-name" style="color:${getRarityColor(d.rarity)}">${renderItemIconHtml(d.itemHrid, itemSpriteUrl, 16)}<span class="mwi-combat-drop-label">${escapeHtml(formatItemLabel(i18n, d))}</span></span>
     <span class="mwi-combat-drop-val">${escapeHtml(formatCombatPrice(d.totalPrice))}</span>
   </div>`;
 
@@ -203,7 +271,7 @@ export function renderLootBarState(params: {
   };
 }
 
-function renderSoloOverview(stat: PlayerBattleAnalysis, i18n: I18nAPI): string {
+function renderSoloOverview(stat: PlayerBattleAnalysis, i18n: I18nAPI, itemSpriteUrl: string | null): string {
   const isZh = i18n.isZh();
   const skillName = stat.topSkillHrid ? i18n.getSkillName(stat.topSkillHrid) : isZh ? "战斗" : "Combat";
   const avgZ = stat.stddev > 0 ? (stat.currentIncome - stat.expectation) / stat.stddev : 0;
@@ -218,11 +286,12 @@ function renderSoloOverview(stat: PlayerBattleAnalysis, i18n: I18nAPI): string {
   } else if (topDrops.length <= 3) {
     dropsBody = topDrops.map((d) => {
       const color = getRarityColor(d.rarity);
-      const icon = d.itemHrid.includes("_chest") || d.itemHrid.includes("purdoras_box") ? PIXEL_CHEST_SVG : pixelGemSvg(color);
+      const nativeIcon = renderItemIconHtml(d.itemHrid, itemSpriteUrl, 20);
+      const icon = nativeIcon || (d.itemHrid.includes("_chest") || d.itemHrid.includes("purdoras_box") ? PIXEL_CHEST_SVG : pixelGemSvg(color));
       return `<div class="mwi-pixel-loot-featured">${icon}<div class="mwi-pixel-loot-fmeta"><span style="color:${color};font-weight:700">${escapeHtml(formatCombatPrice(d.count))} ${escapeHtml(formatItemLabel(i18n, d))}</span><strong style="color:#f8fafc">${escapeHtml(formatCombatPrice(d.totalPrice))}</strong></div></div>`;
     }).join("");
   } else {
-    dropsBody = `<div class="mwi-combat-drops-list" style="margin-top:0;padding-top:0;border-top:none">${topDrops.map((d) => renderDropRow(d, i18n)).join("")}</div>`;
+    dropsBody = `<div class="mwi-combat-drops-list" style="margin-top:0;padding-top:0;border-top:none">${topDrops.map((d) => renderDropRow(d, i18n, itemSpriteUrl)).join("")}</div>`;
   }
 
   const statRow = (lbl: string, val: string, sub: string) =>
@@ -256,13 +325,15 @@ export function renderModalOverviewHtml(params: {
   analyses: PlayerBattleAnalysis[];
   primary: PlayerBattleAnalysis | null;
   i18n: I18nAPI;
+  itemSpriteUrl?: string | null;
 }): string {
   const { analyses, primary, i18n } = params;
+  const itemSpriteUrl = params.itemSpriteUrl !== undefined ? params.itemSpriteUrl : getCachedItemsSpriteUrl();
   const isZh = i18n.isZh();
   if (!analyses.length) {
     return `<div class="mwi-combat-empty">${escapeHtml(isZh ? "暂无进行中的战斗数据，请切换至“历史记录”查看过往场次。" : "No active battle data yet. Switch to History tab to view saved runs.")}</div>`;
   }
-  if (analyses.length === 1) return renderSoloOverview(analyses[0], i18n);
+  if (analyses.length === 1) return renderSoloOverview(analyses[0], i18n, itemSpriteUrl);
 
   const ordered = [...analyses].sort((a, b) =>
     primary && a.characterId === primary.characterId ? -1 : primary && b.characterId === primary.characterId ? 1 : 0
@@ -275,7 +346,7 @@ export function renderModalOverviewHtml(params: {
     const skillName = stat.topSkillHrid ? i18n.getSkillName(stat.topSkillHrid) : isZh ? "战斗" : "Combat";
     const topDrops = [...stat.lootItems].sort((a, b) => b.unitPrice - a.unitPrice || b.totalPrice - a.totalPrice).slice(0, 8);
     const dropsHtml = topDrops.length
-      ? topDrops.map((d) => renderDropRow(d, i18n)).join("")
+      ? topDrops.map((d) => renderDropRow(d, i18n, itemSpriteUrl)).join("")
       : `<div class="mwi-combat-empty-sm">${escapeHtml(isZh ? "尚无掉落" : "No loot yet")}</div>`;
     const tr = (style: string, l: string, r: string) =>
       `<tr style="${style}"><td>${escapeHtml(l)}</td><td>${escapeHtml(r)}</td></tr>`;
@@ -309,8 +380,10 @@ export function renderModalDetailsHtml(params: {
   activeStat: PlayerBattleAnalysis | null;
   selectedPlayerKey: string | null;
   i18n: I18nAPI;
+  itemSpriteUrl?: string | null;
 }): string {
   const { analyses, activeStat, selectedPlayerKey, i18n } = params;
+  const itemSpriteUrl = params.itemSpriteUrl !== undefined ? params.itemSpriteUrl : getCachedItemsSpriteUrl();
   const isZh = i18n.isZh();
   if (!activeStat || !analyses.length) {
     return `<div class="mwi-combat-empty">${escapeHtml(isZh ? "暂无战斗明细数据。" : "No battle details available.")}</div>`;
@@ -324,11 +397,11 @@ export function renderModalDetailsHtml(params: {
 
   const totalVal = Math.max(1, activeStat.currentIncome);
   const dropRows = [...activeStat.lootItems].sort((a, b) => b.totalPrice - a.totalPrice).map((d) =>
-    `<tr><td style="color:${getRarityColor(d.rarity)};font-weight:700">${escapeHtml(formatItemLabel(i18n, d))}</td><td>${escapeHtml(formatCombatPrice(d.count))}</td><td>${escapeHtml(d.expectedCount > 0 ? d.expectedCount.toFixed(1) : "--")}</td><td>${escapeHtml(formatCombatPrice(d.unitPrice))}</td><td>${escapeHtml(formatCombatPrice(d.totalPrice))}</td><td>${((d.totalPrice / totalVal) * 100).toFixed(1)}%</td></tr>`
+    `<tr><td style="color:${getRarityColor(d.rarity)};font-weight:700"><span class="mwi-combat-item-cell">${renderItemIconHtml(d.itemHrid, itemSpriteUrl, 16)}<span>${escapeHtml(formatItemLabel(i18n, d))}</span></span></td><td>${escapeHtml(formatCombatPrice(d.count))}</td><td>${escapeHtml(d.expectedCount > 0 ? d.expectedCount.toFixed(1) : "--")}</td><td>${escapeHtml(formatCombatPrice(d.unitPrice))}</td><td>${escapeHtml(formatCombatPrice(d.totalPrice))}</td><td>${((d.totalPrice / totalVal) * 100).toFixed(1)}%</td></tr>`
   ).join("");
 
   const consRows = activeStat.consumables.map((c) =>
-    `<tr><td>${escapeHtml(i18n.getItemName(c.itemHrid))}</td><td>${escapeHtml(String(c.remainingCount))}</td><td>${escapeHtml(formatCombatPrice(c.askPrice))}</td><td>${escapeHtml(c.dailyCount.toFixed(1))}/d</td><td>${escapeHtml(formatCombatPrice(c.dailyCost))}/d</td></tr>`
+    `<tr><td><span class="mwi-combat-item-cell">${renderItemIconHtml(c.itemHrid, itemSpriteUrl, 16)}<span>${escapeHtml(i18n.getItemName(c.itemHrid))}</span></span></td><td>${escapeHtml(String(c.remainingCount))}</td><td>${escapeHtml(formatCombatPrice(c.askPrice))}</td><td>${escapeHtml(c.dailyCount.toFixed(1))}/d</td><td>${escapeHtml(formatCombatPrice(c.dailyCost))}/d</td></tr>`
   ).join("");
 
   return `${playerSwitch}

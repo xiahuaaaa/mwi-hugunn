@@ -2,7 +2,7 @@
 // @name         MWI · Hugunn
 // @name:zh-CN   MWI · Hugunn
 // @namespace    https://milkywayidle.com/mwi-hugunn
-// @version      1.10.2
+// @version      1.11.0
 // @description  Tired of reinstalling a pile of laggy, mismatched scripts on every device? Fast! Lightweight! One script is all you need—come fight me if it's not! 15-in-1 MWI suite, zero deps & 100% read-only.
 // @description:zh-CN 受够了换设备就重装一堆卡顿又杂乱的脚本？快速！轻量！一个就够！不好用你来打我！15合1 MWI 聚合插件（市场/规划/迷宫/战斗），零依赖纯只读。
 // @author       adudu
@@ -2288,7 +2288,7 @@
   }
 
   // src/core/version.ts
-  var HUGUNN_VERSION = true ? "1.10.2" : "dev";
+  var HUGUNN_VERSION = true ? "1.11.0" : "dev";
 
   // src/core/settings-ui.ts
   var SETTINGS_BTN_ID = "mwi-lite-settings-btn";
@@ -3616,6 +3616,59 @@
   var PIXEL_SKULL_SVG = `<svg width="14" height="14" viewBox="0 0 14 14" shape-rendering="crispEdges" aria-hidden="true" style="vertical-align:-2px"><rect x="4" y="1" width="6" height="2" fill="#f8fafc"/><rect x="2" y="3" width="10" height="5" fill="#f8fafc"/><rect x="4" y="5" width="2" height="2" fill="#0f172a"/><rect x="8" y="5" width="2" height="2" fill="#0f172a"/><rect x="3" y="8" width="8" height="2" fill="#cbd5e1"/><rect x="4" y="10" width="2" height="2" fill="#f8fafc"/><rect x="8" y="10" width="2" height="2" fill="#f8fafc"/></svg>`;
   var PIXEL_CHEST_SVG = `<svg width="24" height="24" viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true" style="flex-shrink:0"><rect x="1" y="3" width="14" height="10" fill="#1e120a"/><rect x="2" y="4" width="12" height="3" fill="#b45309"/><rect x="2" y="4" width="12" height="1" fill="#fbbf24"/><rect x="2" y="7" width="12" height="1" fill="#f59e0b"/><rect x="2" y="8" width="12" height="4" fill="#92400e"/><rect x="2" y="4" width="2" height="8" fill="#f59e0b"/><rect x="12" y="4" width="2" height="8" fill="#f59e0b"/><rect x="7" y="6" width="2" height="3" fill="#fef08a"/><rect x="7" y="8" width="2" height="1" fill="#ca8a04"/></svg>`;
   var pixelGemSvg = (color) => `<svg width="20" height="20" viewBox="0 0 12 12" shape-rendering="crispEdges" aria-hidden="true" style="flex-shrink:0"><rect x="4" y="1" width="4" height="2" fill="#fff" fill-opacity="0.45"/><rect x="2" y="3" width="8" height="6" fill="${color}"/><rect x="3" y="3" width="2" height="2" fill="#fff" fill-opacity="0.6"/><rect x="4" y="9" width="4" height="2" fill="${color}"/></svg>`;
+  var ITEM_HRID_SYMBOL_RE = /^\/items\/([a-zA-Z0-9_-]+)$/;
+  var cachedItemsSpriteUrl = null;
+  var itemsSpriteManifestPromise = null;
+  function resolveItemSpriteSymbol(itemHrid) {
+    if (typeof itemHrid !== "string") return null;
+    const match = ITEM_HRID_SYMBOL_RE.exec(itemHrid.trim());
+    return match ? match[1] : null;
+  }
+  function detectItemsSpriteFromDom() {
+    if (typeof document === "undefined") return null;
+    const u = document.querySelector('use[href*="items_sprite"]');
+    const href = u?.getAttribute("href") || u?.getAttribute("xlink:href") || u?.href?.baseVal || "";
+    const base = href.split("#")[0].trim();
+    if (base) cachedItemsSpriteUrl = base;
+    return cachedItemsSpriteUrl;
+  }
+  function getCachedItemsSpriteUrl() {
+    return cachedItemsSpriteUrl || detectItemsSpriteFromDom();
+  }
+  function ensureItemsSpriteUrl(onResolved) {
+    const existing = getCachedItemsSpriteUrl();
+    if (existing) return Promise.resolve(existing);
+    if (!itemsSpriteManifestPromise) {
+      if (typeof fetch !== "function") return Promise.resolve(null);
+      itemsSpriteManifestPromise = (async () => {
+        try {
+          const res = await fetch("/asset-manifest.json");
+          if (!res.ok) return null;
+          const manifest = await res.json();
+          for (const [k, val] of Object.entries(manifest?.files || manifest || {})) {
+            if (typeof val !== "string" || !val.endsWith(".svg")) continue;
+            if (k.includes("items_sprite") || val.includes("items_sprite")) {
+              cachedItemsSpriteUrl = val.trim();
+              return cachedItemsSpriteUrl;
+            }
+          }
+        } catch {
+        }
+        return null;
+      })();
+    }
+    return itemsSpriteManifestPromise.then((url) => {
+      if (url && onResolved) onResolved(url);
+      return url;
+    });
+  }
+  function renderItemIconHtml(itemHrid, spriteUrl, size = 16) {
+    const symbolId = resolveItemSpriteSymbol(itemHrid);
+    const base = typeof spriteUrl === "string" ? spriteUrl.split("#")[0].trim() : "";
+    if (!symbolId || !base) return "";
+    const px = Number.isFinite(size) && size > 0 ? Math.round(size) : 16;
+    return `<svg class="mwi-combat-item-icon" width="${px}" height="${px}" style="width:${px}px;height:${px}px" aria-hidden="true"><use href="${escapeHtml(base)}#${escapeHtml(symbolId)}"></use></svg>`;
+  }
   function getCombatPixelStyles(ids) {
     const { counterId, lootBarId, modalId } = ids;
     const m = `#${modalId}`;
@@ -3683,10 +3736,13 @@
     ${m} .mwi-combat-row-gap td { height: 4px; }
     ${m} .mwi-combat-sep { height: 2px; background: #2b3f77; margin: 6px 0; }
     ${m} .mwi-combat-drops-list { margin-top: 8px; padding-top: 6px; border-top: 2px solid #2b3f77; display: flex; flex-direction: column; gap: 4px; font-family: var(--mwi-px-mono); }
-    ${m} .mwi-combat-drop-row { display: flex; justify-content: space-between; gap: 6px; font-size: 12px; }
-    ${m} .mwi-combat-drop-cnt { color: var(--mwi-px-text); min-width: 34px; font-weight: 700; }
-    ${m} .mwi-combat-drop-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    ${m} .mwi-combat-drop-val { color: #cbd5e1; font-weight: 700; }
+    ${m} .mwi-combat-drop-row { display: flex; justify-content: space-between; align-items: center; gap: 6px; font-size: 12px; }
+    ${m} .mwi-combat-drop-cnt { color: var(--mwi-px-text); min-width: 34px; font-weight: 700; flex-shrink: 0; }
+    ${m} .mwi-combat-drop-name { flex: 1; min-width: 0; display: inline-flex; align-items: center; gap: 6px; }
+    ${m} .mwi-combat-drop-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    ${m} .mwi-combat-drop-val { color: #cbd5e1; font-weight: 700; flex-shrink: 0; }
+    ${m} .mwi-combat-item-cell { display: inline-flex; align-items: center; gap: 6px; vertical-align: middle; }
+    ${m} .mwi-combat-item-icon { width: 16px; height: 16px; flex-shrink: 0; display: block; }
 
     ${m} .mwi-combat-player-pills { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
     ${m} .mwi-combat-pill { padding: 4px 10px; border: 1px solid #6b8ee0; background: #1b2852; box-shadow: 0 0 0 1px var(--mwi-px-border-dark); color: #cbd5e1; font-size: 12px; font-weight: 700; cursor: pointer; }
@@ -3719,9 +3775,9 @@
     <div class="mwi-pixel-luck-track"${compact ? ' style="height:12px"' : ""}><div class="mwi-pixel-luck-fill" style="${fill}"></div></div>
   </div>`;
   }
-  var renderDropRow = (d, i18n2) => `<div class="mwi-combat-drop-row">
+  var renderDropRow = (d, i18n2, itemSpriteUrl) => `<div class="mwi-combat-drop-row">
     <span class="mwi-combat-drop-cnt">${escapeHtml(formatCombatPrice(d.count))}</span>
-    <span class="mwi-combat-drop-name" style="color:${getRarityColor(d.rarity)}">${escapeHtml(formatItemLabel(i18n2, d))}</span>
+    <span class="mwi-combat-drop-name" style="color:${getRarityColor(d.rarity)}">${renderItemIconHtml(d.itemHrid, itemSpriteUrl, 16)}<span class="mwi-combat-drop-label">${escapeHtml(formatItemLabel(i18n2, d))}</span></span>
     <span class="mwi-combat-drop-val">${escapeHtml(formatCombatPrice(d.totalPrice))}</span>
   </div>`;
   function renderDataTable(headers, rowsHtml, emptyText) {
@@ -3756,7 +3812,7 @@
       detailsLabel
     };
   }
-  function renderSoloOverview(stat, i18n2) {
+  function renderSoloOverview(stat, i18n2, itemSpriteUrl) {
     const isZh = i18n2.isZh();
     const skillName = stat.topSkillHrid ? i18n2.getSkillName(stat.topSkillHrid) : isZh ? "战斗" : "Combat";
     const avgZ = stat.stddev > 0 ? (stat.currentIncome - stat.expectation) / stat.stddev : 0;
@@ -3770,11 +3826,12 @@
     } else if (topDrops.length <= 3) {
       dropsBody = topDrops.map((d) => {
         const color = getRarityColor(d.rarity);
-        const icon = d.itemHrid.includes("_chest") || d.itemHrid.includes("purdoras_box") ? PIXEL_CHEST_SVG : pixelGemSvg(color);
+        const nativeIcon = renderItemIconHtml(d.itemHrid, itemSpriteUrl, 20);
+        const icon = nativeIcon || (d.itemHrid.includes("_chest") || d.itemHrid.includes("purdoras_box") ? PIXEL_CHEST_SVG : pixelGemSvg(color));
         return `<div class="mwi-pixel-loot-featured">${icon}<div class="mwi-pixel-loot-fmeta"><span style="color:${color};font-weight:700">${escapeHtml(formatCombatPrice(d.count))} ${escapeHtml(formatItemLabel(i18n2, d))}</span><strong style="color:#f8fafc">${escapeHtml(formatCombatPrice(d.totalPrice))}</strong></div></div>`;
       }).join("");
     } else {
-      dropsBody = `<div class="mwi-combat-drops-list" style="margin-top:0;padding-top:0;border-top:none">${topDrops.map((d) => renderDropRow(d, i18n2)).join("")}</div>`;
+      dropsBody = `<div class="mwi-combat-drops-list" style="margin-top:0;padding-top:0;border-top:none">${topDrops.map((d) => renderDropRow(d, i18n2, itemSpriteUrl)).join("")}</div>`;
     }
     const statRow = (lbl, val, sub) => `<div class="mwi-pixel-stat-row"><span class="mwi-pixel-stat-main"><span class="mwi-pixel-stat-lbl">${escapeHtml(lbl)}</span><strong style="color:${stat.luckColor}">${escapeHtml(val)}</strong></span><span class="mwi-pixel-stat-sub" style="color:${subColor}">${escapeHtml(sub)}</span></div>`;
     const goldRow = (lbl, val) => `<div class="mwi-pixel-gold-row"><span>${escapeHtml(lbl)}</span><span class="mwi-pixel-gold-val">${escapeHtml(val)}</span></div>`;
@@ -3800,11 +3857,12 @@
   }
   function renderModalOverviewHtml(params) {
     const { analyses, primary, i18n: i18n2 } = params;
+    const itemSpriteUrl = params.itemSpriteUrl !== void 0 ? params.itemSpriteUrl : getCachedItemsSpriteUrl();
     const isZh = i18n2.isZh();
     if (!analyses.length) {
       return `<div class="mwi-combat-empty">${escapeHtml(isZh ? "暂无进行中的战斗数据，请切换至“历史记录”查看过往场次。" : "No active battle data yet. Switch to History tab to view saved runs.")}</div>`;
     }
-    if (analyses.length === 1) return renderSoloOverview(analyses[0], i18n2);
+    if (analyses.length === 1) return renderSoloOverview(analyses[0], i18n2, itemSpriteUrl);
     const ordered = [...analyses].sort(
       (a, b) => primary && a.characterId === primary.characterId ? -1 : primary && b.characterId === primary.characterId ? 1 : 0
     );
@@ -3814,7 +3872,7 @@
       const avgColor = stat.hasMapModel ? avgZ >= 0 ? "#86efac" : "#fca5a5" : "#94a3b8";
       const skillName = stat.topSkillHrid ? i18n2.getSkillName(stat.topSkillHrid) : isZh ? "战斗" : "Combat";
       const topDrops = [...stat.lootItems].sort((a, b) => b.unitPrice - a.unitPrice || b.totalPrice - a.totalPrice).slice(0, 8);
-      const dropsHtml = topDrops.length ? topDrops.map((d) => renderDropRow(d, i18n2)).join("") : `<div class="mwi-combat-empty-sm">${escapeHtml(isZh ? "尚无掉落" : "No loot yet")}</div>`;
+      const dropsHtml = topDrops.length ? topDrops.map((d) => renderDropRow(d, i18n2, itemSpriteUrl)).join("") : `<div class="mwi-combat-empty-sm">${escapeHtml(isZh ? "尚无掉落" : "No loot yet")}</div>`;
       const tr = (style, l, r) => `<tr style="${style}"><td>${escapeHtml(l)}</td><td>${escapeHtml(r)}</td></tr>`;
       return `<div class="mwi-pixel-box">
       ${renderPlayerHeader(stat, i18n2)}
@@ -3840,6 +3898,7 @@
   }
   function renderModalDetailsHtml(params) {
     const { analyses, activeStat, selectedPlayerKey, i18n: i18n2 } = params;
+    const itemSpriteUrl = params.itemSpriteUrl !== void 0 ? params.itemSpriteUrl : getCachedItemsSpriteUrl();
     const isZh = i18n2.isZh();
     if (!activeStat || !analyses.length) {
       return `<div class="mwi-combat-empty">${escapeHtml(isZh ? "暂无战斗明细数据。" : "No battle details available.")}</div>`;
@@ -3849,10 +3908,10 @@
     ).join("")}</div>` : "";
     const totalVal = Math.max(1, activeStat.currentIncome);
     const dropRows = [...activeStat.lootItems].sort((a, b) => b.totalPrice - a.totalPrice).map(
-      (d) => `<tr><td style="color:${getRarityColor(d.rarity)};font-weight:700">${escapeHtml(formatItemLabel(i18n2, d))}</td><td>${escapeHtml(formatCombatPrice(d.count))}</td><td>${escapeHtml(d.expectedCount > 0 ? d.expectedCount.toFixed(1) : "--")}</td><td>${escapeHtml(formatCombatPrice(d.unitPrice))}</td><td>${escapeHtml(formatCombatPrice(d.totalPrice))}</td><td>${(d.totalPrice / totalVal * 100).toFixed(1)}%</td></tr>`
+      (d) => `<tr><td style="color:${getRarityColor(d.rarity)};font-weight:700"><span class="mwi-combat-item-cell">${renderItemIconHtml(d.itemHrid, itemSpriteUrl, 16)}<span>${escapeHtml(formatItemLabel(i18n2, d))}</span></span></td><td>${escapeHtml(formatCombatPrice(d.count))}</td><td>${escapeHtml(d.expectedCount > 0 ? d.expectedCount.toFixed(1) : "--")}</td><td>${escapeHtml(formatCombatPrice(d.unitPrice))}</td><td>${escapeHtml(formatCombatPrice(d.totalPrice))}</td><td>${(d.totalPrice / totalVal * 100).toFixed(1)}%</td></tr>`
     ).join("");
     const consRows = activeStat.consumables.map(
-      (c) => `<tr><td>${escapeHtml(i18n2.getItemName(c.itemHrid))}</td><td>${escapeHtml(String(c.remainingCount))}</td><td>${escapeHtml(formatCombatPrice(c.askPrice))}</td><td>${escapeHtml(c.dailyCount.toFixed(1))}/d</td><td>${escapeHtml(formatCombatPrice(c.dailyCost))}/d</td></tr>`
+      (c) => `<tr><td><span class="mwi-combat-item-cell">${renderItemIconHtml(c.itemHrid, itemSpriteUrl, 16)}<span>${escapeHtml(i18n2.getItemName(c.itemHrid))}</span></span></td><td>${escapeHtml(String(c.remainingCount))}</td><td>${escapeHtml(formatCombatPrice(c.askPrice))}</td><td>${escapeHtml(c.dailyCount.toFixed(1))}/d</td><td>${escapeHtml(formatCombatPrice(c.dailyCost))}/d</td></tr>`
     ).join("");
     return `${playerSwitch}
     <div class="mwi-combat-section-title">${escapeHtml(isZh ? "掉落明细" : "Loot Breakdown")}</div>
@@ -4157,11 +4216,17 @@
         ["history", isZh ? "历史记录" : "History"]
       ];
       tabsEl.innerHTML = tabs.map(([id, lbl]) => `<button type="button" class="mwi-combat-tab ${modalTab === id ? "active" : ""}" data-tab="${id}">${escapeHtml(lbl)}</button>`).join("");
-      if (modalTab === "overview") bodyEl.innerHTML = renderModalOverviewHtml({ analyses, primary, i18n: ctx.i18n });
+      const itemSpriteUrl = getCachedItemsSpriteUrl();
+      if (!itemSpriteUrl && (modalTab === "overview" || modalTab === "details")) {
+        void ensureItemsSpriteUrl(() => {
+          if (document.getElementById(MODAL_ID)?.classList.contains("open")) renderModalContent();
+        });
+      }
+      if (modalTab === "overview") bodyEl.innerHTML = renderModalOverviewHtml({ analyses, primary, i18n: ctx.i18n, itemSpriteUrl });
       else if (modalTab === "details") {
         const activeStat = analyses.find((a) => String(a.characterId) === selectedPlayerKey) || primary || analyses[0] || null;
         if (activeStat) selectedPlayerKey = String(activeStat.characterId);
-        bodyEl.innerHTML = renderModalDetailsHtml({ analyses, activeStat, selectedPlayerKey, i18n: ctx.i18n });
+        bodyEl.innerHTML = renderModalDetailsHtml({ analyses, activeStat, selectedPlayerKey, i18n: ctx.i18n, itemSpriteUrl });
       } else bodyEl.innerHTML = renderModalHistoryHtml({ history: loadHistory(), i18n: ctx.i18n });
     };
     const removeLootBar = () => {
