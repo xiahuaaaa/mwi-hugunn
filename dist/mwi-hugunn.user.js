@@ -606,6 +606,143 @@
   var wsBus = new PassiveWsBus();
 
   // src/core/game-data.ts
+  var FALLBACK_ENHANCEMENT_MULT_TABLE = [
+    0,
+    1,
+    2.1,
+    3.3,
+    4.6,
+    6,
+    7.5,
+    9.1,
+    10.8,
+    12.6,
+    14.5,
+    16.7,
+    19.2,
+    22,
+    25.1,
+    28.5,
+    32.2,
+    36.2,
+    40.5,
+    45.1,
+    50
+  ];
+  var FALLBACK_BELT_SPECS = {
+    "/items/talisman_belt": { slots: 1, basePower: 0.1, enhPower: 2e-3 },
+    "/items/dragon_belt": { slots: 2, basePower: 0.15, enhPower: 3e-3 },
+    "/items/orions_belt": { slots: 3, basePower: 0.2, enhPower: 4e-3 },
+    "/items/orions_belt_refined": { slots: 3, basePower: 0.216, enhPower: 432e-5 }
+  };
+  var EMPTY_BELT = {
+    itemHrid: null,
+    enhancementLevel: 0,
+    talismanSlots: 0,
+    talismanPower: 0
+  };
+  function readFiniteNumber(val) {
+    return typeof val === "number" && Number.isFinite(val) ? val : null;
+  }
+  function normalizeTalismanCollection(raw) {
+    if (!raw) return [];
+    if (Array.isArray(raw)) return raw.filter((t) => Boolean(t && typeof t === "object"));
+    if (raw instanceof Map) {
+      return Array.from(raw.values()).filter((t) => Boolean(t && typeof t === "object"));
+    }
+    if (typeof raw === "object") {
+      return Object.values(raw).filter((t) => Boolean(t && typeof t === "object"));
+    }
+    return [];
+  }
+  function isTalismanEquipped(t) {
+    if (!t || typeof t !== "object") return false;
+    if (typeof t.isEquipped === "boolean") return t.isEquipped;
+    if (typeof t.slotIndex === "number" && Number.isFinite(t.slotIndex) && t.slotIndex >= 0) return true;
+    if (typeof t.talismanSlotIndex === "number" && Number.isFinite(t.talismanSlotIndex) && t.talismanSlotIndex >= 0) return true;
+    if (typeof t.itemLocationHrid === "string" && t.itemLocationHrid && t.itemLocationHrid !== "/item_locations/inventory") return true;
+    return false;
+  }
+  function patchTalismans(target, delta) {
+    for (const t of delta) {
+      if (!t || typeof t !== "object") continue;
+      const key = t.id ?? t.talismanHrid ?? t.itemHrid;
+      const idx = key != null ? target.findIndex((cur) => (cur.id ?? cur.talismanHrid ?? cur.itemHrid) === key) : -1;
+      const removed = t.count === 0 || t.isDeleted === true || t.deleted === true;
+      if (idx !== -1) {
+        if (removed) target.splice(idx, 1);
+        else target[idx] = { ...target[idx], ...t };
+      } else if (!removed) {
+        target.push(t);
+      }
+    }
+  }
+  function computeActiveBeltInfo(characterItems, clientData) {
+    if (!Array.isArray(characterItems) || !characterItems.length) return EMPTY_BELT;
+    const itemDetailMap = clientData?.itemDetailMap || {};
+    let beltItem = null;
+    for (const item of characterItems) {
+      if (!item || item.count !== void 0 && item.count <= 0) continue;
+      if (item.itemLocationHrid === "/item_locations/inventory") continue;
+      const eqType = itemDetailMap[item.itemHrid]?.equipmentDetail?.type;
+      if (item.itemLocationHrid === "/item_locations/belt" || eqType === "/equipment_types/belt") {
+        beltItem = item;
+        break;
+      }
+    }
+    if (!beltItem?.itemHrid) return EMPTY_BELT;
+    const itemHrid = beltItem.itemHrid;
+    const enhLevel = Math.max(0, Math.trunc(Number(beltItem.enhancementLevel) || 0));
+    const eq = itemDetailMap[itemHrid]?.equipmentDetail;
+    const fallback = FALLBACK_BELT_SPECS[itemHrid];
+    const slots = readFiniteNumber(eq?.talismanSlots) ?? readFiniteNumber(eq?.noncombatStats?.talismanSlots) ?? readFiniteNumber(eq?.combatStats?.talismanSlots) ?? fallback?.slots ?? 0;
+    const basePower = readFiniteNumber(eq?.talismanPower) ?? readFiniteNumber(eq?.noncombatStats?.talismanPower) ?? readFiniteNumber(eq?.combatStats?.talismanPower) ?? fallback?.basePower ?? 0;
+    const enhPowerBonus = readFiniteNumber(eq?.noncombatEnhancementBonuses?.talismanPower) ?? readFiniteNumber(eq?.combatEnhancementBonuses?.talismanPower) ?? readFiniteNumber(eq?.enhancementBonuses?.talismanPower) ?? fallback?.enhPower ?? 0;
+    const multTable = clientData?.enhancementLevelTotalBonusMultiplierTable;
+    const mult = Array.isArray(multTable) && typeof multTable[enhLevel] === "number" && Number.isFinite(multTable[enhLevel]) ? multTable[enhLevel] : FALLBACK_ENHANCEMENT_MULT_TABLE[enhLevel] ?? 0;
+    const talismanPower = Math.max(0, basePower + enhPowerBonus * mult);
+    return {
+      itemHrid,
+      enhancementLevel: enhLevel,
+      talismanSlots: Math.max(0, Math.trunc(slots)),
+      talismanPower: Number.isFinite(talismanPower) ? talismanPower : 0
+    };
+  }
+  function computeTalismanModifiers(talismans, belt, clientData) {
+    const equipped = Array.isArray(talismans) ? talismans.filter(isTalismanEquipped) : [];
+    if (!equipped.length || belt.talismanSlots <= 0) {
+      return { belt, equippedCount: equipped.length, activeCount: 0, modifiers: {} };
+    }
+    const active = [];
+    for (const t of equipped) {
+      const slotIdx = readFiniteNumber(t.slotIndex) ?? readFiniteNumber(t.talismanSlotIndex);
+      if (slotIdx !== null && slotIdx >= belt.talismanSlots) continue;
+      if (active.length >= belt.talismanSlots) break;
+      active.push(t);
+    }
+    const power = Number.isFinite(belt.talismanPower) && belt.talismanPower > 0 ? belt.talismanPower : 0;
+    const modifierDetailMap = clientData?.talismanModifierDetailMap || {};
+    const totals = {};
+    for (const t of active) {
+      const rawMods = Array.isArray(t.modifiers) ? t.modifiers : Array.isArray(t.talismanModifiers) ? t.talismanModifiers : [];
+      for (const mod of rawMods) {
+        if (!mod || typeof mod !== "object") continue;
+        const key = typeof mod.talismanModifierHrid === "string" && mod.talismanModifierHrid || typeof mod.modifierHrid === "string" && mod.modifierHrid || typeof mod.typeHrid === "string" && mod.typeHrid || typeof mod.statHrid === "string" && mod.statHrid || "";
+        if (!key) continue;
+        const detail = modifierDetailMap[key];
+        const baseVal = readFiniteNumber(mod.value) ?? readFiniteNumber(mod.ratioBoost) ?? readFiniteNumber(mod.flatBoost) ?? readFiniteNumber(mod.amount) ?? readFiniteNumber(detail?.baseValue) ?? 0;
+        const scaled = baseVal * power;
+        if (!Number.isFinite(scaled) || scaled === 0) continue;
+        totals[key] = (totals[key] || 0) + scaled;
+      }
+    }
+    return {
+      belt,
+      equippedCount: equipped.length,
+      activeCount: active.length,
+      modifiers: totals
+    };
+  }
   function mergeMarketListings(cur = [], upd = []) {
     if (!upd.length) return [...cur];
     const map = /* @__PURE__ */ new Map();
@@ -652,7 +789,8 @@
     ["community_buffs_updated", "communityActionTypeBuffsMap", "communityBuffs"],
     ["guild_buffs_updated", "guildActionTypeBuffsMap", "guildActionBuffs"],
     ["achievement_buffs_updated", "achievementActionTypeBuffsMap", "achievementBuffs"],
-    ["consumable_buffs_updated", "consumableActionTypeBuffsMap", "consumableBuffs"]
+    ["consumable_buffs_updated", "consumableActionTypeBuffsMap", "consumableBuffs"],
+    ["talisman_buffs_updated", "talismanActionTypeBuffsMap", "talismanBuffs"]
   ];
   var InMemoryGameData = class {
     initialized = false;
@@ -675,13 +813,17 @@
     achievementBuffs = {};
     consumableBuffs = {};
     equipmentBuffs = {};
+    talismanBuffs = {};
     equipmentTaskActionBuffs = [];
     characterLoadouts = {};
+    characterTalismans = [];
+    hasInitCharTalismans = false;
     hasInitCharBuffs = false;
     labyrinthData = null;
     labyrinthPathCap = 0;
     labyrinthMaxAttempts = 0;
     labyrinthFullAutoFloor = 0;
+    labyrinthAutoRestart = false;
     labyrinthSkipThresholds = {};
     hasLabyrinthSetting = false;
     labyrinthRev = 0;
@@ -727,13 +869,17 @@
         this.achievementBuffs = data.achievementActionTypeBuffsMap || {};
         this.consumableBuffs = data.consumableActionTypeBuffsMap || {};
         this.equipmentBuffs = data.equipmentActionTypeBuffsMap || {};
+        this.talismanBuffs = data.talismanActionTypeBuffsMap || {};
         this.equipmentTaskActionBuffs = Array.isArray(data.equipmentTaskActionBuffs) ? data.equipmentTaskActionBuffs : [];
         this.characterLoadouts = data.characterLoadoutMap || {};
+        this.characterTalismans = this.extractTalismansFromPayload(data);
+        this.hasInitCharTalismans = "characterTalismans" in data || "characterTalismanMap" in data || "equippedTalismans" in data || "equippedTalismanMap" in data;
         this.hasInitCharBuffs = true;
         this.labyrinthData = data.labyrinth ?? null;
         this.labyrinthPathCap = Number(data.characterInfo?.labyrinthPathCap) || 0;
         this.labyrinthMaxAttempts = 0;
         this.labyrinthFullAutoFloor = 0;
+        this.labyrinthAutoRestart = false;
         this.labyrinthSkipThresholds = {};
         this.hasLabyrinthSetting = false;
         this.labyrinthRev++;
@@ -860,6 +1006,34 @@
         this.labyrinthRev++;
         this.emit("labyrinth_updated", data);
       });
+      for (const ev of [
+        "talismans_updated",
+        "talisman_updated",
+        "character_talismans_updated",
+        "equipped_talismans_updated",
+        "talisman_slots_updated"
+      ]) {
+        wsBus.on(ev, (data) => {
+          if (!data || typeof data !== "object") return;
+          const delta = normalizeTalismanCollection(data.endCharacterTalismans);
+          if (delta.length) {
+            patchTalismans(this.characterTalismans, delta);
+            this.hasInitCharTalismans = true;
+          } else {
+            const full = this.extractTalismansFromPayload(data);
+            if (full.length || "characterTalismans" in data || "characterTalismanMap" in data || "equippedTalismans" in data || "equippedTalismanMap" in data) {
+              this.characterTalismans = full;
+              this.hasInitCharTalismans = true;
+            }
+          }
+          if (data.talismanActionTypeBuffsMap) {
+            this.talismanBuffs = data.talismanActionTypeBuffsMap;
+            this.hasInitCharBuffs = true;
+            this.emit("buffs_updated", data);
+          }
+          this.emit("talismans_updated", data);
+        });
+      }
       wsBus.on("new_battle", (data) => {
         this.battleData = data;
         this.emit("new_battle", data);
@@ -894,8 +1068,18 @@
     applyLabyrinthSetting(setting) {
       this.labyrinthMaxAttempts = setting.labyrinthMaxAttemptsPerRoom ?? 1;
       this.labyrinthFullAutoFloor = setting.labyrinthFullAutoFloor || 0;
+      this.labyrinthAutoRestart = Boolean(
+        setting.labyrinthAutoRestart ?? setting.isLabyrinthAutoRestart ?? setting.labyrinthAutoRestartEnabled ?? false
+      );
       this.labyrinthSkipThresholds = extractSkipThresholds(setting);
       this.hasLabyrinthSetting = true;
+    }
+    extractTalismansFromPayload(data) {
+      if (!data || typeof data !== "object") return [];
+      const primary = normalizeTalismanCollection(data.characterTalismans ?? data.characterTalismanMap ?? data.characterTalismanDict);
+      if (primary.length) return primary;
+      const equipped = normalizeTalismanCollection(data.equippedTalismans ?? data.equippedTalismanMap ?? data.talismanSlots);
+      return equipped.map((t, idx) => t.isEquipped !== void 0 || t.slotIndex !== void 0 ? t : { ...t, isEquipped: true, slotIndex: idx });
     }
     getClientData() {
       return this.clientData || this.tryDecodeLocalInitClientData();
@@ -979,11 +1163,26 @@
         consumable: st?.consumableActionTypeBuffsDict || this.consumableBuffs,
         equipment: st?.equipmentActionTypeBuffsDict || this.equipmentBuffs,
         personal: st?.personalActionTypeBuffsDict || this.personalBuffs,
+        talisman: st?.talismanActionTypeBuffsDict || this.talismanBuffs,
         equipmentTaskActionBuffs: Array.isArray(st?.equipmentTaskActionBuffs) ? st.equipmentTaskActionBuffs : this.equipmentTaskActionBuffs
       };
     }
     getCharacterLoadouts() {
       return Object.keys(this.characterLoadouts).length ? this.characterLoadouts : this.getReactGameCore()?.state?.characterLoadoutDict || this.characterLoadouts;
+    }
+    getCharacterTalismans() {
+      if (this.hasInitCharTalismans || this.characterTalismans.length) return this.characterTalismans;
+      const st = this.getReactGameCore()?.state;
+      return this.extractTalismansFromPayload(st);
+    }
+    getEquippedTalismans() {
+      return this.getCharacterTalismans().filter(isTalismanEquipped);
+    }
+    getActiveBeltInfo() {
+      return computeActiveBeltInfo(this.getCharacterItems(), this.getClientData());
+    }
+    getTalismanModifiers() {
+      return computeTalismanModifiers(this.getCharacterTalismans(), this.getActiveBeltInfo(), this.getClientData());
     }
     getLabyrinthData() {
       const reactLab = this.getReactGameCore()?.state?.characterLabyrinth ?? null;
@@ -1004,6 +1203,9 @@
         pathCap: this.labyrinthPathCap > 0 ? this.labyrinthPathCap : Number(st?.characterInfo?.labyrinthPathCap) || 3,
         maxAttempts: this.hasLabyrinthSetting ? this.labyrinthMaxAttempts : st?.characterSetting?.labyrinthMaxAttemptsPerRoom ?? 1,
         fullAutoFloor: this.hasLabyrinthSetting ? this.labyrinthFullAutoFloor : st?.characterSetting?.labyrinthFullAutoFloor || 0,
+        autoRestart: this.hasLabyrinthSetting ? this.labyrinthAutoRestart : Boolean(
+          st?.characterSetting?.labyrinthAutoRestart ?? st?.characterSetting?.isLabyrinthAutoRestart ?? st?.characterSetting?.labyrinthAutoRestartEnabled ?? false
+        ),
         skipThresholds: this.hasLabyrinthSetting ? this.labyrinthSkipThresholds : extractSkipThresholds(st?.characterSetting),
         rev: this.labyrinthRev
       };
@@ -9882,12 +10084,152 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
   var COWBELL_BAG_TAX = 0.18;
   var HIGH_ENH_MIN_LEVEL = 13;
   var STARTER_ABILITIES = ["poke", "scratch", "smack", "quick_shot", "water_strike", "fireball", "entangle", "minor_heal"];
-  var DUNGEON_PREFIXES2 = ["chimerical", "sinister", "enchanted", "pirate"];
-  var DUNGEON_TOKENS = new Set(DUNGEON_PREFIXES2.map((p) => `/items/${p}_token`));
+  var FALLBACK_DUNGEON_PREFIXES = ["chimerical", "sinister", "enchanted", "pirate", "constellation"];
+  var DUNGEON_TOKENS = new Set(FALLBACK_DUNGEON_PREFIXES.map((p) => `/items/${p}_token`));
   var TASK_SHOP_ITEMS = ["/items/large_meteorite_cache", "/items/large_artisans_crate", "/items/large_treasure_chest"];
-  function getDungeonKeyHrid(chestHrid) {
-    const m = chestHrid.match(/^\/items\/(chimerical|sinister|enchanted|pirate)_(?:refinement_)?chest$/);
-    return m ? `/items/${m[1]}_chest_key` : null;
+  var CHEST_PREFIX_RE = /^\/items\/([a-z0-9_]+?)_(?:refinement_)?chest$/;
+  var ENTRY_KEY_PREFIX_RE = /^\/items\/([a-z0-9_]+?)_entry_key$/;
+  var TOKEN_PREFIX_RE = /^\/items\/([a-z0-9_]+?)_token$/;
+  var COMBAT_ACTION_PREFIX_RE = /^\/actions\/combat\/([a-z0-9]+)_/;
+  var dungeonCatalogCache = /* @__PURE__ */ new WeakMap();
+  function buildFallbackDungeonCatalog() {
+    const prefixes = new Set(FALLBACK_DUNGEON_PREFIXES);
+    const tokenHrids = new Set(DUNGEON_TOKENS);
+    const chestToKeyMap = /* @__PURE__ */ new Map();
+    for (const p of FALLBACK_DUNGEON_PREFIXES) {
+      chestToKeyMap.set(`/items/${p}_chest`, `/items/${p}_chest_key`);
+      chestToKeyMap.set(`/items/${p}_refinement_chest`, `/items/${p}_chest_key`);
+    }
+    return { prefixes, tokenHrids, chestToKeyMap };
+  }
+  var FALLBACK_DUNGEON_CATALOG = buildFallbackDungeonCatalog();
+  function getDungeonCatalog(clientData) {
+    if (!clientData || typeof clientData !== "object") return FALLBACK_DUNGEON_CATALOG;
+    const cached = dungeonCatalogCache.get(clientData);
+    if (cached) return cached;
+    const prefixes = /* @__PURE__ */ new Set();
+    const tokenHrids = /* @__PURE__ */ new Set();
+    const chestToKeyMap = /* @__PURE__ */ new Map();
+    const itemDetailMap = clientData.itemDetailMap || {};
+    const actionDetailMap = clientData.actionDetailMap || {};
+    const openableLootDropMap = clientData.openableLootDropMap || {};
+    const shopItemDetailMap = clientData.shopItemDetailMap || {};
+    for (const [hrid, act] of Object.entries(actionDetailMap)) {
+      if (!act?.combatZoneInfo?.isDungeon) continue;
+      const actionHrid = typeof act.hrid === "string" ? act.hrid : hrid;
+      const keyItemHrid = act.combatZoneInfo?.dungeonInfo?.keyItemHrid ?? act.dungeonInfo?.keyItemHrid;
+      const keyMatch = typeof keyItemHrid === "string" ? keyItemHrid.match(ENTRY_KEY_PREFIX_RE) : null;
+      if (keyMatch) prefixes.add(keyMatch[1]);
+      else {
+        const actMatch = actionHrid.match(COMBAT_ACTION_PREFIX_RE);
+        if (actMatch) prefixes.add(actMatch[1]);
+      }
+      const rewardTables = [
+        act.combatZoneInfo?.dungeonInfo?.rewardDropTable,
+        act.combatZoneInfo?.rewardDropTable,
+        act.dropTable
+      ];
+      for (const table of rewardTables) {
+        if (!Array.isArray(table)) continue;
+        for (const drop of table) {
+          const tm = typeof drop?.itemHrid === "string" ? drop.itemHrid.match(TOKEN_PREFIX_RE) : null;
+          if (tm && drop.itemHrid !== "/items/task_token") {
+            prefixes.add(tm[1]);
+            tokenHrids.add(drop.itemHrid);
+          }
+        }
+      }
+    }
+    for (const shopItem of Object.values(shopItemDetailMap)) {
+      if (!Array.isArray(shopItem?.costs)) continue;
+      for (const cost of shopItem.costs) {
+        const tm = typeof cost?.itemHrid === "string" ? cost.itemHrid.match(TOKEN_PREFIX_RE) : null;
+        if (tm && cost.itemHrid !== "/items/task_token") {
+          prefixes.add(tm[1]);
+          tokenHrids.add(cost.itemHrid);
+        }
+      }
+    }
+    for (const containerHrid of Object.keys(openableLootDropMap)) {
+      const explicitKey = itemDetailMap[containerHrid]?.openableDetail?.keyItemHrid;
+      if (typeof explicitKey === "string" && explicitKey) {
+        chestToKeyMap.set(containerHrid, explicitKey);
+        continue;
+      }
+      const cm = containerHrid.match(CHEST_PREFIX_RE);
+      if (!cm) continue;
+      const candidateKey = `/items/${cm[1]}_chest_key`;
+      if (itemDetailMap[candidateKey] || prefixes.has(cm[1])) {
+        prefixes.add(cm[1]);
+        chestToKeyMap.set(containerHrid, candidateKey);
+      }
+    }
+    if (prefixes.size === 0) {
+      for (const p of FALLBACK_DUNGEON_PREFIXES) prefixes.add(p);
+    }
+    for (const p of prefixes) {
+      tokenHrids.add(`/items/${p}_token`);
+      const keyHrid = `/items/${p}_chest_key`;
+      if (!chestToKeyMap.has(`/items/${p}_chest`)) chestToKeyMap.set(`/items/${p}_chest`, keyHrid);
+      if (!chestToKeyMap.has(`/items/${p}_refinement_chest`)) chestToKeyMap.set(`/items/${p}_refinement_chest`, keyHrid);
+    }
+    const catalog = { prefixes, tokenHrids, chestToKeyMap };
+    dungeonCatalogCache.set(clientData, catalog);
+    return catalog;
+  }
+  function getDungeonTokenHrids(clientData) {
+    return getDungeonCatalog(clientData).tokenHrids;
+  }
+  function getDungeonKeyHrid(chestHrid, clientData) {
+    return getDungeonCatalog(clientData).chestToKeyMap.get(chestHrid) ?? null;
+  }
+  function isUntradableTalisman(itemHrid, clientData) {
+    const detail = clientData?.itemDetailMap?.[itemHrid];
+    if (!detail || detail.isTradable !== false) return false;
+    return detail.categoryHrid === "/item_categories/talisman" || Boolean(detail.talismanDetail) || Boolean(clientData?.talismanDetailMap?.[itemHrid]);
+  }
+  function resolveMarketPriceForMode(itemHrid, clientData, marketStore2, mode) {
+    const detail = clientData?.itemDetailMap?.[itemHrid];
+    if (detail?.isTradable === false) return 0;
+    const p = marketStore2.getPrice(itemHrid, 0);
+    if (!p) return 0;
+    if (mode === "tooltip") {
+      const v = p.bid ?? p.ask ?? 0;
+      return Number.isFinite(v) && v > 0 ? v : 0;
+    }
+    const mv = p[mode] && p[mode] > 0 ? p[mode] : p.ask ?? p.bid ?? 0;
+    return Number.isFinite(mv) && mv > 0 ? mv : 0;
+  }
+  function computeAlchemyDecomposeValue(itemHrid, clientData, marketStore2, mode) {
+    const decomposeItems = clientData?.itemDetailMap?.[itemHrid]?.alchemyDetail?.decomposeItems;
+    if (!Array.isArray(decomposeItems) || !decomposeItems.length) return 0;
+    let total = 0;
+    for (const out of decomposeItems) {
+      const cnt = Number(out?.count) || 0;
+      if (!out?.itemHrid || cnt <= 0) continue;
+      if (out.itemHrid === "/items/coin") {
+        total += cnt;
+        continue;
+      }
+      const raw = resolveMarketPriceForMode(out.itemHrid, clientData, marketStore2, mode);
+      if (raw <= 0) continue;
+      const outDetail = clientData?.itemDetailMap?.[out.itemHrid];
+      const unitVal = outDetail && outDetail.isTradable !== false ? raw * (1 - MARKET_TAX) : raw;
+      total += cnt * unitVal;
+    }
+    return Number.isFinite(total) && total > 0 ? total : 0;
+  }
+  function computeOpenableNetEv(itemHrid, clientData, marketStore2, evMap, mode) {
+    const grossEv = evMap.get(itemHrid) || 0;
+    if (!(grossEv > 0) || !Number.isFinite(grossEv)) return null;
+    const keyHrid = getDungeonKeyHrid(itemHrid, clientData);
+    let keyCost = 0;
+    if (keyHrid) {
+      const kp = marketStore2.getPrice(keyHrid, 0);
+      const rawKey = mode === "tooltip" ? kp?.ask ?? kp?.bid ?? 0 : kp?.[mode] ?? kp?.ask ?? kp?.bid ?? 0;
+      if (Number.isFinite(rawKey) && rawKey > 0) keyCost = rawKey;
+    }
+    return { grossEv, keyHrid, keyCost, netEv: grossEv - keyCost };
   }
   function computeOpenableEvMap(clientData, marketStore2, mode) {
     const evMap = /* @__PURE__ */ new Map();
@@ -9903,20 +10245,18 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
           if (rate <= 0 || avgCnt <= 0) continue;
           let unitVal = 1;
           if (drop.itemHrid !== "/items/coin") {
-            const p = marketStore2.getPrice(drop.itemHrid, 0);
-            let raw;
-            if (mode === "tooltip") {
-              raw = p?.bid ?? p?.ask ?? evMap.get(drop.itemHrid) ?? 0;
-            } else {
-              const mv = p?.[mode] && p[mode] > 0 ? p[mode] : p?.ask ?? p?.bid ?? 0;
-              raw = mv > 0 ? mv : evMap.get(drop.itemHrid) ?? 0;
-            }
             const detail = clientData?.itemDetailMap?.[drop.itemHrid];
-            unitVal = detail && detail.isTradable !== false ? raw * (1 - MARKET_TAX) : raw;
+            const marketRaw = resolveMarketPriceForMode(drop.itemHrid, clientData, marketStore2, mode);
+            if (marketRaw > 0) {
+              unitVal = detail && detail.isTradable !== false ? marketRaw * (1 - MARKET_TAX) : marketRaw;
+            } else {
+              const nestedEv = evMap.get(drop.itemHrid) ?? 0;
+              unitVal = nestedEv > 0 ? nestedEv : computeAlchemyDecomposeValue(drop.itemHrid, clientData, marketStore2, mode);
+            }
           }
-          ev += rate * avgCnt * unitVal;
+          if (Number.isFinite(unitVal) && unitVal > 0) ev += rate * avgCnt * unitVal;
         }
-        evMap.set(containerHrid, ev);
+        evMap.set(containerHrid, Number.isFinite(ev) ? ev : 0);
       }
     }
     return evMap;
@@ -9972,7 +10312,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         for (const hrid of TASK_SHOP_ITEMS) best = Math.max(best, this.containerEvCache.get(hrid) || 0);
         return best > 0 ? best / 30 : 3e4;
       }
-      if (DUNGEON_TOKENS.has(itemHrid)) {
+      if (getDungeonTokenHrids(clientData).has(itemHrid)) {
         this.ensureContainerEvs(clientData, marketStore2, mode);
         let bestGpt = 0;
         for (const shopItem of Object.values(clientData?.shopItemDetailMap || {})) {
@@ -10044,31 +10384,33 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
       return targetCosts[targetLevel];
     }
     getUnitValue(itemHrid, enhancementLevel, clientData, marketStore2, mode) {
+      if (!itemHrid) return 0;
+      if (isUntradableTalisman(itemHrid, clientData)) return 0;
       const currencyVal = this.getCurrencyValue(itemHrid, clientData, marketStore2, mode);
-      if (currencyVal !== null) return currencyVal;
+      if (currencyVal !== null) return Number.isFinite(currencyVal) && currencyVal > 0 ? currencyVal : 0;
+      const itemDetail = clientData?.itemDetailMap?.[itemHrid];
+      const isTradable = itemDetail?.isTradable !== false;
       if (enhancementLevel >= 1) {
-        if (enhancementLevel < HIGH_ENH_MIN_LEVEL) {
-          const direct2 = marketStore2.getPrice(itemHrid, enhancementLevel)?.[mode];
-          if (direct2 && direct2 > 0) return direct2;
+        if (isTradable && enhancementLevel < HIGH_ENH_MIN_LEVEL) {
+          const direct = marketStore2.getPrice(itemHrid, enhancementLevel)?.[mode];
+          if (direct && Number.isFinite(direct) && direct > 0) return direct;
         }
         const enhCost = this.getEnhancementCost(itemHrid, enhancementLevel, clientData, marketStore2);
-        return enhCost && enhCost > 0 ? enhCost : this.getUnitValue(itemHrid, 0, clientData, marketStore2, mode);
+        return enhCost && Number.isFinite(enhCost) && enhCost > 0 ? enhCost : this.getUnitValue(itemHrid, 0, clientData, marketStore2, mode);
       }
-      const direct = marketStore2.getPrice(itemHrid, 0)?.[mode];
-      if (direct && direct > 0) return direct;
-      if (clientData?.itemDetailMap?.[itemHrid]?.isOpenable) {
+      if (isTradable) {
+        const direct = marketStore2.getPrice(itemHrid, 0)?.[mode];
+        if (direct && Number.isFinite(direct) && direct > 0) return direct;
+      }
+      if (itemDetail?.isOpenable) {
         this.ensureContainerEvs(clientData, marketStore2, mode);
-        let ev = this.containerEvCache.get(itemHrid) || 0;
-        if (ev > 0) {
-          const keyHrid = getDungeonKeyHrid(itemHrid);
-          if (keyHrid) {
-            const kp = marketStore2.getPrice(keyHrid, 0);
-            ev -= kp?.[mode] ?? kp?.ask ?? 0;
-          }
-          if (ev > 0) return ev;
-        }
+        const netInfo = computeOpenableNetEv(itemHrid, clientData, marketStore2, this.containerEvCache, mode);
+        if (netInfo && netInfo.netEv > 0) return netInfo.netEv;
       }
-      return this.resolvers(clientData, marketStore2).getProductionCost(itemHrid) || this.getShopCoinCost(itemHrid, clientData);
+      const decomposeVal = computeAlchemyDecomposeValue(itemHrid, clientData, marketStore2, mode);
+      if (decomposeVal > 0) return decomposeVal;
+      const fallback = this.resolvers(clientData, marketStore2).getProductionCost(itemHrid) || this.getShopCoinCost(itemHrid, clientData);
+      return Number.isFinite(fallback) && fallback > 0 ? fallback : 0;
     }
     compute(gameData2, marketStore2, mode) {
       const clientData = gameData2.getClientData();
@@ -10086,7 +10428,8 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
           coins += item.count;
           continue;
         }
-        const val = this.getUnitValue(item.itemHrid, item.enhancementLevel || 0, clientData, marketStore2, mode) * item.count;
+        const rawVal = this.getUnitValue(item.itemHrid, item.enhancementLevel || 0, clientData, marketStore2, mode) * item.count;
+        const val = Number.isFinite(rawVal) && rawVal > 0 ? rawVal : 0;
         if (item.itemLocationHrid === "/item_locations/inventory") {
           if (itemDetailMap[item.itemHrid]?.categoryHrid === "/item_categories/ability_book") abilityBooks += val;
           else inventory += val;
@@ -10211,17 +10554,31 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
       const itemHrid = ctx.i18n.getItemHridByName(enhMatch ? rawName.slice(0, enhMatch.index).trim() : rawName);
       if (!itemHrid) return;
       ensureEvCache();
-      const price = ctx.marketStore.getPrice(itemHrid, enh);
+      const clientData = ctx.gameData.getClientData();
+      const itemDetail = clientData?.itemDetailMap?.[itemHrid];
+      const isTradable = itemDetail?.isTradable !== false;
+      const price = isTradable ? ctx.marketStore.getPrice(itemHrid, enh) : null;
       const ev = enh === 0 ? evCache.get(itemHrid) : void 0;
-      const tokenBest = DUNGEON_TOKENS.has(itemHrid) || itemHrid === TASK_TOKEN ? getTokenBestValue(itemHrid) : null;
-      if (!price && !ev && !tokenBest) return;
+      const netInfo = ev && ev > 0 ? computeOpenableNetEv(itemHrid, clientData, ctx.marketStore, evCache, "tooltip") : null;
+      const tokenBest = getDungeonTokenHrids(clientData).has(itemHrid) || itemHrid === TASK_TOKEN ? getTokenBestValue(itemHrid) : null;
+      const decomposeVal = enh === 0 && !ev && (!price || !isTradable) ? computeAlchemyDecomposeValue(itemHrid, clientData, ctx.marketStore, "tooltip") : 0;
+      if (!price && !ev && !tokenBest && !(decomposeVal > 0)) return;
       const lines = [];
       if (price && (price.ask !== null || price.bid !== null)) {
         lines.push(`<div>Ask: <b>${formatCompactCoins(price.ask, "-")}</b> · Bid: <b>${formatCompactCoins(price.bid, "-")}</b></div>`);
         const unit = lastHoveredCount > 1 ? price.bid ?? price.ask ?? 0 : 0;
         if (unit > 0) lines.push(`<div class="sub">${ctx.i18n.t("堆叠估值", "Stack")} (×${lastHoveredCount.toLocaleString()}): <b>${formatCompactCoins(unit * lastHoveredCount)}</b></div>`);
       }
-      if (ev && ev > 0) lines.push(`<div class="ev">${ctx.i18n.t("期望开箱价值 (税后)", "Expected Value (after tax)")}: <b>${formatCompactCoins(ev)}</b></div>`);
+      if (ev && ev > 0) {
+        lines.push(`<div class="ev">${ctx.i18n.t("期望开箱价值 (税后)", "Expected Value (after tax)")}: <b>${formatCompactCoins(ev)}</b></div>`);
+        if (netInfo && netInfo.keyHrid && netInfo.keyCost > 0) {
+          const netCls = netInfo.netEv >= 0 ? "ev" : "net-neg";
+          lines.push(`<div class="${netCls}">${ctx.i18n.t("扣钥匙净收益", "Net Profit (after key)")}: <b>${formatCompactCoins(netInfo.netEv)}</b></div>`);
+        }
+      }
+      if (decomposeVal > 0) {
+        lines.push(`<div class="ev">${ctx.i18n.t("炼金分解价值 (税后)", "Decompose Value (after tax)")}: <b>${formatCompactCoins(decomposeVal)}</b></div>`);
+      }
       if (tokenBest) lines.push(`<div class="token">${ctx.i18n.t("最优兑换", "Best Exchange")}: ${escapeHtml(tokenBest.bestName)} (<b>${formatCompactCoins(tokenBest.goldPerToken)}</b>/币)</div>`);
       const host = tooltip.querySelector('[class*="ItemTooltipText_itemTooltipText"]') || tooltip.querySelector('[class*="Collection_tooltipContent"]') || nameEl.parentElement;
       host?.appendChild(createEl("div", { className: "mwi-lite-tooltip-box", "data-mwi-lite": "1", innerHTML: lines.join("") }));
@@ -10240,7 +10597,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         unregStyle = ctx.addStyle(
           "economy-tooltip-ev",
           `.mwi-lite-tooltip-box{margin-top:6px;padding:5px 6px;border-top:2px solid var(--mwi-px-border-inner,#4f6fc4);background:rgba(12,18,40,.72);font-size:11.5px;font-family:var(--mwi-px-mono,monospace);font-variant-numeric:tabular-nums;line-height:1.45;color:var(--mwi-px-text,#e2e8f0)}
-.mwi-lite-tooltip-box b{color:var(--mwi-px-gold,#fde047)}.mwi-lite-tooltip-box .ev b{color:var(--mwi-px-green,#4ade80)}.mwi-lite-tooltip-box .token b{color:var(--mwi-px-accent,#93c5fd)}`
+.mwi-lite-tooltip-box b{color:var(--mwi-px-gold,#fde047)}.mwi-lite-tooltip-box .ev b{color:var(--mwi-px-green,#4ade80)}.mwi-lite-tooltip-box .net-neg b{color:var(--mwi-px-red,#f87171)}.mwi-lite-tooltip-box .token b{color:var(--mwi-px-accent,#93c5fd)}`
         );
         document.addEventListener("pointerover", onPointerOver, { passive: true, capture: true });
         unregPrice = ctx.marketStore.onPriceUpdate(() => {

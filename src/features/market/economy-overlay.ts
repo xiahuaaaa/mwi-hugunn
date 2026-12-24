@@ -2,9 +2,11 @@ import { createEl, escapeHtml, formatCompactCoins, parseCompactNumber } from "..
 import { DOM_SCOPE, type FeatureModule, type KernelContext } from "../../core/types";
 import { createOutsideDismiss, removeByIds, runCleanups } from "./market-dom";
 import {
-  DUNGEON_TOKENS,
   ToolashaNetworthEvaluator,
+  computeAlchemyDecomposeValue,
   computeOpenableEvMap,
+  computeOpenableNetEv,
+  getDungeonTokenHrids,
   type NetWorthBreakdown,
   type NetWorthPricingMode,
 } from "./networth-valuation";
@@ -77,10 +79,18 @@ export function createTooltipEvModule(): FeatureModule {
     if (!itemHrid) return;
 
     ensureEvCache();
-    const price = ctx.marketStore.getPrice(itemHrid, enh);
+    const clientData = ctx.gameData.getClientData();
+    const itemDetail = clientData?.itemDetailMap?.[itemHrid];
+    const isTradable = itemDetail?.isTradable !== false;
+    const price = isTradable ? ctx.marketStore.getPrice(itemHrid, enh) : null;
     const ev = enh === 0 ? evCache.get(itemHrid) : undefined;
-    const tokenBest = DUNGEON_TOKENS.has(itemHrid) || itemHrid === TASK_TOKEN ? getTokenBestValue(itemHrid) : null;
-    if (!price && !ev && !tokenBest) return;
+    const netInfo = ev && ev > 0 ? computeOpenableNetEv(itemHrid, clientData, ctx.marketStore, evCache, "tooltip") : null;
+    const tokenBest = getDungeonTokenHrids(clientData).has(itemHrid) || itemHrid === TASK_TOKEN ? getTokenBestValue(itemHrid) : null;
+    const decomposeVal =
+      enh === 0 && !ev && (!price || !isTradable)
+        ? computeAlchemyDecomposeValue(itemHrid, clientData, ctx.marketStore, "tooltip")
+        : 0;
+    if (!price && !ev && !tokenBest && !(decomposeVal > 0)) return;
 
     const lines: string[] = [];
     if (price && (price.ask !== null || price.bid !== null)) {
@@ -88,7 +98,16 @@ export function createTooltipEvModule(): FeatureModule {
       const unit = lastHoveredCount > 1 ? price.bid ?? price.ask ?? 0 : 0;
       if (unit > 0) lines.push(`<div class="sub">${ctx.i18n.t("堆叠估值", "Stack")} (×${lastHoveredCount.toLocaleString()}): <b>${formatCompactCoins(unit * lastHoveredCount)}</b></div>`);
     }
-    if (ev && ev > 0) lines.push(`<div class="ev">${ctx.i18n.t("期望开箱价值 (税后)", "Expected Value (after tax)")}: <b>${formatCompactCoins(ev)}</b></div>`);
+    if (ev && ev > 0) {
+      lines.push(`<div class="ev">${ctx.i18n.t("期望开箱价值 (税后)", "Expected Value (after tax)")}: <b>${formatCompactCoins(ev)}</b></div>`);
+      if (netInfo && netInfo.keyHrid && netInfo.keyCost > 0) {
+        const netCls = netInfo.netEv >= 0 ? "ev" : "net-neg";
+        lines.push(`<div class="${netCls}">${ctx.i18n.t("扣钥匙净收益", "Net Profit (after key)")}: <b>${formatCompactCoins(netInfo.netEv)}</b></div>`);
+      }
+    }
+    if (decomposeVal > 0) {
+      lines.push(`<div class="ev">${ctx.i18n.t("炼金分解价值 (税后)", "Decompose Value (after tax)")}: <b>${formatCompactCoins(decomposeVal)}</b></div>`);
+    }
     if (tokenBest) lines.push(`<div class="token">${ctx.i18n.t("最优兑换", "Best Exchange")}: ${escapeHtml(tokenBest.bestName)} (<b>${formatCompactCoins(tokenBest.goldPerToken)}</b>/币)</div>`);
     const host =
       tooltip.querySelector('[class*="ItemTooltipText_itemTooltipText"]') ||
@@ -112,7 +131,7 @@ export function createTooltipEvModule(): FeatureModule {
       unregStyle = ctx.addStyle(
         "economy-tooltip-ev",
         `.mwi-lite-tooltip-box{margin-top:6px;padding:5px 6px;border-top:2px solid var(--mwi-px-border-inner,#4f6fc4);background:rgba(12,18,40,.72);font-size:11.5px;font-family:var(--mwi-px-mono,monospace);font-variant-numeric:tabular-nums;line-height:1.45;color:var(--mwi-px-text,#e2e8f0)}
-.mwi-lite-tooltip-box b{color:var(--mwi-px-gold,#fde047)}.mwi-lite-tooltip-box .ev b{color:var(--mwi-px-green,#4ade80)}.mwi-lite-tooltip-box .token b{color:var(--mwi-px-accent,#93c5fd)}`
+.mwi-lite-tooltip-box b{color:var(--mwi-px-gold,#fde047)}.mwi-lite-tooltip-box .ev b{color:var(--mwi-px-green,#4ade80)}.mwi-lite-tooltip-box .net-neg b{color:var(--mwi-px-red,#f87171)}.mwi-lite-tooltip-box .token b{color:var(--mwi-px-accent,#93c5fd)}`
       );
       document.addEventListener("pointerover", onPointerOver, { passive: true, capture: true });
       unregPrice = ctx.marketStore.onPriceUpdate(() => {
