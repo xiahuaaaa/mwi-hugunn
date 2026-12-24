@@ -378,4 +378,169 @@ describe("shykai Combat Simulator 1-Click Export & Auto-Import", () => {
     cancel();
     assert.equal(clicked, false);
   });
+
+  it("is opt-in by default (defaultEnabled === false), mounts at most 1 bar on nested BattlePanel_ + LoadoutsPanel_, and cleans up immediately on dispose", () => {
+    const mod = simExport.createCombatSimExportModule();
+    assert.equal(mod.defaultEnabled, false);
+
+    // Lightweight DOM tree helper supporting className, children, parentElement, closest, querySelector(All), insertBefore, remove
+    const matchesSelector = (el, selector) => {
+      if (!el || !selector) return false;
+      const parts = selector.split(",").map((s) => s.trim()).filter(Boolean);
+      return parts.some((sel) => {
+        if (sel.startsWith("#")) return el.id === sel.slice(1);
+        if (sel.startsWith(".")) return (el.className || "").split(/\s+/).includes(sel.slice(1));
+        const attrContains = sel.match(/^\[class\*="([^"]+)"\]$/);
+        if (attrContains) return (el.className || "").includes(attrContains[1]);
+        return false;
+      });
+    };
+
+    const createMockEl = (tag, className = "", id = "") => {
+      const el = {
+        tagName: tag.toUpperCase(),
+        id,
+        className,
+        textContent: "",
+        value: "",
+        hidden: false,
+        style: {},
+        dataset: {},
+        attributes: {},
+        parentElement: null,
+        children: [],
+        get firstElementChild() {
+          return this.children[0] ?? null;
+        },
+        get firstChild() {
+          return this.children[0] ?? null;
+        },
+        get nextSibling() {
+          if (!this.parentElement) return null;
+          const idx = this.parentElement.children.indexOf(this);
+          return idx >= 0 ? (this.parentElement.children[idx + 1] ?? null) : null;
+        },
+        get isConnected() {
+          let cur = this;
+          while (cur) {
+            if (cur === mockDoc.body) return true;
+            cur = cur.parentElement;
+          }
+          return false;
+        },
+        get offsetParent() {
+          return this.isConnected && !this.hidden ? mockDoc.body : null;
+        },
+        setAttribute(k, v) {
+          this.attributes[k] = v;
+          if (k === "id") this.id = v;
+        },
+        addEventListener() {},
+        appendChild(child) {
+          if (child.parentElement) child.remove();
+          child.parentElement = this;
+          this.children.push(child);
+          return child;
+        },
+        append(...nodes) {
+          for (const n of nodes) {
+            if (n && typeof n === "object") this.appendChild(n);
+          }
+        },
+        insertBefore(node, ref) {
+          if (node.parentElement) node.remove();
+          node.parentElement = this;
+          const idx = ref ? this.children.indexOf(ref) : -1;
+          if (idx >= 0) this.children.splice(idx, 0, node);
+          else this.children.push(node);
+          return node;
+        },
+        remove() {
+          if (!this.parentElement) return;
+          const idx = this.parentElement.children.indexOf(this);
+          if (idx >= 0) this.parentElement.children.splice(idx, 1);
+          this.parentElement = null;
+        },
+        closest(sel) {
+          let cur = this;
+          while (cur) {
+            if (matchesSelector(cur, sel)) return cur;
+            cur = cur.parentElement;
+          }
+          return null;
+        },
+        querySelectorAll(sel) {
+          const out = [];
+          const visit = (node) => {
+            for (const ch of node.children) {
+              if (matchesSelector(ch, sel)) out.push(ch);
+              visit(ch);
+            }
+          };
+          visit(this);
+          return out;
+        },
+        querySelector(sel) {
+          return this.querySelectorAll(sel)[0] ?? null;
+        },
+      };
+      return el;
+    };
+
+    const mockDoc = {
+      body: null,
+      createElement: (tag) => createMockEl(tag),
+      querySelectorAll: (sel) => mockDoc.body.querySelectorAll(sel),
+      querySelector: (sel) => mockDoc.body.querySelector(sel),
+      getElementById: (id) => mockDoc.body.querySelector(`#${id}`),
+    };
+    mockDoc.body = createMockEl("body");
+
+    // Simulate nested BattlePanel_ + LoadoutsPanel_ (exact scenario that caused duplicate top & bottom bars)
+    const battlePanel = createMockEl("div", "BattlePanel_battlePanel__abc");
+    const battleTabs = createMockEl("div", "TabsComponent_tabsContainer__top");
+    const battleContent = createMockEl("div", "BattlePanel_playersArea__xyz");
+    const loadoutsPanel = createMockEl("div", "LoadoutsPanel_loadoutsPanel__def");
+    const loadoutsHeader = createMockEl("div", "LoadoutsPanel_header__ghi");
+    loadoutsPanel.appendChild(loadoutsHeader);
+    battleContent.appendChild(loadoutsPanel);
+    battlePanel.appendChild(battleTabs);
+    battlePanel.appendChild(battleContent);
+    mockDoc.body.appendChild(battlePanel);
+
+    const prevDoc = globalThis.document;
+    globalThis.document = mockDoc;
+    let styleRemoved = false;
+    try {
+      const dispose = mod.init({
+        gameData: {
+          getCharacterLoadouts: () => ({ "1": { id: "1", name: "枪", actionTypeHrid: "/action_types/combat" } }),
+          getCharacterName: () => "adudu",
+        },
+        i18n: { t: (zh) => zh },
+        storage: { set() {}, get: () => null, del() {} },
+        addStyle: () => () => {
+          styleRemoved = true;
+        },
+      });
+
+      // Calling onDom repeatedly on nested BattlePanel_ + LoadoutsPanel_ must mount at most 1 bar
+      mod.onDom(mockDoc);
+      mod.onDom(mockDoc);
+      mod.onDom(mockDoc);
+
+      const bars = mockDoc.querySelectorAll(".mwi-lite-sim-export-bar");
+      assert.equal(bars.length, 1);
+      assert.equal(bars[0].parentElement, battlePanel);
+      assert.equal(battlePanel.children[1], bars[0]); // directly after battleTabs at the top
+      assert.equal(loadoutsPanel.querySelectorAll(".mwi-lite-sim-export-bar").length, 0);
+
+      // Toggling off (dispose) must immediately remove all bars and styles
+      dispose();
+      assert.equal(styleRemoved, true);
+      assert.equal(mockDoc.querySelectorAll(".mwi-lite-sim-export-bar").length, 0);
+    } finally {
+      globalThis.document = prevDoc;
+    }
+  });
 });

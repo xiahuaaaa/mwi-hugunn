@@ -2,7 +2,7 @@
 // @name         MWI · Hugunn
 // @name:zh-CN   MWI · Hugunn
 // @namespace    https://milkywayidle.com/mwi-hugunn
-// @version      1.10.0
+// @version      1.10.1
 // @description  Tired of reinstalling a pile of laggy, mismatched scripts on every device? Fast! Lightweight! One script is all you need—come fight me if it's not! 15-in-1 MWI suite, zero deps & 100% read-only.
 // @description:zh-CN 受够了换设备就重装一堆卡顿又杂乱的脚本？快速！轻量！一个就够！不好用你来打我！15合1 MWI 聚合插件（市场/规划/迷宫/战斗），零依赖纯只读。
 // @author       adudu
@@ -2267,7 +2267,7 @@
   }
 
   // src/core/version.ts
-  var HUGUNN_VERSION = true ? "1.10.0" : "dev";
+  var HUGUNN_VERSION = true ? "1.10.1" : "dev";
 
   // src/core/settings-ui.ts
   var SETTINGS_BTN_ID = "mwi-lite-settings-btn";
@@ -10651,10 +10651,21 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
       return false;
     }
   }
+  var PANEL_SELECTORS = [
+    '[class*="BattlePanel_battlePanel"]',
+    '[class*="CombatPanel_combatPanel"]',
+    '[class*="DungeonPanel_dungeonPanel"]',
+    '[class*="BattlePanel_"]',
+    '[class*="CombatPanel_"]',
+    '[class*="DungeonPanel_"]',
+    '[class*="LoadoutsPanel_loadoutsPanel"]',
+    '[class*="LoadoutsPanel_"]'
+  ];
   function createCombatSimExportModule() {
     let ctx = null;
     let unregStyle = null;
     let selectedLoadoutId = "";
+    let menuRegistered = false;
     const getCombatLoadouts = () => {
       if (!ctx) return [];
       const map = ctx.gameData.getCharacterLoadouts() || {};
@@ -10750,12 +10761,57 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
       bar.appendChild(copyBtn);
       return bar;
     };
-    const injectIntoPanel = (panel) => {
+    const findVisiblePanel = (doc) => {
+      for (const sel of PANEL_SELECTORS) {
+        const matches = doc.querySelectorAll(sel);
+        for (let i = 0; i < matches.length; i++) {
+          if (isFastVisible(matches[i])) return matches[i];
+        }
+      }
+      return null;
+    };
+    const findTopAnchor = (panel) => {
+      const isLoadoutsRoot = typeof panel.className === "string" && panel.className.includes("LoadoutsPanel_");
+      const children = Array.from(panel.children || []);
+      const directTabs = children.find(
+        (ch) => typeof ch.className === "string" && ch.className.includes("TabsComponent_tabsContainer")
+      );
+      if (directTabs) return directTabs;
+      const directHeader = children.find(
+        (ch) => typeof ch.className === "string" && ch.className.includes("Header")
+      );
+      if (directHeader) return directHeader;
+      const nestedTabs = panel.querySelector('[class*="TabsComponent_tabsContainer"]');
+      if (nestedTabs && (isLoadoutsRoot || !nestedTabs.closest('[class*="LoadoutsPanel_"]'))) {
+        return nestedTabs;
+      }
+      const nestedHeader = panel.querySelector('[class*="Header"]');
+      if (nestedHeader && (isLoadoutsRoot || !nestedHeader.closest('[class*="LoadoutsPanel_"]'))) {
+        return nestedHeader;
+      }
+      return panel.firstElementChild;
+    };
+    const injectIntoPanel = (doc, panel) => {
       if (!panel || !isFastVisible(panel)) return;
+      const existingPanelBars = Array.from(doc.querySelectorAll(`.${SIM_EXPORT_BAR_CLASS}`)).filter(
+        (el) => !el.closest(`#${SIM_EXPORT_SETTINGS_ROW_ID}`) && !el.closest("#mwi-lite-settings-modal")
+      );
+      const visibleBars = existingPanelBars.filter((el) => isFastVisible(el));
+      if (visibleBars.length > 0) {
+        for (const bar of existingPanelBars) {
+          if (bar !== visibleBars[0]) bar.remove();
+        }
+        return;
+      }
+      for (const bar of existingPanelBars) {
+        bar.remove();
+      }
       if (panel.querySelector(`.${SIM_EXPORT_BAR_CLASS}`)) return;
-      const anchor = panel.querySelector('[class*="TabsComponent_tabsContainer"]') || panel.querySelector('[class*="Header"]') || panel.firstElementChild;
+      const anchor = findTopAnchor(panel);
       if (anchor?.parentElement) {
         anchor.parentElement.insertBefore(createActionBar(true), anchor.nextSibling);
+      } else {
+        panel.insertBefore(createActionBar(true), panel.firstChild);
       }
     };
     const injectIntoSettingsModal = (doc) => {
@@ -10782,7 +10838,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
       descriptionZh: "一键导出当前角色或战斗配装（含腰带、护符、技能触发、房屋、迷宫升级、公会增益与成就）并自动导入 shykai 新版战斗模拟器",
       descriptionEn: "1-click export character or combat loadout (with Belt, Talismans, triggers, house, labyrinth, guild buffs & achievements) and auto-import to shykai Combat Simulator",
       category: "combat",
-      defaultEnabled: true,
+      defaultEnabled: false,
       routes: ["combat", "labyrinth", "production", "tasks", "other"],
       domScope: DOM_SCOPE.ROUTE | DOM_SCOPE.MODAL,
       init(context) {
@@ -10790,14 +10846,16 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         unregStyle = ctx.addStyle(
           "combat-sim-export",
           `
-        .${SIM_EXPORT_BAR_CLASS} { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 4px 0; }
-        .${SIM_EXPORT_BAR_CLASS}.compact { padding: 3px 6px; background: rgba(14, 22, 52, 0.85); border: 1px solid var(--mwi-px-border-inner, #4f6fc4); }
-        .${SIM_EXPORT_BAR_CLASS} .mwi-lite-sim-select { max-width: 132px; font-size: 11px; padding: 2px 5px; }
+        .${SIM_EXPORT_BAR_CLASS} { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 5px; margin: 2px 0; }
+        .${SIM_EXPORT_BAR_CLASS}.compact { display: inline-flex; flex-wrap: nowrap; align-items: center; align-self: flex-start; width: fit-content; max-width: 100%; gap: 4px; margin: 2px 0; padding: 2px 5px; min-height: 0; line-height: 1.1; background: rgba(14, 22, 52, 0.85); border: 1px solid var(--mwi-px-border-inner, #4f6fc4); border-radius: 0; }
+        .${SIM_EXPORT_BAR_CLASS}.compact .mwi-px-btn { padding: 1px 6px; font-size: 11px; line-height: 1.2; min-height: 20px; }
+        .${SIM_EXPORT_BAR_CLASS} .mwi-lite-sim-select { max-width: 120px; font-size: 11px; padding: 1px 4px; height: 20px; line-height: 1.1; }
         .mwi-lite-sim-settings-box { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px; background: #0e1736; border: 1px solid var(--mwi-px-border-inner, #4f6fc4); }
         .mwi-lite-sim-settings-label { font-size: 12px; font-weight: 700; color: var(--mwi-px-gold, #fde047); }
         `
         );
-        if (typeof GM_registerMenuCommand === "function") {
+        if (!menuRegistered && typeof GM_registerMenuCommand === "function") {
+          menuRegistered = true;
           try {
             GM_registerMenuCommand("⚔ 导入新版战斗模拟器 / Import to Combat Sim", () => {
               void handleOpenSimulator();
@@ -10808,15 +10866,16 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         return () => {
           unregStyle?.();
           unregStyle = null;
-          document.querySelectorAll(`.${SIM_EXPORT_BAR_CLASS}, #${SIM_EXPORT_SETTINGS_ROW_ID}`).forEach((el) => el.remove());
+          if (typeof document !== "undefined") {
+            document.querySelectorAll(`.${SIM_EXPORT_BAR_CLASS}, #${SIM_EXPORT_SETTINGS_ROW_ID}`).forEach((el) => el.remove());
+          }
           ctx = null;
         };
       },
       onDom(doc) {
         if (!ctx) return;
-        const combatPanel = doc.querySelector('[class*="BattlePanel_"]') || doc.querySelector('[class*="CombatPanel_"]') || doc.querySelector('[class*="DungeonPanel_"]');
-        injectIntoPanel(combatPanel);
-        injectIntoPanel(doc.querySelector('[class*="LoadoutsPanel_"]'));
+        const targetPanel = findVisiblePanel(doc);
+        injectIntoPanel(doc, targetPanel);
         injectIntoSettingsModal(doc);
       }
     };
