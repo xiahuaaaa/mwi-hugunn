@@ -632,3 +632,107 @@ test("combat task helpers handle Dragon Planet and Constellation Temple monsters
   assert.equal(bosses.has("/monsters/celestial_overlord"), false);
 });
 
+test("resolveSkillStockOutputHrids shows only Lv100 primary resource on Lv100 gathering tiles while preserving multi-drop foraging zones", async () => {
+  const stock = await loadTsModule("src/features/planner/skill-stock.ts");
+  const clientData = makeClientData({
+    actionDetailMap: {
+      ...makeClientData().actionDetailMap,
+      "/actions/woodcutting/ancient_arcane_tree": {
+        hrid: "/actions/woodcutting/ancient_arcane_tree",
+        name: "Ancient Arcane Tree",
+        type: "/action_types/woodcutting",
+        outputItems: null,
+        dropTable: [
+          { itemHrid: "/items/arcane_log", dropRate: 1, minCount: 1, maxCount: 2 },
+          { itemHrid: "/items/ancient_log", dropRate: 1, minCount: 1, maxCount: 2 },
+        ],
+      },
+      "/actions/foraging/ethereal_radiant_fiber": {
+        hrid: "/actions/foraging/ethereal_radiant_fiber",
+        name: "Ethereal Radiant Fiber",
+        type: "/action_types/foraging",
+        outputItems: null,
+        dropTable: [
+          { itemHrid: "/items/radiant_fiber", dropRate: 1, minCount: 1, maxCount: 2 },
+          { itemHrid: "/items/ethereal_fiber", dropRate: 1, minCount: 1, maxCount: 2 },
+        ],
+      },
+      "/actions/foraging/asteroid_belt": {
+        hrid: "/actions/foraging/asteroid_belt",
+        name: "Asteroid Belt",
+        type: "/action_types/foraging",
+        outputItems: null,
+        dropTable: [
+          { itemHrid: "/items/star_fragment", dropRate: 1, minCount: 1, maxCount: 2 },
+          { itemHrid: "/items/spaceberry", dropRate: 1, minCount: 1, maxCount: 2 },
+          { itemHrid: "/items/mooberry", dropRate: 1, minCount: 1, maxCount: 2 },
+        ],
+      },
+      "/actions/foraging/misty_forest": {
+        hrid: "/actions/foraging/misty_forest",
+        name: "Misty Forest",
+        type: "/action_types/foraging",
+        outputItems: null,
+        dropTable: [
+          { itemHrid: "/items/arabica_coffee_bean", dropRate: 1, minCount: 1, maxCount: 2 },
+          { itemHrid: "/items/peach", dropRate: 1, minCount: 1, maxCount: 2 },
+        ],
+      },
+      "/actions/milking/holy_cow": {
+        hrid: "/actions/milking/holy_cow",
+        name: "Holy Cow",
+        type: "/action_types/milking",
+        outputItems: null,
+        dropTable: [{ itemHrid: "/items/holy_milk", dropRate: 1, minCount: 1, maxCount: 2 }],
+      },
+    },
+    itemDetailMap: {
+      ...makeClientData().itemDetailMap,
+      "/items/arcane_log": { hrid: "/items/arcane_log", name: "Arcane Log" },
+      "/items/ancient_log": { hrid: "/items/ancient_log", name: "Ancient Log" },
+      "/items/radiant_fiber": { hrid: "/items/radiant_fiber", name: "Radiant Fiber" },
+      "/items/ethereal_fiber": { hrid: "/items/ethereal_fiber", name: "Ethereal Fiber" },
+      "/items/star_fragment": { hrid: "/items/star_fragment", name: "Star Fragment" },
+      "/items/spaceberry": { hrid: "/items/spaceberry", name: "Spaceberry" },
+      "/items/mooberry": { hrid: "/items/mooberry", name: "Mooberry" },
+      "/items/arabica_coffee_bean": { hrid: "/items/arabica_coffee_bean", name: "Arabica Coffee Bean" },
+      "/items/peach": { hrid: "/items/peach", name: "Peach" },
+    },
+  });
+
+  // Lv100 dual-drop gathering tiles -> only Lv100 primary resource (excludes Lv80 base resource)
+  assert.deepEqual(
+    stock.resolveSkillStockOutputHrids("/actions/milking/eternal_holy_cow", clientData),
+    ["/items/eternal_milk"]
+  );
+  assert.deepEqual(
+    stock.resolveSkillStockOutputHrids("/actions/woodcutting/ancient_arcane_tree", clientData),
+    ["/items/ancient_log"]
+  );
+  assert.deepEqual(
+    stock.resolveSkillStockOutputHrids("/actions/foraging/ethereal_radiant_fiber", clientData),
+    ["/items/ethereal_fiber"]
+  );
+
+  // Traditional multi-drop foraging zones -> preserve all outputs (Σ sum + tooltip)
+  assert.deepEqual(
+    stock.resolveSkillStockOutputHrids("/actions/foraging/asteroid_belt", clientData),
+    ["/items/star_fragment", "/items/spaceberry", "/items/mooberry"]
+  );
+  assert.deepEqual(
+    stock.resolveSkillStockOutputHrids("/actions/foraging/misty_forest", clientData),
+    ["/items/arabica_coffee_bean", "/items/peach"]
+  );
+
+  // Single-drop gathering and production actions remain unchanged
+  assert.deepEqual(
+    stock.resolveSkillStockOutputHrids("/actions/milking/holy_cow", clientData),
+    ["/items/holy_milk"]
+  );
+  assert.deepEqual(
+    stock.resolveSkillStockOutputHrids("/actions/cheesesmithing/eternal_cheese", clientData),
+    ["/items/eternal_cheese"]
+  );
+});
+
+
