@@ -2,7 +2,7 @@
 // @name         MWI · Hugunn
 // @name:zh-CN   MWI · Hugunn
 // @namespace    https://milkywayidle.com/mwi-hugunn
-// @version      1.9.1
+// @version      1.9.2
 // @description  Tired of reinstalling a pile of laggy, mismatched scripts on every device? Fast! Lightweight! One script is all you need—come fight me if it's not! 15-in-1 MWI suite, zero deps & 100% read-only.
 // @description:zh-CN 受够了换设备就重装一堆卡顿又杂乱的脚本？快速！轻量！一个就够！不好用你来打我！15合1 MWI 聚合插件（市场/规划/迷宫/战斗），零依赖纯只读。
 // @author       adudu
@@ -2177,7 +2177,7 @@
   }
 
   // src/core/version.ts
-  var HUGUNN_VERSION = true ? "1.9.1" : "dev";
+  var HUGUNN_VERSION = true ? "1.9.2" : "dev";
 
   // src/core/settings-ui.ts
   var SETTINGS_BTN_ID = "mwi-lite-settings-btn";
@@ -5400,14 +5400,11 @@
     if (!t || typeof t !== "object") return false;
     if (typeof t.isEquipped === "boolean") return t.isEquipped;
     const slotIdx = readFiniteNum(t.slotIndex) ?? readFiniteNum(t.talismanSlotIndex);
-    if (slotIdx !== null && slotIdx >= 0) return true;
+    if (slotIdx !== null) return slotIdx > 0;
     if (typeof t.itemLocationHrid === "string" && t.itemLocationHrid && t.itemLocationHrid !== "/item_locations/inventory") return true;
     return false;
   }
-  function applyLoadoutTalismanBonuses(totals, loadout, state, initClientData, maxEnhByItem) {
-    if (!totals || typeof totals !== "object") {
-      return { talismanSlots: 0, talismanPower: 0, activeCount: 0 };
-    }
+  function resolveBeltTalismanConfig(loadout, state, initClientData, maxEnhByItem) {
     const num = (v) => Number.isFinite(Number(v)) ? Number(v) : 0;
     let beltEntry = null;
     const wearableTalismans = [];
@@ -5417,7 +5414,7 @@
         if (!parsed) continue;
         const eq = getItemDetailLookup(state, initClientData, parsed.itemHrid)?.equipmentDetail;
         if (eq?.type === "/equipment_types/talisman") {
-          wearableTalismans.push({ entry: parsed, slotIdx: null });
+          wearableTalismans.push({ entry: parsed, slotIdx: null, oneBased: true });
           continue;
         }
         const hasBeltSlots = (readFiniteNum(eq?.combatStats?.talismanSlots) ?? 0) > 0 || (readFiniteNum(eq?.noncombatStats?.talismanSlots) ?? 0) > 0 || (readFiniteNum(eq?.talismanSlots) ?? 0) > 0;
@@ -5452,8 +5449,17 @@
         talismanPower = Math.max(0, basePower + enhPower * mult);
       }
     }
+    return { talismanSlots, talismanPower, wearableTalismans };
+  }
+  function resolveLoadoutTalismanEntries(loadout, state, initClientData, maxEnhByItem) {
+    const { talismanSlots, talismanPower, wearableTalismans } = resolveBeltTalismanConfig(
+      loadout,
+      state,
+      initClientData,
+      maxEnhByItem
+    );
     if (talismanSlots <= 0) {
-      return { talismanSlots: 0, talismanPower, activeCount: 0 };
+      return { talismanSlots: 0, talismanPower, entries: [] };
     }
     const charTalismanLookup = /* @__PURE__ */ new Map();
     const charTalismans = [];
@@ -5470,59 +5476,53 @@
     const rawEntries = [...wearableTalismans];
     let hasExplicitLoadoutTalismans = false;
     if (loadout && typeof loadout === "object") {
-      const mapSource = loadout.talismanMap ?? loadout.talismanItemHashMap;
+      const idMapSource = loadout.talismanIdMap;
+      const legacyMapSource = loadout.talismanMap ?? loadout.talismanItemHashMap;
       const arrSource = Array.isArray(loadout.talismans) ? loadout.talismans : Array.isArray(loadout.talismanItemHrids) ? loadout.talismanItemHrids : Array.isArray(loadout.talismanIds) ? loadout.talismanIds : null;
-      if (mapSource && typeof mapSource === "object") {
-        hasExplicitLoadoutTalismans = true;
-        for (const [slotKey, val] of iterContainerEntries(mapSource)) {
-          if (val == null || val === "") continue;
-          const slotIdx = /^\d+$/.test(String(slotKey)) ? Number(slotKey) : null;
-          rawEntries.push({ entry: val, slotIdx });
+      if (idMapSource && typeof idMapSource === "object") {
+        const mapEntries = iterContainerEntries(idMapSource);
+        if (mapEntries.length > 0) {
+          hasExplicitLoadoutTalismans = true;
+          mapEntries.sort((a, b) => (readFiniteNum(a[0]) ?? 999) - (readFiniteNum(b[0]) ?? 999));
+          for (const [slotKey, val] of mapEntries) {
+            if (val == null || val === "" || val === 0 || val === "0") continue;
+            const slotIdx = /^\d+$/.test(String(slotKey)) ? Number(slotKey) : null;
+            rawEntries.push({ entry: val, slotIdx, oneBased: true });
+          }
+        }
+      } else if (legacyMapSource && typeof legacyMapSource === "object") {
+        const mapEntries = iterContainerEntries(legacyMapSource);
+        if (mapEntries.length > 0) {
+          hasExplicitLoadoutTalismans = true;
+          const isZeroBased = mapEntries.some(
+            ([k, v]) => String(k) === "0" || v && typeof v === "object" && readFiniteNum(v.slotIndex) === 0
+          );
+          mapEntries.sort((a, b) => (readFiniteNum(a[0]) ?? 999) - (readFiniteNum(b[0]) ?? 999));
+          for (const [slotKey, val] of mapEntries) {
+            if (val == null || val === "" || val === 0 || val === "0") continue;
+            const slotIdx = /^\d+$/.test(String(slotKey)) ? Number(slotKey) : null;
+            rawEntries.push({ entry: val, slotIdx, oneBased: !isZeroBased });
+          }
         }
       } else if (arrSource) {
         hasExplicitLoadoutTalismans = true;
         for (const val of arrSource) {
-          if (val == null || val === "") continue;
-          rawEntries.push({ entry: val, slotIdx: null });
+          if (val == null || val === "" || val === 0 || val === "0") continue;
+          rawEntries.push({ entry: val, slotIdx: null, oneBased: true });
         }
       }
     }
     if (!hasExplicitLoadoutTalismans && rawEntries.length === 0 && charTalismans.length > 0) {
-      for (const t of charTalismans) {
-        if (!isCharacterTalismanEquipped(t)) continue;
-        rawEntries.push({ entry: t, slotIdx: null });
+      const equipped = charTalismans.filter((t) => isCharacterTalismanEquipped(t)).sort((a, b) => (readFiniteNum(a.slotIndex) ?? readFiniteNum(a.talismanSlotIndex) ?? 999) - (readFiniteNum(b.slotIndex) ?? readFiniteNum(b.talismanSlotIndex) ?? 999));
+      for (const t of equipped) {
+        const tSlot = readFiniteNum(t.slotIndex) ?? readFiniteNum(t.talismanSlotIndex);
+        const isZeroBasedLegacy = t.isEquipped === true && tSlot === 0;
+        rawEntries.push({ entry: t, slotIdx: tSlot, oneBased: !isZeroBasedLegacy });
       }
     }
-    const scale = 1 + talismanPower;
-    const modDetailMap = initClientData?.talismanModifierDetailMap || {};
-    let activeCount = 0;
-    const applyModifierList = (rawMods) => {
-      if (!rawMods) return;
-      if (Array.isArray(rawMods)) {
-        for (const mod of rawMods) {
-          if (!mod || typeof mod !== "object") continue;
-          const rawKey = typeof mod.talismanModifierHrid === "string" && mod.talismanModifierHrid || typeof mod.modifierHrid === "string" && mod.modifierHrid || typeof mod.typeHrid === "string" && mod.typeHrid || typeof mod.statHrid === "string" && mod.statHrid || typeof mod.stat === "string" && mod.stat || typeof mod.key === "string" && mod.key || typeof mod.name === "string" && mod.name || "";
-          if (!rawKey) continue;
-          const detail = modDetailMap[rawKey] || null;
-          const val = readFiniteNum(mod.value) ?? readFiniteNum(mod.amount) ?? readFiniteNum(mod.ratioBoost) ?? readFiniteNum(mod.flatBoost) ?? readFiniteNum(detail?.baseValue) ?? readFiniteNum(detail?.value) ?? readFiniteNum(detail?.ratioBoost) ?? readFiniteNum(detail?.flatBoost) ?? 0;
-          const statKey = normalizeTalismanStatKey(rawKey, detail);
-          if (!statKey || val === 0) continue;
-          totals[statKey] = num(totals[statKey]) + val * scale;
-        }
-        return;
-      }
-      if (typeof rawMods === "object") {
-        for (const [rawKey, rawVal] of Object.entries(rawMods)) {
-          const detail = modDetailMap[rawKey] || null;
-          const val = rawVal && typeof rawVal === "object" ? readFiniteNum(rawVal.value) ?? readFiniteNum(rawVal.amount) ?? readFiniteNum(rawVal.ratioBoost) ?? readFiniteNum(rawVal.flatBoost) ?? readFiniteNum(detail?.baseValue) ?? 0 : readFiniteNum(rawVal) ?? readFiniteNum(detail?.baseValue) ?? 0;
-          const statKey = normalizeTalismanStatKey(rawKey, detail);
-          if (!statKey || val === 0) continue;
-          totals[statKey] = num(totals[statKey]) + val * scale;
-        }
-      }
-    };
+    const entries = [];
     for (const item of rawEntries) {
-      if (activeCount >= talismanSlots) break;
+      if (entries.length >= talismanSlots) break;
       let tal = item.entry;
       if (typeof tal === "number" || typeof tal === "string") {
         const lookedUp = charTalismanLookup.get(String(tal));
@@ -5533,8 +5533,130 @@
         if (lookedUp) tal = { ...lookedUp, ...tal };
       }
       if (!tal || typeof tal !== "object") continue;
-      const slotIdx = readFiniteNum(tal.slotIndex) ?? readFiniteNum(tal.talismanSlotIndex) ?? item.slotIdx;
-      if (slotIdx !== null && (slotIdx < 0 || slotIdx >= talismanSlots)) continue;
+      const slotIdx = item.slotIdx ?? readFiniteNum(tal.slotIndex) ?? readFiniteNum(tal.talismanSlotIndex);
+      if (slotIdx !== null) {
+        if (item.oneBased) {
+          if (slotIdx < 1 || slotIdx > talismanSlots) continue;
+        } else {
+          if (slotIdx < 0 || slotIdx >= talismanSlots) continue;
+        }
+      }
+      const dtoSlotIndex = slotIdx !== null ? item.oneBased ? Math.trunc(slotIdx) : Math.trunc(slotIdx) + 1 : entries.length + 1;
+      entries.push({ tal, slotIndex: dtoSlotIndex });
+    }
+    return { talismanSlots, talismanPower, entries };
+  }
+  function resolveLoadoutSlottedTalismans(loadout, state, initClientData, maxEnhByItem) {
+    const { entries } = resolveLoadoutTalismanEntries(loadout, state, initClientData, maxEnhByItem);
+    const slotted = [];
+    for (const { tal, slotIndex } of entries) {
+      const rawMods = Array.isArray(tal.modifiers) ? tal.modifiers : Array.isArray(tal.talismanModifiers) ? tal.talismanModifiers : [];
+      const modifiers = [];
+      for (const mod of rawMods) {
+        if (!mod || typeof mod !== "object") continue;
+        const hrid = typeof mod.hrid === "string" && mod.hrid || typeof mod.talismanModifierHrid === "string" && mod.talismanModifierHrid || typeof mod.modifierHrid === "string" && mod.modifierHrid || "";
+        const grade = readFiniteNum(mod.grade);
+        if (!hrid || grade === null || grade < 1) continue;
+        modifiers.push({ hrid, grade: Math.trunc(grade) });
+      }
+      slotted.push({
+        talismanTypeHrid: typeof tal.talismanTypeHrid === "string" ? tal.talismanTypeHrid : "",
+        modifiers,
+        slotIndex
+      });
+    }
+    return slotted;
+  }
+  function applyLoadoutTalismanBonuses(totals, loadout, state, initClientData, maxEnhByItem) {
+    if (!totals || typeof totals !== "object") {
+      return { talismanSlots: 0, talismanPower: 0, activeCount: 0 };
+    }
+    const num = (v) => Number.isFinite(Number(v)) ? Number(v) : 0;
+    const { talismanSlots, talismanPower, entries } = resolveLoadoutTalismanEntries(
+      loadout,
+      state,
+      initClientData,
+      maxEnhByItem
+    );
+    if (talismanSlots <= 0) {
+      return { talismanSlots: 0, talismanPower, activeCount: 0 };
+    }
+    const scale = 1 + talismanPower;
+    const modDetailMap = initClientData?.talismanModifierDetailMap || {};
+    const specialModsByHrid = /* @__PURE__ */ new Map();
+    let activeCount = 0;
+    const resolveModifierKeys = (rawKey, detail) => {
+      if (Array.isArray(detail?.keys) && detail.keys.length > 0) {
+        return detail.keys.map((k) => normalizeTalismanStatKey(k, null)).filter(Boolean);
+      }
+      const single = normalizeTalismanStatKey(rawKey, detail);
+      return single ? [single] : [];
+    };
+    const resolveModifierValue = (mod, detail) => {
+      if (mod && typeof mod === "object") {
+        const grade = readFiniteNum(mod.grade);
+        if (grade !== null && Array.isArray(detail?.gradeValues)) {
+          const idx = Math.trunc(grade) - 1;
+          if (idx >= 0 && idx < detail.gradeValues.length) {
+            const gv = readFiniteNum(detail.gradeValues[idx]);
+            if (gv !== null) return gv;
+          }
+        }
+        return readFiniteNum(mod.value) ?? readFiniteNum(mod.amount) ?? readFiniteNum(mod.ratioBoost) ?? readFiniteNum(mod.flatBoost) ?? readFiniteNum(detail?.baseValue) ?? readFiniteNum(detail?.value) ?? readFiniteNum(detail?.ratioBoost) ?? readFiniteNum(detail?.flatBoost) ?? 0;
+      }
+      return readFiniteNum(mod) ?? readFiniteNum(detail?.baseValue) ?? 0;
+    };
+    const applyModifierList = (rawMods) => {
+      if (!rawMods) return;
+      const seenHrids = /* @__PURE__ */ new Set();
+      if (Array.isArray(rawMods)) {
+        for (const mod of rawMods) {
+          if (!mod || typeof mod !== "object") continue;
+          const rawKey = typeof mod.hrid === "string" && mod.hrid || typeof mod.talismanModifierHrid === "string" && mod.talismanModifierHrid || typeof mod.modifierHrid === "string" && mod.modifierHrid || typeof mod.typeHrid === "string" && mod.typeHrid || typeof mod.statHrid === "string" && mod.statHrid || typeof mod.stat === "string" && mod.stat || typeof mod.key === "string" && mod.key || typeof mod.name === "string" && mod.name || "";
+          if (!rawKey || seenHrids.has(rawKey)) continue;
+          seenHrids.add(rawKey);
+          const detail = modDetailMap[rawKey] || null;
+          const val = resolveModifierValue(mod, detail);
+          const keys = resolveModifierKeys(rawKey, detail);
+          if (keys.length === 0 || val === 0) continue;
+          if (detail?.groupHrid === "/talisman_modifier_groups/special") {
+            const grade = readFiniteNum(mod.grade) ?? 0;
+            const prev = specialModsByHrid.get(rawKey);
+            if (!prev || grade > prev.grade || grade === prev.grade && val > prev.val) {
+              specialModsByHrid.set(rawKey, { grade, val, keys });
+            }
+            continue;
+          }
+          for (const statKey of keys) {
+            totals[statKey] = num(totals[statKey]) + val * scale;
+          }
+        }
+        return;
+      }
+      if (typeof rawMods === "object") {
+        for (const [rawKey, rawVal] of Object.entries(rawMods)) {
+          if (!rawKey || seenHrids.has(rawKey)) continue;
+          seenHrids.add(rawKey);
+          const detail = modDetailMap[rawKey] || null;
+          const val = resolveModifierValue(rawVal, detail);
+          const keys = resolveModifierKeys(rawKey, detail);
+          if (keys.length === 0 || val === 0) continue;
+          if (detail?.groupHrid === "/talisman_modifier_groups/special") {
+            const grade = rawVal && typeof rawVal === "object" ? readFiniteNum(rawVal.grade) ?? 0 : 0;
+            const prev = specialModsByHrid.get(rawKey);
+            if (!prev || grade > prev.grade || grade === prev.grade && val > prev.val) {
+              specialModsByHrid.set(rawKey, { grade, val, keys });
+            }
+            continue;
+          }
+          for (const statKey of keys) {
+            totals[statKey] = num(totals[statKey]) + val * scale;
+          }
+        }
+      }
+    };
+    for (const { tal } of entries) {
+      if (tal.talismanTypeHrid && tal.talismanTypeHrid !== "/talisman_types/skilling") continue;
       activeCount += 1;
       applyModifierList(tal.modifiers ?? tal.talismanModifiers ?? tal.modifierMap);
       const itemHrid = typeof tal.itemHrid === "string" ? tal.itemHrid : typeof tal.talismanHrid === "string" ? tal.talismanHrid : "";
@@ -5553,6 +5675,11 @@
         for (const [k, v] of Object.entries(enhSrc || {})) {
           if (Number.isFinite(Number(v))) totals[k] = num(totals[k]) + Number(v) * mult * scale;
         }
+      }
+    }
+    for (const spec of specialModsByHrid.values()) {
+      for (const statKey of spec.keys) {
+        totals[statKey] = num(totals[statKey]) + spec.val * scale;
       }
     }
     return { talismanSlots, talismanPower, activeCount };
@@ -9268,6 +9395,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         }
         abilities.push({ hrid, level: getAbilityLevelFromState(state, hrid), triggers });
       }
+      const slottedTalismans = resolveLoadoutSlottedTalismans(loadout, state, initClientData, maxEnhancementByItem);
       return {
         playerDto: {
           hrid: "player1",
@@ -9282,6 +9410,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
           food: [],
           drinks: [],
           abilities,
+          slottedTalismans,
           houseRooms: buildHouseRoomLevelMap(state),
           achievements: buildAchievementCompletionMap(state),
           debuffOnLevelGap: 0
