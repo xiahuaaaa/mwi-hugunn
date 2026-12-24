@@ -99,6 +99,17 @@ export interface ActionTypeBuffSources {
   readonly equipmentTaskActionBuffs: any[];
 }
 
+export interface TalismanModifierEntry {
+  readonly hrid?: string;
+  readonly grade?: number;
+  readonly talismanModifierHrid?: string;
+  readonly modifierHrid?: string;
+  readonly typeHrid?: string;
+  readonly statHrid?: string;
+  readonly value?: number;
+  readonly [key: string]: any;
+}
+
 export interface CharacterTalisman {
   readonly id?: number | string;
   readonly itemHrid?: string;
@@ -107,9 +118,16 @@ export interface CharacterTalisman {
   readonly iconHrid?: string;
   readonly slotIndex?: number | null;
   readonly isEquipped?: boolean;
-  readonly modifiers?: ReadonlyArray<Record<string, any>>;
+  readonly modifiers?: ReadonlyArray<TalismanModifierEntry>;
   readonly [key: string]: any;
 }
+
+export type TalismanCollection =
+  | readonly CharacterTalisman[]
+  | ReadonlyMap<number | string, CharacterTalisman>
+  | Readonly<Record<string, CharacterTalisman>>
+  | null
+  | undefined;
 
 export interface ActiveBeltInfo {
   readonly itemHrid: string | null;
@@ -123,6 +141,7 @@ export interface TalismanModifierSummary {
   readonly equippedCount: number;
   readonly activeCount: number;
   readonly modifiers: Readonly<Record<string, number>>;
+  readonly stats: Readonly<Record<string, number>>;
 }
 
 export interface LabyrinthMeta {

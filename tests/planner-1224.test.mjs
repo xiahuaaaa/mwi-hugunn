@@ -41,6 +41,32 @@ const multTable = [0, 1, 2, 3, 4, 5, 6.5, 8, 10, 12, 14.5];
 function makeClientData(overrides = {}) {
   return {
     enhancementLevelTotalBonusMultiplierTable: multTable,
+    talismanModifierDetailMap: {
+      "/talisman_modifiers/milking_speed": {
+        hrid: "/talisman_modifiers/milking_speed",
+        groupHrid: "/talisman_modifier_groups/skilling",
+        keys: ["MilkingSpeed"],
+        gradeValues: [0.03, 0.06, 0.09],
+      },
+      "/talisman_modifiers/skilling_efficiency": {
+        hrid: "/talisman_modifiers/skilling_efficiency",
+        groupHrid: "/talisman_modifier_groups/skilling",
+        keys: ["SkillingEfficiency"],
+        gradeValues: [0.02, 0.04, 0.06],
+      },
+      "/talisman_modifiers/drink_concentration": {
+        hrid: "/talisman_modifiers/drink_concentration",
+        groupHrid: "/talisman_modifier_groups/special",
+        keys: ["DrinkConcentration"],
+        gradeValues: [0.04, 0.08, 0.12],
+      },
+      "/talisman_modifiers/milking_level": {
+        hrid: "/talisman_modifiers/milking_level",
+        groupHrid: "/talisman_modifier_groups/skilling",
+        keys: ["MilkingLevel"],
+        gradeValues: [1, 2, 3],
+      },
+    },
     actionDetailMap: {
       "/actions/milking/eternal_holy_cow": {
         hrid: "/actions/milking/eternal_holy_cow",
@@ -113,6 +139,14 @@ function makeClientData(overrides = {}) {
         hrid: "/items/artisan_tea",
         consumableDetail: {
           buffs: [{ typeHrid: "/buff_types/artisan", flatBoost: 0.1, ratioBoost: 0 }],
+        },
+      },
+      "/items/dragon_belt": {
+        hrid: "/items/dragon_belt",
+        equipmentDetail: {
+          type: "/equipment_types/belt",
+          noncombatStats: { talismanSlots: 2, talismanPower: 0.15 },
+          noncombatEnhancementBonuses: { talismanPower: 0.005 },
         },
       },
       "/items/celestial_belt": {
@@ -334,4 +368,121 @@ test("Lv100 dual-output gathering, Explorer upgrade material requirements, and b
   // 20 * (1 - 0.1135) = 17.73 -> ceil = 18 required, 10 available => 8 missing
   assert.equal(lumber?.required, 18);
   assert.equal(lumber?.missing, 8);
+});
+
+test("live loadout.talismanIdMap + characterTalismanMap resolves slotted skilling talismans in collectLoadoutBonuses and computeDrinkConcentrationScale", async () => {
+  const math = await loadTsModule("src/features/planner/action-time-math.ts");
+  const mat = await loadTsModule("src/features/planner/material-limit.ts");
+  const clientData = makeClientData();
+
+  // Live characterTalismanMap keyed by numeric id
+  const characterTalismanMap = {
+    7801: {
+      id: 7801,
+      talismanTypeHrid: "/talisman_types/skilling",
+      modifiers: [
+        { hrid: "/talisman_modifiers/milking_speed", grade: 3 }, // 0.09
+        { hrid: "/talisman_modifiers/milking_speed", grade: 1 }, // duplicate hrid on same talisman -> deduped to grade 3
+        { hrid: "/talisman_modifiers/drink_concentration", grade: 2 }, // special: 0.08
+      ],
+      slotIndex: 0, // unequipped right now, but slotted in switched loadout!
+    },
+    7802: {
+      id: 7802,
+      talismanTypeHrid: "/talisman_types/skilling",
+      modifiers: [
+        { hrid: "/talisman_modifiers/milking_speed", grade: 2 }, // 0.06
+        { hrid: "/talisman_modifiers/skilling_efficiency", grade: 2 }, // 0.04
+        { hrid: "/talisman_modifiers/drink_concentration", grade: 3 }, // special: 0.12 (keeps max grade 3, not 0.08 + 0.12)
+      ],
+      slotIndex: 1,
+    },
+    7803: {
+      id: 7803,
+      talismanTypeHrid: "/talisman_types/skilling",
+      modifiers: [
+        { hrid: "/talisman_modifiers/milking_speed", grade: 3 }, // would exceed Dragon Belt 2-slot cap
+      ],
+      slotIndex: 2,
+    },
+  };
+
+  // Dragon Belt +10 => multTable[10] = 14.5 => talismanPower = 0.15 + 0.005 * 14.5 = 0.2225 => scale = 1.2225
+  const beltScale = 1 + (0.15 + 0.005 * 14.5);
+  const switchedLoadout = {
+    id: 99,
+    actionTypeHrid: "/action_types/milking",
+    wearableMap: {
+      "/item_locations/belt": "::/item_locations/belt::/items/dragon_belt::10",
+    },
+    talismanIdMap: {
+      "1": 7801,
+      "2": 7802,
+      "3": 7803, // Dragon Belt has 2 slots -> slot 3 excluded
+    },
+    drinkItemHrids: ["/items/processing_tea"],
+  };
+
+  const acc = {
+    actionSpeed: 0, efficiency: 0, actionLevelFlat: 0, skillLevelFlat: 0, skillLevelRatio: 0,
+    baseExperience: 0, actionExperience: 0, processing: 0,
+  };
+  math.collectLoadoutBonuses(
+    switchedLoadout,
+    "/action_types/milking",
+    "milking",
+    "/buff_types/milking_level",
+    clientData,
+    new Map(),
+    acc,
+    characterTalismanMap
+  );
+
+  // milkingSpeed: (0.09 + 0.06) * 1.2225 = 0.183375
+  assert.ok(Math.abs(acc.actionSpeed - 0.15 * beltScale) < 1e-12);
+  // skillingEfficiency: 0.04 * 1.2225 = 0.0489
+  assert.ok(Math.abs(acc.efficiency - 0.04 * beltScale) < 1e-12);
+  // special drinkConcentration: max(0.08, 0.12) * 1.2225 = 0.1467 -> teaScale = 1.1467
+  const expectedTeaScale = 1 + 0.12 * beltScale;
+  assert.ok(Math.abs(acc.processing - 0.12 * expectedTeaScale) < 1e-12);
+
+  // Empty slot ("2": 0) is ignored cleanly
+  const oneSlotLoadout = {
+    id: 100,
+    actionTypeHrid: "/action_types/milking",
+    wearableMap: {
+      "/item_locations/belt": "::/item_locations/belt::/items/dragon_belt::10",
+    },
+    talismanIdMap: { "1": 7801, "2": 0, "3": 0 },
+    drinkItemHrids: ["/items/artisan_tea"],
+  };
+  const concOne = mat.computeDrinkConcentrationScale(clientData, [], oneSlotLoadout, characterTalismanMap);
+  assert.ok(Math.abs(concOne - (1 + 0.08 * beltScale)) < 1e-12);
+
+  // Equipped state (loadout = null) uses slotIndex > 0 from characterTalismanMap (7801 with slotIndex 0 is excluded; 7802 with slotIndex 1 is active)
+  const equippedConc = mat.computeDrinkConcentrationScale(
+    clientData,
+    [{ itemHrid: "/items/dragon_belt", itemLocationHrid: "/item_locations/belt", enhancementLevel: 10, count: 1 }],
+    null,
+    characterTalismanMap
+  );
+  assert.ok(Math.abs(equippedConc - (1 + 0.12 * beltScale)) < 1e-12);
+
+  // Full estimateActionTiming with switched loadout + characterTalismanMap (as Map)
+  const est = math.estimateActionTiming({
+    action: { actionHrid: "/actions/milking/eternal_holy_cow", characterLoadoutID: 99, hasMaxCount: true, maxCount: 10, currentCount: 0 },
+    actionIndex: 1,
+    currentActionLoadoutId: 1,
+    clientData,
+    buffSources: emptyBuffSources(),
+    characterSkills: [{ skillHrid: "/skills/milking", level: 100 }],
+    characterItems: [],
+    characterQuests: [],
+    characterLoadouts: { 99: switchedLoadout },
+    drinkSlotsMap: new Map(),
+    characterTalismans: new Map(Object.entries(characterTalismanMap)),
+  });
+  assert.ok(Math.abs(est.actionSpeed - 0.15 * beltScale) < 1e-12);
+  assert.ok(Math.abs(est.efficiency - 0.04 * beltScale) < 1e-12);
+  assert.ok(Math.abs(est.processingChance - 0.12 * expectedTeaScale) < 1e-12);
 });

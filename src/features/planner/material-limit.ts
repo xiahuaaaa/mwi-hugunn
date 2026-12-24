@@ -1,3 +1,12 @@
+import {
+  computeActiveBeltInfo,
+  isTalismanEquipped,
+  normalizeTalismanCollection,
+  resolveLoadoutTalismansById,
+  resolveTalismanModifierStats,
+} from "../../core/game-data";
+import type { TalismanCollection } from "../../core/types";
+
 export interface MaterialLimitResult { readonly isInfinite: boolean; readonly max: number; readonly bottleneckHrid: string; }
 
 export interface MaterialRequirementEntry {
@@ -13,12 +22,14 @@ export interface ProductionMaterialInput {
   readonly actionDetail: any; readonly clientData: any; readonly characterItems: readonly any[];
   readonly drinkSlotsMap: ReadonlyMap<string, readonly any[]>; readonly loadout: any | null;
   readonly upgradeItemHash?: string; readonly activeConsumableBuffs?: readonly any[];
+  readonly characterTalismans?: TalismanCollection;
 }
 
 export interface MaterialLimitInput {
   readonly actionDetail: any; readonly clientData: any; readonly characterItems: readonly any[];
   readonly drinkSlotsMap: ReadonlyMap<string, readonly any[]>; readonly loadout: any | null;
   readonly actionInstance?: any; readonly activeConsumableBuffs?: readonly any[];
+  readonly characterTalismans?: TalismanCollection;
 }
 
 interface CostEntry { readonly itemHrid: string; readonly enhancementLevel: number; readonly count: number; }
@@ -36,7 +47,12 @@ export function parseItemHash(hash: unknown): { itemHrid: string; enhancementLev
   return { itemHrid, enhancementLevel: Number.isFinite(enh) && enh >= 0 ? Math.floor(enh) : 0 };
 }
 
-export function computeDrinkConcentrationScale(clientData: any, characterItems: readonly any[], loadout: any | null): number {
+export function computeDrinkConcentrationScale(
+  clientData: any,
+  characterItems: readonly any[],
+  loadout: any | null,
+  characterTalismans?: TalismanCollection
+): number {
   const itemDetailMap = clientData?.itemDetailMap || {};
   const multTable: readonly number[] = clientData?.enhancementLevelTotalBonusMultiplierTable || [];
   const beltPowerOf = (hrid: string, enh: number) => {
@@ -49,6 +65,15 @@ export function computeDrinkConcentrationScale(clientData: any, characterItems: 
       (typeof eq.noncombatStats?.talismanPower === "number" ? eq.noncombatStats.talismanPower : 0) +
       (typeof eq.noncombatEnhancementBonuses?.talismanPower === "number" ? eq.noncombatEnhancementBonuses.talismanPower * mult : 0)
     );
+  };
+  const beltSlotsOf = (hrid: string): number | null => {
+    const eq = itemDetailMap[hrid]?.equipmentDetail;
+    if (!eq) return null;
+    const s =
+      (typeof eq.talismanSlots === "number" && Number.isFinite(eq.talismanSlots) ? eq.talismanSlots : null) ??
+      (typeof eq.noncombatStats?.talismanSlots === "number" && Number.isFinite(eq.noncombatStats.talismanSlots) ? eq.noncombatStats.talismanSlots : null) ??
+      (typeof eq.combatStats?.talismanSlots === "number" && Number.isFinite(eq.combatStats.talismanSlots) ? eq.combatStats.talismanSlots : null);
+    return s !== null && s > 0 ? Math.trunc(s) : null;
   };
   const statOf = (hrid: string, enh: number) => {
     const detail = itemDetailMap[hrid];
@@ -76,16 +101,32 @@ export function computeDrinkConcentrationScale(clientData: any, characterItems: 
 
   let conc = 0;
   let beltPower = 0;
-  if (loadout?.wearableMap && typeof loadout.wearableMap === "object") {
+  if (
+    loadout &&
+    typeof loadout === "object" &&
+    ((loadout.wearableMap && typeof loadout.wearableMap === "object") ||
+      (loadout.talismanIdMap && typeof loadout.talismanIdMap === "object"))
+  ) {
     let hasItem = false;
+    let beltSlots: number | null = null;
     const wearableTalismans: Array<{ itemHrid: string; enhancementLevel: number }> = [];
-    for (const raw of Object.values(loadout.wearableMap)) {
-      const p = parseItemHash(raw);
-      if (!p) continue;
+    if (loadout.wearableMap && typeof loadout.wearableMap === "object") {
+      for (const raw of Object.values(loadout.wearableMap)) {
+        const p = parseItemHash(raw);
+        if (!p) continue;
+        hasItem = true;
+        beltPower += beltPowerOf(p.itemHrid, p.enhancementLevel);
+        const s = beltSlotsOf(p.itemHrid);
+        if (s !== null) beltSlots = (beltSlots ?? 0) + s;
+        if (isTalismanItem(p.itemHrid)) wearableTalismans.push(p);
+        else conc += statOf(p.itemHrid, p.enhancementLevel);
+      }
+    }
+    const slottedTalismans = resolveLoadoutTalismansById(loadout, characterTalismans, beltSlots);
+    if (slottedTalismans.length) {
       hasItem = true;
-      beltPower += beltPowerOf(p.itemHrid, p.enhancementLevel);
-      if (isTalismanItem(p.itemHrid)) wearableTalismans.push(p);
-      else conc += statOf(p.itemHrid, p.enhancementLevel);
+      const { stats } = resolveTalismanModifierStats(slottedTalismans, beltPower, clientData);
+      conc += stats.drinkConcentration || 0;
     }
     const extraRaw: unknown[] =
       loadout.talismanMap && typeof loadout.talismanMap === "object" ? Object.values(loadout.talismanMap)
@@ -119,6 +160,17 @@ export function computeDrinkConcentrationScale(clientData: any, characterItems: 
       else conc += statOf(it.itemHrid, enh);
     }
   }
+  const liveEquipped = normalizeTalismanCollection(characterTalismans).filter(isTalismanEquipped);
+  if (liveEquipped.length) {
+    const activeBelt = computeActiveBeltInfo(characterItems, clientData);
+    const maxSlots = activeBelt.talismanSlots > 0 ? activeBelt.talismanSlots : null;
+    const activeLive = maxSlots !== null
+      ? liveEquipped.filter((t) => typeof t.slotIndex !== "number" || (t.slotIndex > 0 && t.slotIndex <= maxSlots)).slice(0, maxSlots)
+      : liveEquipped;
+    const effectivePower = beltPower > 0 ? beltPower : activeBelt.talismanPower;
+    const { stats } = resolveTalismanModifierStats(activeLive, effectivePower, clientData);
+    conc += stats.drinkConcentration || 0;
+  }
   const talScale = 1 + Math.max(0, beltPower);
   for (const t of equippedTalismans) conc += statOf(t.itemHrid, t.enhancementLevel) * talScale;
   return 1 + Math.max(0, conc);
@@ -140,12 +192,12 @@ function sumArtisanBuffs(buffs: readonly any[] | undefined): number {
 
 export function computeArtisanSaving(
   drinkHrids: readonly string[], clientData: any, characterItems: readonly any[],
-  loadout: any | null, activeConsumableBuffs?: readonly any[]
+  loadout: any | null, activeConsumableBuffs?: readonly any[], characterTalismans?: TalismanCollection
 ): number {
   const itemDetailMap = clientData?.itemDetailMap || {};
   let artisan = 0;
   for (const hrid of drinkHrids) artisan += sumArtisanBuffs(itemDetailMap[hrid]?.consumableDetail?.buffs);
-  if (artisan > 0) return Math.min(0.99, artisan * computeDrinkConcentrationScale(clientData, characterItems, loadout));
+  if (artisan > 0) return Math.min(0.99, artisan * computeDrinkConcentrationScale(clientData, characterItems, loadout, characterTalismans));
   if (!loadout?.actionTypeHrid) {
     const active = sumArtisanBuffs(activeConsumableBuffs);
     if (active > 0) return Math.min(0.99, active);
@@ -186,7 +238,7 @@ export function getAlchemyCoinCost(actionHrid: string, itemLevel: number, sellPr
 }
 
 export function computeMaterialLimit(input: MaterialLimitInput): MaterialLimitResult {
-  const { actionDetail, clientData, characterItems, drinkSlotsMap, loadout, actionInstance, activeConsumableBuffs } = input;
+  const { actionDetail, clientData, characterItems, drinkSlotsMap, loadout, actionInstance, activeConsumableBuffs, characterTalismans } = input;
   if (!actionDetail) return UNLIMITED;
   const itemDetailMap = clientData?.itemDetailMap || {};
   const actionFunc: string = actionDetail.function || "";
@@ -229,7 +281,7 @@ export function computeMaterialLimit(input: MaterialLimitInput): MaterialLimitRe
   }
 
   if (costs.length) {
-    const artisan = isAlchemy || isEnhancing ? 0 : computeArtisanSaving(resolveActionDrinks(actionDetail.type || "", loadout, drinkSlotsMap), clientData, characterItems, loadout, activeConsumableBuffs);
+    const artisan = isAlchemy || isEnhancing ? 0 : computeArtisanSaving(resolveActionDrinks(actionDetail.type || "", loadout, drinkSlotsMap), clientData, characterItems, loadout, activeConsumableBuffs, characterTalismans);
     for (const c of costs) {
       const need = (1 - artisan) * c.count;
       if (need > 0) cap(Math.floor((inv.byKey.get(`${c.itemHrid}::${c.enhancementLevel}`) || 0) / need), c.itemHrid);
@@ -240,14 +292,14 @@ export function computeMaterialLimit(input: MaterialLimitInput): MaterialLimitRe
 
 export function computeProductionMaterialRequirements(input: ProductionMaterialInput, targetCount: number): MaterialRequirementsResult {
   if (!Number.isInteger(targetCount) || targetCount <= 0) return { targetCount: 0, artisanSaving: 0, items: [] };
-  const { actionDetail, clientData, characterItems, drinkSlotsMap, loadout, upgradeItemHash, activeConsumableBuffs } = input;
+  const { actionDetail, clientData, characterItems, drinkSlotsMap, loadout, upgradeItemHash, activeConsumableBuffs, characterTalismans } = input;
   if (!actionDetail || actionDetail.function !== "/action_functions/production") return { targetCount, artisanSaving: 0, items: [] };
   const upgradeHrid = typeof actionDetail.upgradeItemHrid === "string" ? actionDetail.upgradeItemHrid : "";
   const inputItems: readonly any[] = Array.isArray(actionDetail.inputItems) ? actionDetail.inputItems : [];
   if (!upgradeHrid && !inputItems.length) return { targetCount, artisanSaving: 0, items: [] };
 
   const inv = buildInventory(characterItems);
-  const artisanSaving = computeArtisanSaving(resolveActionDrinks(actionDetail.type || "", loadout, drinkSlotsMap), clientData, characterItems, loadout, activeConsumableBuffs);
+  const artisanSaving = computeArtisanSaving(resolveActionDrinks(actionDetail.type || "", loadout, drinkSlotsMap), clientData, characterItems, loadout, activeConsumableBuffs, characterTalismans);
   const items: MaterialRequirementEntry[] = [];
 
   if (upgradeHrid) {

@@ -52,8 +52,38 @@ function createV1224ClientData() {
       "/talisman_types/skilling": { hrid: "/talisman_types/skilling", name: "Skilling" },
     },
     talismanModifierDetailMap: {
-      "/talisman_modifiers/skilling_speed": { hrid: "/talisman_modifiers/skilling_speed", baseValue: 0.1 },
-      "/talisman_modifiers/combat_damage": { hrid: "/talisman_modifiers/combat_damage", baseValue: 0.2 },
+      "/talisman_modifiers/skilling_speed": {
+        hrid: "/talisman_modifiers/skilling_speed",
+        groupHrid: "/talisman_modifier_groups/skilling",
+        keys: ["SkillingSpeed"],
+        gradeValues: [0.05, 0.1, 0.15],
+        baseValue: 0.1,
+      },
+      "/talisman_modifiers/alchemy_speed": {
+        hrid: "/talisman_modifiers/alchemy_speed",
+        groupHrid: "/talisman_modifier_groups/skilling",
+        keys: ["AlchemySpeed"],
+        gradeValues: [0.02, 0.04, 0.06],
+      },
+      "/talisman_modifiers/ranged_evasion": {
+        hrid: "/talisman_modifiers/ranged_evasion",
+        groupHrid: "/talisman_modifier_groups/combat",
+        keys: ["RangedEvasion"],
+        gradeValues: [0.01, 0.02, 0.03],
+      },
+      "/talisman_modifiers/tenacity": {
+        hrid: "/talisman_modifiers/tenacity",
+        groupHrid: "/talisman_modifier_groups/special",
+        keys: ["Tenacity"],
+        gradeValues: [0.05, 0.1, 0.15],
+      },
+      "/talisman_modifiers/combat_damage": {
+        hrid: "/talisman_modifiers/combat_damage",
+        groupHrid: "/talisman_modifier_groups/combat",
+        keys: ["CombatDamage"],
+        gradeValues: [0.1, 0.2, 0.3],
+        baseValue: 0.2,
+      },
     },
     talismanIconDetailMap: {},
     actionDetailMap: {
@@ -259,25 +289,82 @@ describe("Wave 1 — Core Anti-Corruption Layer (Belts, Talismans, Labyrinth)", 
     assert.ok(Math.abs(fallbackBelt.talismanPower - (0.216 + 0.00432 * 14.5)) < 1e-9);
   });
 
-  it("aggregates equipped talisman modifiers capped by belt slots and scaled by talismanPower", () => {
+  it("resolves live characterTalismanMap with 1-based slotIndex (0=inventory), gradeValues, .keys, dedup, special max-grade, and (1 + talismanPower)", () => {
     const cd = createV1224ClientData();
+    // Dragon Belt +0 => talismanSlots: 2, talismanPower: 0.15 => scale = 1.15
     const belt = gameDataMod.computeActiveBeltInfo(
       [{ itemHrid: "/items/dragon_belt", itemLocationHrid: "/item_locations/belt", enhancementLevel: 0, count: 1 }],
       cd
     );
-    const talismans = [
-      { id: 1, isEquipped: true, slotIndex: 0, modifiers: [{ talismanModifierHrid: "/talisman_modifiers/skilling_speed", value: 0.5 }] },
-      { id: 2, isEquipped: true, slotIndex: 1, modifiers: [{ talismanModifierHrid: "/talisman_modifiers/skilling_speed", value: 0.3 }, { talismanModifierHrid: "/talisman_modifiers/combat_damage", value: 0.4 }] },
-      // Slot index 2 exceeds dragon_belt's 2 slots and must be excluded
-      { id: 3, isEquipped: true, slotIndex: 2, modifiers: [{ talismanModifierHrid: "/talisman_modifiers/skilling_speed", value: 9.9 }] },
-      // Unequipped talisman must be ignored
-      { id: 4, isEquipped: false, modifiers: [{ talismanModifierHrid: "/talisman_modifiers/combat_damage", value: 9.9 }] },
-    ];
-    const summary = gameDataMod.computeTalismanModifiers(talismans, belt, cd);
-    assert.equal(summary.equippedCount, 3);
-    assert.equal(summary.activeCount, 2);
-    assert.ok(Math.abs(summary.modifiers["/talisman_modifiers/skilling_speed"] - 0.8 * 0.15) < 1e-9);
-    assert.ok(Math.abs(summary.modifiers["/talisman_modifiers/combat_damage"] - 0.4 * 0.15) < 1e-9);
+    const characterTalismanMap = {
+      // slotIndex: 0 => UNEQUIPPED in inventory, MUST be ignored
+      7807: {
+        id: 7807,
+        talismanTypeHrid: "/talisman_types/combat",
+        modifiers: [
+          { hrid: "/talisman_modifiers/ranged_evasion", grade: 3 },
+          { hrid: "/talisman_modifiers/tenacity", grade: 3 },
+        ],
+        slotIndex: 0,
+      },
+      // slotIndex: 1 => EQUIPPED slot 1 (duplicate alchemy_speed hrid on same talisman deduplicates to highest grade 3 => 0.06)
+      7808: {
+        id: 7808,
+        talismanTypeHrid: "/talisman_types/skilling",
+        modifiers: [
+          { hrid: "/talisman_modifiers/alchemy_speed", grade: 1 },
+          { hrid: "/talisman_modifiers/alchemy_speed", grade: 3 },
+          { hrid: "/talisman_modifiers/tenacity", grade: 1 },
+        ],
+        slotIndex: 1,
+      },
+      // slotIndex: 2 => EQUIPPED slot 2 (alchemy_speed grade 2 => 0.04; special tenacity grade 2 => 0.10 overrides grade 1, NOT summed)
+      7809: {
+        id: 7809,
+        talismanTypeHrid: "/talisman_types/skilling",
+        modifiers: [
+          { hrid: "/talisman_modifiers/alchemy_speed", grade: 2 },
+          { hrid: "/talisman_modifiers/tenacity", grade: 2 },
+          { hrid: "/talisman_modifiers/ranged_evasion", grade: 2 },
+        ],
+        slotIndex: 2,
+      },
+      // slotIndex: 3 => exceeds Dragon Belt's 2 slots and MUST be excluded
+      7810: {
+        id: 7810,
+        talismanTypeHrid: "/talisman_types/skilling",
+        modifiers: [{ hrid: "/talisman_modifiers/alchemy_speed", grade: 3 }],
+        slotIndex: 3,
+      },
+    };
+
+    assert.equal(gameDataMod.isTalismanEquipped(characterTalismanMap[7807]), false);
+    assert.equal(gameDataMod.isTalismanEquipped(characterTalismanMap[7808]), true);
+
+    // Works with both plain object characterTalismanMap and Map
+    for (const input of [characterTalismanMap, new Map(Object.entries(characterTalismanMap))]) {
+      const summary = gameDataMod.computeTalismanModifiers(input, belt, cd);
+      assert.equal(summary.equippedCount, 3);
+      assert.equal(summary.activeCount, 2);
+      // alchemy_speed: (0.06 + 0.04) * (1 + 0.15) = 0.115
+      assert.ok(Math.abs(summary.modifiers["/talisman_modifiers/alchemy_speed"] - 0.1 * 1.15) < 1e-12);
+      assert.ok(Math.abs(summary.stats.alchemySpeed - 0.1 * 1.15) < 1e-12);
+      // ranged_evasion: 0.02 * 1.15 = 0.023 (slotIndex 0 excluded)
+      assert.ok(Math.abs(summary.modifiers["/talisman_modifiers/ranged_evasion"] - 0.02 * 1.15) < 1e-12);
+      assert.ok(Math.abs(summary.stats.rangedEvasion - 0.02 * 1.15) < 1e-12);
+      // special tenacity: max(grade 1 = 0.05, grade 2 = 0.10) = 0.10 * 1.15 = 0.115 (NOT 0.15 * 1.15)
+      assert.ok(Math.abs(summary.modifiers["/talisman_modifiers/tenacity"] - 0.1 * 1.15) < 1e-12);
+      assert.ok(Math.abs(summary.stats.tenacity - 0.1 * 1.15) < 1e-12);
+    }
+  });
+
+  it("prioritizes characterSetting.labyrinthAutoStartNextRun with fallback to labyrinthAutoRestart", () => {
+    assert.equal(gameDataMod.readLabyrinthAutoRestart({ labyrinthAutoStartNextRun: true }), true);
+    assert.equal(gameDataMod.readLabyrinthAutoRestart({ labyrinthAutoStartNextRun: false, labyrinthAutoRestart: true }), false);
+    assert.equal(gameDataMod.readLabyrinthAutoRestart({ labyrinthAutoRestart: true }), true);
+    assert.equal(gameDataMod.readLabyrinthAutoRestart({ isLabyrinthAutoRestart: true }), true);
+    assert.equal(gameDataMod.readLabyrinthAutoRestart({}), false);
+    assert.equal(gameDataMod.readLabyrinthAutoRestart(null), false);
   });
 });
 

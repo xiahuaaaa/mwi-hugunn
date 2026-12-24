@@ -37,6 +37,7 @@ export function createQuickInputsModule(): FeatureModule {
     const { loadoutId, loadout } = findSelectedLoadout(detail, action?.type || "", characterLoadouts);
     const buffSources = ctx.gameData.getActionTypeBuffSources();
 
+    const characterTalismans = ctx.gameData.getCharacterTalismans();
     let effectiveSecPerCount = 0;
     if (!isCombat && actionHrid && clientData) {
       const currentActions = [...ctx.gameData.getCharacterActions()].sort((a, b) => (a.ordinal ?? 0) - (b.ordinal ?? 0));
@@ -48,6 +49,7 @@ export function createQuickInputsModule(): FeatureModule {
         characterSkills: ctx.gameData.getCharacterSkills(), characterItems: ctx.gameData.getCharacterItems(),
         characterQuests: ctx.gameData.getCharacterQuests(), characterLoadouts,
         drinkSlotsMap: ctx.gameData.getActionTypeDrinkSlots(),
+        characterTalismans,
       }).effectiveSecPerCount;
     }
 
@@ -56,6 +58,7 @@ export function createQuickInputsModule(): FeatureModule {
           actionDetail: action, clientData, characterItems: ctx.gameData.getCharacterItems(),
           drinkSlotsMap: ctx.gameData.getActionTypeDrinkSlots(), loadout,
           activeConsumableBuffs: buffSources.consumable?.[action.type || ""],
+          characterTalismans,
         })
       : { isInfinite: true, max: Infinity, bottleneckHrid: "" };
     const bottleneck = maxLimit.bottleneckHrid && lookup ? lookup.getItemName(maxLimit.bottleneckHrid) : "";
