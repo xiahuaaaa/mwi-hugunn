@@ -2,7 +2,7 @@
 // @name         MWI · Hugunn
 // @name:zh-CN   MWI · Hugunn
 // @namespace    https://milkywayidle.com/mwi-hugunn
-// @version      1.8.2
+// @version      1.9.0
 // @description  Tired of reinstalling a pile of laggy, mismatched scripts on every device? Fast! Lightweight! One script is all you need—come fight me if it's not! 15-in-1 MWI suite, zero deps & 100% read-only.
 // @description:zh-CN 受够了换设备就重装一堆卡顿又杂乱的脚本？快速！轻量！一个就够！不好用你来打我！15合1 MWI 聚合插件（市场/规划/迷宫/战斗），零依赖纯只读。
 // @author       adudu
@@ -1741,7 +1741,7 @@
     ["labyrinth", '[class*="LabyrinthPanel_labyrinthPanel"]'],
     ["combat", '[class*="BattlePanel_"], [class*="CombatPanel_"], [class*="DungeonPanel_"]'],
     ["tasks", '[class*="TasksPanel_"]'],
-    ["house", '[class*="HousePanel_"]'],
+    ["house", ['[class*="HousePanel_housePanel"]', '[class*="HousePanel_"]']],
     ["guild", '[class*="GuildPanel_guildPanel"]'],
     [
       "production",
@@ -1842,14 +1842,17 @@
       attach();
     }
     findVisibleEl(selector) {
-      const els = document.querySelectorAll(selector);
-      for (let i = 0; i < els.length; i++) {
-        if (isFastVisible(els[i])) return els[i];
+      const selectors = typeof selector === "string" ? [selector] : selector;
+      for (let s = 0; s < selectors.length; s++) {
+        const els = document.querySelectorAll(selectors[s]);
+        for (let i = 0; i < els.length; i++) {
+          if (isFastVisible(els[i])) return els[i];
+        }
       }
       return null;
     }
     detectRoute() {
-      if (this.activeRoute !== "other" && isFastVisible(this.activeRouteEl)) {
+      if (this.activeRoute !== "other" && this.activeRoute !== "calculator" && isFastVisible(this.activeRouteEl)) {
         return this.activeRoute;
       }
       for (let i = 0; i < ROUTE_SELECTORS.length; i++) {
@@ -2174,7 +2177,7 @@
   }
 
   // src/core/version.ts
-  var HUGUNN_VERSION = true ? "1.8.2" : "dev";
+  var HUGUNN_VERSION = true ? "1.9.0" : "dev";
 
   // src/core/settings-ui.ts
   var SETTINGS_BTN_ID = "mwi-lite-settings-btn";
@@ -2297,7 +2300,7 @@
   }
 
   // src/features/combat/combat-luck-engine.ts
-  var DUNGEON_PREFIXES = ["chimerical", "sinister", "enchanted", "pirate"];
+  var DUNGEON_PREFIXES = ["chimerical", "sinister", "enchanted", "pirate", "constellation"];
   var DUNGEON_ENTRY_KEYS = Object.fromEntries(
     DUNGEON_PREFIXES.map((p) => [`/items/${p}_chest`, `/items/${p}_entry_key`])
   );
@@ -2310,6 +2313,43 @@
     "/items/enchanted_chest": { keyAsk: 82e5, keyBid: 78e5, entryAsk: 4e5, entryBid: 37e4 },
     "/items/pirate_chest": { keyAsk: 94e5, keyBid: 92e5, entryAsk: 46e4, entryBid: 44e4 }
   };
+  var DUNGEON_CHEST_RE = /^\/items\/([a-z0-9_]+?)(_refinement)?_chest$/;
+  function resolveDungeonKeyHrids(chestHrid, clientData) {
+    if (!chestHrid || typeof chestHrid !== "string") return {};
+    const itemMap = clientData?.itemDetailMap;
+    const openableDetail = itemMap?.[chestHrid]?.openableDetail;
+    let chestKeyHrid = typeof openableDetail?.keyItemHrid === "string" && openableDetail.keyItemHrid ? openableDetail.keyItemHrid : void 0;
+    let entryKeyHrid;
+    const match = DUNGEON_CHEST_RE.exec(chestHrid);
+    const isRefinement = Boolean(match?.[2]);
+    if (match) {
+      const prefix = match[1];
+      const candChestKey = `/items/${prefix}_chest_key`;
+      if (!chestKeyHrid && (itemMap?.[candChestKey] || DUNGEON_CHEST_KEYS[chestHrid])) {
+        chestKeyHrid = candChestKey;
+      }
+      if (!isRefinement) {
+        const candEntryKey = `/items/${prefix}_entry_key`;
+        if (itemMap?.[candEntryKey] || DUNGEON_ENTRY_KEYS[chestHrid]) {
+          entryKeyHrid = candEntryKey;
+        }
+      }
+    }
+    if (!isRefinement && !entryKeyHrid && clientData?.actionDetailMap) {
+      for (const detail of Object.values(clientData.actionDetailMap)) {
+        if (!detail?.combatZoneInfo?.isDungeon) continue;
+        const dInfo = detail.combatZoneInfo.dungeonInfo;
+        const rewards = Array.isArray(dInfo?.rewardDropTable) ? dInfo.rewardDropTable : [];
+        if (rewards.some((r) => r?.itemHrid === chestHrid)) {
+          if (typeof dInfo?.keyItemHrid === "string" && dInfo.keyItemHrid) {
+            entryKeyHrid = dInfo.keyItemHrid;
+          }
+          break;
+        }
+      }
+    }
+    return { chestKeyHrid, entryKeyHrid };
+  }
   var AURA_ABILITY_SUFFIXES = [
     "revive",
     "insanity",
@@ -2834,10 +2874,10 @@
             bid += p.bid * ec;
             bidNet += p.bidNet * ec;
           }
-          const chestKey = DUNGEON_CHEST_KEYS[boxHrid];
-          if (chestKey) {
-            const fb = CHEST_COST_FALLBACKS[boxHrid], kp = this.getAllPriceModes(chestKey);
-            const ep = DUNGEON_ENTRY_KEYS[boxHrid] ? this.getAllPriceModes(DUNGEON_ENTRY_KEYS[boxHrid]) : null;
+          const { chestKeyHrid, entryKeyHrid } = resolveDungeonKeyHrids(boxHrid, clientData);
+          if (chestKeyHrid) {
+            const fb = CHEST_COST_FALLBACKS[boxHrid], kp = this.getAllPriceModes(chestKeyHrid);
+            const ep = entryKeyHrid ? this.getAllPriceModes(entryKeyHrid) : null;
             const cAsk = (kp.ask || fb?.keyAsk || 0) + (ep ? ep.ask || fb?.entryAsk || 0 : 0);
             const cBid = (kp.bidNet || fb?.keyBid || 0) + (ep ? ep.bidNet || fb?.entryBid || 0 : 0);
             this.specialPrices.set(boxHrid, { ask: Math.max(0, ask - cBid), bid: Math.max(0, bid - cAsk), bidNet: Math.max(0, bidNet - cAsk) });
@@ -2980,7 +3020,7 @@
         }
         return { mapType: "dungeon", spawnInfo: entry.spawnInfo, bossCount: completed, normalCount: 0, bossDrops: { _dungeon: dungeonModels }, monsterDrops: {} };
       }
-      const tierMult = 1 + 0.1 * tier, qtyMult = (1 + dq) / partySize;
+      const tierMult = 1 + 0.2 * tier, qtyMult = (1 + dq) / partySize;
       const convert = (drops) => {
         const list = [];
         for (const drop of drops) {
@@ -3001,7 +3041,7 @@
     }
     getItemRarity(itemHrid, unitPrice) {
       const freq = this.itemFreq.get(itemHrid) ?? 0;
-      if (freq >= 1 || unitPrice <= 1e3) return itemHrid.includes("_chest") ? 0 : -1;
+      if (freq >= 1 || unitPrice <= 1e3) return itemHrid.includes("_chest") || itemHrid.includes("purdoras_box") ? 0 : -1;
       if (itemHrid.includes("_aura") || itemHrid === "/items/revive" || itemHrid === "/items/insanity" || itemHrid === "/items/invincible") return 6;
       if (unitPrice >= 2e6) return 5;
       if (unitPrice >= 8e5) return 4;
@@ -3198,12 +3238,13 @@
     return models.length ? models : null;
   }
   function computeChestCost(chestHrid, openedCount, priceMode, priceResolver, clientData, marketEpoch) {
-    const chestKey = openedCount > 0 ? DUNGEON_CHEST_KEYS[chestHrid] : void 0;
-    if (!chestKey) return 0;
+    if (openedCount <= 0) return 0;
+    const { chestKeyHrid, entryKeyHrid } = resolveDungeonKeyHrids(chestHrid, clientData);
+    if (!chestKeyHrid && !entryKeyHrid) return 0;
     const costMode = priceMode === "bid_net" ? "ask" : "bid_net";
     const fb = CHEST_COST_FALLBACKS[chestHrid];
     const priceOr = (hrid, fbVal) => hrid ? priceResolver.getUnitPrice(hrid, costMode, 0, clientData, marketEpoch) || fbVal || 0 : 0;
-    return (priceOr(chestKey, costMode === "ask" ? fb?.keyAsk : fb?.keyBid) + priceOr(DUNGEON_ENTRY_KEYS[chestHrid], costMode === "ask" ? fb?.entryAsk : fb?.entryBid)) * openedCount;
+    return (priceOr(chestKeyHrid, costMode === "ask" ? fb?.keyAsk : fb?.keyBid) + priceOr(entryKeyHrid, costMode === "ask" ? fb?.entryAsk : fb?.entryBid)) * openedCount;
   }
   function getOrComputeChestCdf(cacheKey, models, openedCount, expectation, stddev, cdfCache) {
     const cached = cdfCache?.get(cacheKey);
@@ -3618,7 +3659,7 @@
     } else if (topDrops.length <= 3) {
       dropsBody = topDrops.map((d) => {
         const color = getRarityColor(d.rarity);
-        const icon = d.itemHrid.includes("_chest") ? PIXEL_CHEST_SVG : pixelGemSvg(color);
+        const icon = d.itemHrid.includes("_chest") || d.itemHrid.includes("purdoras_box") ? PIXEL_CHEST_SVG : pixelGemSvg(color);
         return `<div class="mwi-pixel-loot-featured">${icon}<div class="mwi-pixel-loot-fmeta"><span style="color:${color};font-weight:700">${escapeHtml(formatCombatPrice(d.count))} ${escapeHtml(formatItemLabel(i18n2, d))}</span><strong style="color:#f8fafc">${escapeHtml(formatCombatPrice(d.totalPrice))}</strong></div></div>`;
       }).join("");
     } else {
@@ -4275,7 +4316,8 @@
         const bookPrice = ab?.abilityHrid && ab.level ? marketVal(`/items/${ab.abilityHrid.replace("/abilities/", "")}`) : 0;
         if (bookPrice > 0) abilityCost += Math.ceil((expTable[ab.level] || ab.level * 50) / 50) * bookPrice;
       }
-      for (const item of Object.values(profile.wearableItemMap || {})) {
+      const wearableEntries = profile.wearableItemMap instanceof Map ? Array.from(profile.wearableItemMap.values()) : Object.values(profile.wearableItemMap || {});
+      for (const item of wearableEntries) {
         if (!item?.itemHrid) continue;
         const enh = item.enhancementLevel || 0, direct = marketVal(item.itemHrid, enh);
         gearCost += direct > 0 ? direct : marketVal(item.itemHrid) * Math.pow(1.35, Math.min(enh, 12));
@@ -5229,6 +5271,66 @@
   }
 
   // src/features/combat/labyrinth-engine.js
+  var BASE_SKILLING_SUCCESS_RATE = 0.7;
+  var SIMULATOR_SUPPORTED_EQUIPMENT_TYPES = new Set([
+    "head",
+    "body",
+    "legs",
+    "feet",
+    "hands",
+    "main_hand",
+    "two_hand",
+    "off_hand",
+    "pouch",
+    "back",
+    "neck",
+    "earrings",
+    "ring",
+    "charm",
+    "belt"
+  ].map((s) => `/equipment_types/${s}`));
+  var COMBAT_SIM_CHUNK_CACHE_BUST = "20261224-1.8.3";
+  var COMBAT_MODEL_SIGNATURE = "official-simulator-core-v3-1224";
+  var SIMULATOR_BASE_URL_TEST = "https://shykai.github.io/MWICombatSimulatorTest/Test/";
+  var SIMULATOR_BASE_URL_DIST = "https://shykai.github.io/MWICombatSimulatorTest/dist/";
+  function resolveCombatSimUrls(initClientData = null, hostname = null) {
+    const host = String(hostname ?? (typeof location !== "undefined" ? location.hostname : "")).toLowerCase();
+    const isTestHost = /(?:^|\.)test\.milkywayidle(?:cn)?\.com$/.test(host);
+    const has1224ClientData = Boolean(
+      initClientData && typeof initClientData === "object" && (initClientData.talismanInfo || initClientData.talismanDetailMap || initClientData.equipmentTypeDetailMap?.["/equipment_types/belt"] || initClientData.itemDetailMap?.["/items/constellation_chest"] || initClientData.actionDetailMap?.["/actions/combat/constellation_temple"])
+    );
+    const useTestChannel = isTestHost || !initClientData || has1224ClientData;
+    const channel = useTestChannel ? "Test" : "dist";
+    const baseUrl = useTestChannel ? SIMULATOR_BASE_URL_TEST : SIMULATOR_BASE_URL_DIST;
+    return {
+      channel,
+      baseUrl,
+      vendorUrl: `${baseUrl}vendors-node_modules_heap-js_dist_heap-js_es5_js.bundle.js?v=${COMBAT_SIM_CHUNK_CACHE_BUST}`,
+      workerUrl: `${baseUrl}src_worker_js.bundle.js?v=${COMBAT_SIM_CHUNK_CACHE_BUST}`
+    };
+  }
+  function computeSkillingSuccessChance(effLevel, roomLevel, successBonus = 0, baseRate = BASE_SKILLING_SUCCESS_RATE) {
+    const lv = Number.isFinite(effLevel) ? Number(effLevel) : 0;
+    const target = Number.isFinite(roomLevel) ? Number(roomLevel) : 0;
+    const bonus = Number.isFinite(successBonus) ? Number(successBonus) : 0;
+    const base = Number.isFinite(baseRate) ? Number(baseRate) : BASE_SKILLING_SUCCESS_RATE;
+    const d = lv - target;
+    const levelBonus = d >= 0 ? d * 5e-3 : d * 0.01;
+    const raw = base * (1 + levelBonus + bonus);
+    return !Number.isFinite(raw) ? 0 : raw < 0 ? 0 : raw > 1 ? 1 : raw;
+  }
+  function extractEquipmentChallengeSuccess(totals, skillId) {
+    if (!totals || typeof totals !== "object") return 0;
+    const num = (v) => Number.isFinite(Number(v)) ? Number(v) : 0;
+    return num(skillId ? totals[`${skillId}ChallengeSuccess`] : 0) + num(totals.skillingChallengeSuccess) + num(totals.challengeSuccess) + num(totals.successRate);
+  }
+  function computeFloorExitRewards(floor) {
+    const f = Math.max(1, Math.floor(Number.isFinite(floor) ? Number(floor) : 1));
+    const tokens = f >= 6 ? 5 * f + 5 * (f - 5) * (f - 4) / 2 : 5 * f;
+    const box = f >= 4 ? (f - 3) / 2 : 0;
+    const refiningChests = f >= 6 ? 1 + (f - 6) / 5 : 0;
+    return { floor: f, tokens, skillingBoxes: box, combatBoxes: box, refiningChests };
+  }
   function createLabyrinthEngine(adapters) {
     "use strict";
     const ROOM_DURATION_SECONDS = 120;
@@ -5250,26 +5352,6 @@
     const COMBAT_SIM_CACHE_LIMIT = 500;
     const COMBAT_ONE_SECOND_NS = 1e9;
     const COMBAT_SLOT_COUNT = 5;
-    const SIMULATOR_SUPPORTED_EQUIPMENT_TYPES = new Set([
-      "head",
-      "body",
-      "legs",
-      "feet",
-      "hands",
-      "main_hand",
-      "two_hand",
-      "off_hand",
-      "pouch",
-      "back",
-      "neck",
-      "earrings",
-      "ring",
-      "charm"
-    ].map((s) => `/equipment_types/${s}`));
-    const COMBAT_SIM_CHUNK_CACHE_BUST = "20260309-1.5.7";
-    const COMBAT_SIM_VENDOR_CHUNK_URL = `https://shykai.github.io/MWICombatSimulatorTest/dist/vendors-node_modules_heap-js_dist_heap-js_es5_js.bundle.js?v=${COMBAT_SIM_CHUNK_CACHE_BUST}`;
-    const COMBAT_SIM_WORKER_CHUNK_URL = `https://shykai.github.io/MWICombatSimulatorTest/dist/src_worker_js.bundle.js?v=${COMBAT_SIM_CHUNK_CACHE_BUST}`;
-    const COMBAT_MODEL_SIGNATURE = "official-simulator-core-v2";
     const ABILITY_ZH_BY_TAIL = {
       critical_aura: "暴击光环",
       elusiveness: "闪避",
@@ -5404,7 +5486,6 @@
       seal_of_rare_find: "卷轴·稀有掉落"
     };
     const SIMULATOR_BRIDGE_URL_STORAGE_KEY = "mwi_lab_simulator_bridge_url";
-    const SIMULATOR_BRIDGE_DEFAULT_URL = "https://shykai.github.io/MWICombatSimulatorTest/dist/";
     const ETA_INFINITE_TEXT = "999+";
     const UI_LANGUAGE_STORAGE_KEY = "i18nextLng";
     const UI_TEXT_PAIRS = {
@@ -5557,6 +5638,7 @@
     let combatEstimateCache = /* @__PURE__ */ new Map();
     let manualUpdateRunning = false;
     let combatWorkerScriptPromise = null;
+    let combatWorkerScriptChannel = "";
     let combatSimulatorWorker = null;
     let combatSimulatorWorkerUrl = "";
     let combatWorkerRequestId = 0;
@@ -6056,7 +6138,7 @@
       persistRoomLogStorage();
     }
     function buildSimulatorBridgeLaunchUrl(payload) {
-      let baseUrl = SIMULATOR_BRIDGE_DEFAULT_URL;
+      let baseUrl = resolveCombatSimUrls(getInitClientData()).baseUrl;
       try {
         const raw = String(localStorage.getItem(SIMULATOR_BRIDGE_URL_STORAGE_KEY) || "").trim();
         if (raw) {
@@ -6305,7 +6387,7 @@
           m.experienceBonus += amt;
           m.skillExperienceBonus += amt;
         } else if (isDoubleProgressBuffApplicable(skillId, type)) m.gatheringBonus += amt;
-        else if (type === "/buff_types/success_rate" || type === succType) m.successBonus += amt;
+        else if (type === "/buff_types/success_rate" || type === succType || type === `/buff_types/${skillId}_challenge_success` || type === "/buff_types/challenge_success") m.successBonus += amt;
       }
       return m;
     }
@@ -6747,12 +6829,13 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) { white-spa
           { label: t("combatBoxExpected"), value: box }
         ];
       } else if (rt === LABYRINTH_DESCEND_ROOM_TYPE) {
-        const box = fmt(floor >= 4 ? (floor - 3) / 2 : 0);
+        const exitRewards = computeFloorExitRewards(floor);
+        const box = fmt(exitRewards.skillingBoxes);
         rows = [
-          { label: t("tokenExpected"), value: fmt(5 * floor) },
+          { label: t("tokenExpected"), value: fmt(exitRewards.tokens) },
           { label: t("skillingBoxExpected"), value: box },
           { label: t("combatBoxExpected"), value: box },
-          { label: t("refiningChestExpected"), value: fmt(floor >= 6 ? (floor - 4) / 2 : 0) }
+          { label: t("refiningChestExpected"), value: fmt(exitRewards.refiningChests) }
         ];
       } else {
         return null;
@@ -8231,7 +8314,18 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
     var playerDto = clone(params.playerDto);
     if (!playerDto || !monsterHrid) throw new Error("Missing playerDto or monsterHrid");
 
-    var player = Player.createFromDTO(playerDto);
+    var player;
+    try {
+      player = Player.createFromDTO(playerDto);
+    } catch (beltErr) {
+      if (playerDto && playerDto.equipment && playerDto.equipment["/equipment_types/belt"]) {
+        var fallbackDto = clone(playerDto);
+        delete fallbackDto.equipment["/equipment_types/belt"];
+        player = Player.createFromDTO(fallbackDto);
+      } else {
+        throw beltErr;
+      }
+    }
     player.food = [null, null, null];
     player.drinks = [null, null, null];
     player.extraBuffs = normalizeBuffs(buildPersonalBuffs(params.playerPersonalBuffItemHrids).concat(params.labyrinthCombatBuffs || []));
@@ -8332,11 +8426,17 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
       }
     }
     async function ensureCombatSimulatorWorker() {
-      if (combatSimulatorWorker) return combatSimulatorWorker;
-      if (!combatWorkerScriptPromise) {
+      const simUrls = resolveCombatSimUrls(getInitClientData());
+      if (combatSimulatorWorker && combatWorkerScriptChannel === simUrls.channel) return combatSimulatorWorker;
+      if (combatSimulatorWorker && combatWorkerScriptChannel !== simUrls.channel) {
+        resetCombatSimulatorWorker(new Error("Combat simulator channel switched"));
+        combatWorkerScriptPromise = null;
+      }
+      if (!combatWorkerScriptPromise || combatWorkerScriptChannel !== simUrls.channel) {
+        combatWorkerScriptChannel = simUrls.channel;
         combatWorkerScriptPromise = Promise.all([
-          fetchCombatWorkerChunkText(COMBAT_SIM_VENDOR_CHUNK_URL),
-          fetchCombatWorkerChunkText(COMBAT_SIM_WORKER_CHUNK_URL)
+          fetchCombatWorkerChunkText(simUrls.vendorUrl),
+          fetchCombatWorkerChunkText(simUrls.workerUrl)
         ]).then(([vendor, worker2]) => buildCombatSimulatorWorkerSource(vendor, worker2));
       }
       const workerSource = await combatWorkerScriptPromise;
@@ -8693,7 +8793,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         return d >= 0 ? d * 5e-3 : d * 0.01;
       };
       const levelBonus = levelBonusOf(effLevel);
-      const successChance = clamp01(0.8 * (1 + levelBonus + successBonus));
+      const successChance = computeSkillingSuccessChance(effLevel, roomLevel, successBonus, BASE_SKILLING_SUCCESS_RATE);
       const doubleChance = clamp01(crateDoubleProgressBonus + gatheringBonus);
       const baseSec = isEnh ? BASE_ENHANCING_ACTION_SECONDS : BASE_ACTION_SECONDS;
       const actionSeconds = baseSec / Math.max(0.05, 1 + actionSpeedBonus);
@@ -8709,9 +8809,9 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
       const runStats = (att, sc, dc, pps = progressPerSuccess) => isEnh ? computeEnhancingClearStats({ attempts: att, successChance: sc, doubleChance: dc, targetLevel: targetEnhLevel, startLevel: 0 }) : computeNonEnhancingClearStats({ attempts: att, successChance: sc, doubleChance: dc, progressPerSuccess: pps, targetProgress });
       const clearStats = runStats(attempts, successChance, doubleChance);
       const chanceOf = (st) => clamp01(finiteNumber(st?.clearChance));
-      const nextLvlSucc = clamp01(0.8 * (1 + levelBonusOf(effLevel + 1) + successBonus));
+      const nextLvlSucc = computeSkillingSuccessChance(effLevel + 1, roomLevel, successBonus, BASE_SKILLING_SUCCESS_RATE);
       const nextLvlPps = isEnh ? null : nonNegInt((effLevel + 1) * (1 + efficiencyBonus), 0);
-      const nextUpgSucc = clamp01(0.8 * (1 + levelBonus + successBonus + 5e-3));
+      const nextUpgSucc = computeSkillingSuccessChance(effLevel, roomLevel, successBonus + 5e-3, BASE_SKILLING_SUCCESS_RATE);
       const nextUpgDbl = clamp01(doubleChance + 0.01);
       const succUpgLv = getLabyrinthUpgradeLevel(upgLevels, "/labyrinth_upgrades/skilling_success");
       const dblUpgLv = getLabyrinthUpgradeLevel(upgLevels, "/labyrinth_upgrades/skilling_double_progress");
@@ -9138,6 +9238,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
       pushBuff("/buff_types/efficiency", finiteNumber(totals[`${skillId}Efficiency`]) + finiteNumber(totals.skillingEfficiency), false);
       pushBuff("/buff_types/gathering", totals.gatheringQuantity, false);
       pushBuff(`/buff_types/${skillId}_success`, totals[`${skillId}Success`], true);
+      pushBuff("/buff_types/success_rate", extractEquipmentChallengeSuccess(totals, skillId), true);
       pushBuff("/buff_types/wisdom", finiteNumber(totals.wisdom) + finiteNumber(totals.skillingExperience) + finiteNumber(totals[`${skillId}Experience`]), true);
       return {
         metrics: getSkillingBuffMetrics(skillId, buffs),
@@ -12776,27 +12877,68 @@ ${PANEL_SEL} [class*="MarketplacePanel_listingCount__"]{margin-right:auto!import
   function computeDrinkConcentrationScale(clientData, characterItems, loadout) {
     const itemDetailMap = clientData?.itemDetailMap || {};
     const multTable = clientData?.enhancementLevelTotalBonusMultiplierTable || [];
-    const statOf = (hrid, enh) => {
+    const beltPowerOf = (hrid, enh) => {
       const eq = itemDetailMap[hrid]?.equipmentDetail;
-      return eq ? (eq.noncombatStats?.drinkConcentration || 0) + (eq.noncombatEnhancementBonuses?.drinkConcentration || 0) * (multTable[enh] || 0) : 0;
+      if (!eq) return 0;
+      const mult = multTable[enh] || 0;
+      return (typeof eq.combatStats?.talismanPower === "number" ? eq.combatStats.talismanPower : 0) + (typeof eq.combatEnhancementBonuses?.talismanPower === "number" ? eq.combatEnhancementBonuses.talismanPower * mult : 0) + (typeof eq.noncombatStats?.talismanPower === "number" ? eq.noncombatStats.talismanPower : 0) + (typeof eq.noncombatEnhancementBonuses?.talismanPower === "number" ? eq.noncombatEnhancementBonuses.talismanPower * mult : 0);
     };
+    const statOf = (hrid, enh) => {
+      const detail = itemDetailMap[hrid];
+      const eq = detail?.equipmentDetail;
+      const td = detail?.talismanDetail;
+      const mult = multTable[enh] || 0;
+      let dc = 0;
+      if (eq?.noncombatStats || eq?.noncombatEnhancementBonuses) {
+        dc += (eq.noncombatStats?.drinkConcentration || 0) + (eq.noncombatEnhancementBonuses?.drinkConcentration || 0) * mult;
+      } else if (td?.noncombatStats || td?.noncombatEnhancementBonuses) {
+        dc += (td.noncombatStats?.drinkConcentration || 0) + (td.noncombatEnhancementBonuses?.drinkConcentration || 0) * mult;
+      }
+      const buffs = Array.isArray(td?.buffs) ? td.buffs : Array.isArray(eq?.buffs) ? eq.buffs : null;
+      if (buffs) {
+        for (const b of buffs) {
+          if (b?.typeHrid === "/buff_types/drink_concentration") dc += (Number(b.flatBoost) || 0) + (Number(b.ratioBoost) || 0);
+        }
+      }
+      return dc;
+    };
+    const isTalismanItem = (hrid, loc) => itemDetailMap[hrid]?.equipmentDetail?.type === "/equipment_types/talisman" || Boolean(itemDetailMap[hrid]?.talismanDetail) || typeof loc === "string" && loc.includes("talisman");
     let conc = 0;
+    let beltPower = 0;
     if (loadout?.wearableMap && typeof loadout.wearableMap === "object") {
       let hasItem = false;
+      const wearableTalismans = [];
       for (const raw of Object.values(loadout.wearableMap)) {
         const p = parseItemHash(raw);
+        if (!p) continue;
+        hasItem = true;
+        beltPower += beltPowerOf(p.itemHrid, p.enhancementLevel);
+        if (isTalismanItem(p.itemHrid)) wearableTalismans.push(p);
+        else conc += statOf(p.itemHrid, p.enhancementLevel);
+      }
+      const extraRaw = loadout.talismanMap && typeof loadout.talismanMap === "object" ? Object.values(loadout.talismanMap) : loadout.talismanItemHashMap && typeof loadout.talismanItemHashMap === "object" ? Object.values(loadout.talismanItemHashMap) : Array.isArray(loadout.talismans) ? loadout.talismans : Array.isArray(loadout.talismanItemHrids) ? loadout.talismanItemHrids : [];
+      const talScale2 = 1 + Math.max(0, beltPower);
+      for (const t of wearableTalismans) conc += statOf(t.itemHrid, t.enhancementLevel) * talScale2;
+      for (const raw of extraRaw) {
+        const p = typeof raw === "string" ? parseItemHash(raw) : raw && typeof raw === "object" && typeof raw.itemHash === "string" ? parseItemHash(raw.itemHash) : raw && typeof raw === "object" && typeof raw.itemHrid === "string" ? { itemHrid: raw.itemHrid, enhancementLevel: Math.max(0, Math.floor(Number(raw.enhancementLevel) || 0)) } : null;
         if (p) {
           hasItem = true;
-          conc += statOf(p.itemHrid, p.enhancementLevel);
+          conc += statOf(p.itemHrid, p.enhancementLevel) * talScale2;
         }
       }
       if (hasItem) return 1 + Math.max(0, conc);
     }
+    const equippedTalismans = [];
     for (const it of characterItems) {
       if (it?.itemHrid && it.itemLocationHrid && it.itemLocationHrid !== "/item_locations/inventory") {
-        conc += statOf(it.itemHrid, it.enhancementLevel || 0);
+        const enh = it.enhancementLevel || 0;
+        beltPower += beltPowerOf(it.itemHrid, enh);
+        if (isTalismanItem(it.itemHrid, it.itemLocationHrid)) equippedTalismans.push({ itemHrid: it.itemHrid, enhancementLevel: enh });
+        else conc += statOf(it.itemHrid, enh);
       }
     }
+    const talScale = 1 + Math.max(0, beltPower);
+    for (const t of equippedTalismans) conc += statOf(t.itemHrid, t.enhancementLevel) * talScale;
     return 1 + Math.max(0, conc);
   }
   function resolveActionDrinks(actionType, loadout, drinkSlotsMap) {
@@ -12942,53 +13084,184 @@ ${PANEL_SEL} [class*="MarketplacePanel_listingCount__"]{margin-right:auto!import
     remainingActions: 0,
     totalSec: 0,
     isInfinite: false,
-    materialLimited: false
+    materialLimited: false,
+    baseExperience: 0,
+    actionExperience: 0,
+    experienceMultiplier: 1,
+    xpPerAction: 0,
+    xpPerHour: 0,
+    processingChance: 0
   };
+  function computeExperienceMultiplier(baseExperience, actionExperience) {
+    const base = Number.isFinite(baseExperience) ? Math.max(0, baseExperience) : 0;
+    const actionExp = Number.isFinite(actionExperience) ? Math.max(0, actionExperience) : 0;
+    return (1 + base) * (1 + actionExp);
+  }
+  function readBuffValueFromItem(clientData, itemHrid, buffTypeHrid) {
+    if (!clientData || !itemHrid || !buffTypeHrid) return 0;
+    const detail = clientData?.itemDetailMap?.[itemHrid];
+    if (!detail) return 0;
+    const buffLists = [
+      detail.consumableDetail?.buffs,
+      detail.equipmentDetail?.buffs,
+      detail.talismanDetail?.buffs,
+      detail.buffs
+    ];
+    let total = 0;
+    for (const list of buffLists) {
+      if (!Array.isArray(list)) continue;
+      for (let i = 0; i < list.length; i++) {
+        const b = list[i];
+        if (b?.typeHrid !== buffTypeHrid) continue;
+        total += (typeof b.flatBoost === "number" ? b.flatBoost : 0) + (typeof b.ratioBoost === "number" ? b.ratioBoost : 0);
+      }
+    }
+    return total;
+  }
   function getItemLevelFromHash(itemHash, characterItems, itemDetailMap) {
     if (typeof itemHash !== "string" || !itemHash) return null;
     const hrid = characterItems.find((it) => it?.hash === itemHash && it.itemHrid)?.itemHrid || parseItemHash(itemHash)?.itemHrid;
     const lvl = hrid ? itemDetailMap[hrid]?.itemLevel : void 0;
     return typeof lvl === "number" ? lvl : null;
   }
-  function accumulateBuffList(buffs, skillLevelBuffHrid, acc, scale = 1) {
+  function accumulateBuffList(buffs, skillLevelBuffHrid, acc, scale = 1, skillExpBuffHrid = "", extraOut) {
     if (!Array.isArray(buffs)) return;
     for (let i = 0; i < buffs.length; i++) {
       const b = buffs[i];
       if (!b?.typeHrid) continue;
       const flat = (typeof b.flatBoost === "number" ? b.flatBoost : 0) * scale;
       const ratio = (typeof b.ratioBoost === "number" ? b.ratioBoost : 0) * scale;
-      if (b.typeHrid === "/buff_types/action_speed") acc.actionSpeed += flat + ratio;
-      else if (b.typeHrid === "/buff_types/efficiency") acc.efficiency += flat + ratio;
+      const amt = flat + ratio;
+      if (b.typeHrid === "/buff_types/action_speed") acc.actionSpeed += amt;
+      else if (b.typeHrid === "/buff_types/efficiency") acc.efficiency += amt;
       else if (b.typeHrid === "/buff_types/action_level") acc.actionLevelFlat += flat;
       else if (skillLevelBuffHrid && b.typeHrid === skillLevelBuffHrid) {
         acc.skillLevelFlat += flat;
         acc.skillLevelRatio += ratio;
+      } else if (b.typeHrid === "/buff_types/action_experience") {
+        acc.actionExperience += amt;
+      } else if (b.typeHrid === "/buff_types/wisdom" || b.typeHrid === "/buff_types/experience" || b.typeHrid === "/buff_types/skilling_experience" || skillExpBuffHrid && b.typeHrid === skillExpBuffHrid) {
+        acc.baseExperience += amt;
+      } else if (b.typeHrid === "/buff_types/processing") {
+        acc.processing += amt;
+      } else if (extraOut && b.typeHrid === "/buff_types/drink_concentration") {
+        extraOut.drinkConc += amt;
+      } else if (extraOut && b.typeHrid === "/buff_types/task_action_speed") {
+        extraOut.taskSpeed += amt;
       }
     }
+  }
+  function resolveTalismanEntry(raw) {
+    if (typeof raw === "string") return parseItemHash(raw);
+    if (!raw || typeof raw !== "object") return null;
+    const obj = raw;
+    if (typeof obj.itemHash === "string") return parseItemHash(obj.itemHash);
+    if (typeof obj.hash === "string") return parseItemHash(obj.hash);
+    if (typeof obj.itemHrid === "string" && obj.itemHrid.startsWith("/items/")) {
+      const enh = Number(obj.enhancementLevel);
+      return { itemHrid: obj.itemHrid, enhancementLevel: Number.isFinite(enh) && enh >= 0 ? Math.floor(enh) : 0 };
+    }
+    return null;
+  }
+  function extractBeltTalismanPower(loadout, itemDetailMap, multTable) {
+    if (!loadout?.wearableMap || typeof loadout.wearableMap !== "object") return 0;
+    let power = 0;
+    for (const raw of Object.values(loadout.wearableMap)) {
+      const parsed = parseItemHash(raw);
+      const eq = parsed ? itemDetailMap[parsed.itemHrid]?.equipmentDetail : null;
+      if (!parsed || !eq) continue;
+      const mult = multTable[parsed.enhancementLevel] || 0;
+      const combatBase = typeof eq.combatStats?.talismanPower === "number" ? eq.combatStats.talismanPower : 0;
+      const combatEnh = typeof eq.combatEnhancementBonuses?.talismanPower === "number" ? eq.combatEnhancementBonuses.talismanPower : 0;
+      const noncombatBase = typeof eq.noncombatStats?.talismanPower === "number" ? eq.noncombatStats.talismanPower : 0;
+      const noncombatEnh = typeof eq.noncombatEnhancementBonuses?.talismanPower === "number" ? eq.noncombatEnhancementBonuses.talismanPower : 0;
+      power += combatBase + combatEnh * mult + noncombatBase + noncombatEnh * mult;
+    }
+    return Math.max(0, power);
+  }
+  function applyNoncombatStats(stats, enh, mult, skillPart, acc, extra, scale = 1) {
+    const s = stats || {};
+    const e = enh || {};
+    const stat = (k) => ((typeof s[k] === "number" ? s[k] : 0) + (typeof e[k] === "number" ? e[k] * mult : 0)) * scale;
+    acc.actionSpeed += stat(`${skillPart}Speed`) + stat("skillingSpeed");
+    acc.efficiency += stat(`${skillPart}Efficiency`) + stat("skillingEfficiency");
+    acc.skillLevelFlat += stat(`${skillPart}Level`) + stat("skillingLevel");
+    acc.baseExperience += stat("wisdom") + stat("skillingExperience") + stat(`${skillPart}Experience`);
+    acc.actionExperience += stat("actionExperience") + stat(`${skillPart}ActionExperience`);
+    acc.processing += stat("processing");
+    extra.taskSpeed += stat("taskSpeed");
+    extra.drinkConc += stat("drinkConcentration");
+  }
+  function collectLoadoutTalismans(loadout) {
+    const out = [];
+    if (!loadout || typeof loadout !== "object") return out;
+    const sources = [];
+    if (loadout.talismanMap && typeof loadout.talismanMap === "object") {
+      sources.push(...Object.values(loadout.talismanMap));
+    } else if (loadout.talismanItemHashMap && typeof loadout.talismanItemHashMap === "object") {
+      sources.push(...Object.values(loadout.talismanItemHashMap));
+    } else if (Array.isArray(loadout.talismans)) {
+      sources.push(...loadout.talismans);
+    } else if (Array.isArray(loadout.talismanItemHrids)) {
+      sources.push(...loadout.talismanItemHrids);
+    }
+    for (const raw of sources) {
+      const parsed = resolveTalismanEntry(raw);
+      if (parsed) out.push(parsed);
+    }
+    return out;
   }
   function collectLoadoutBonuses(loadout, actionType, skillPart, skillLevelBuffHrid, clientData, drinkSlotsMap, acc) {
     const itemDetailMap = clientData?.itemDetailMap || {};
     const multTable = clientData?.enhancementLevelTotalBonusMultiplierTable || [];
-    let drinkConc = 0, taskSpeed = 0;
+    const skillExpBuffHrid = skillPart ? `/buff_types/${skillPart}_experience` : "";
+    const extra = { drinkConc: 0, taskSpeed: 0 };
+    const wearableTalismans = [];
     if (loadout?.wearableMap && typeof loadout.wearableMap === "object") {
       for (const raw of Object.values(loadout.wearableMap)) {
         const parsed = parseItemHash(raw);
-        const eq = parsed ? itemDetailMap[parsed.itemHrid]?.equipmentDetail : null;
+        const itemDetail = parsed ? itemDetailMap[parsed.itemHrid] : null;
+        const eq = itemDetail?.equipmentDetail;
         if (!parsed || !eq) continue;
-        const stats = eq.noncombatStats || {}, enh = eq.noncombatEnhancementBonuses || {}, mult = multTable[parsed.enhancementLevel] || 0;
-        const stat = (k) => (typeof stats[k] === "number" ? stats[k] : 0) + (typeof enh[k] === "number" ? enh[k] * mult : 0);
-        acc.actionSpeed += stat(`${skillPart}Speed`) + stat("skillingSpeed");
-        acc.efficiency += stat(`${skillPart}Efficiency`) + stat("skillingEfficiency");
-        acc.skillLevelFlat += stat(`${skillPart}Level`);
-        taskSpeed += stat("taskSpeed");
-        drinkConc += stat("drinkConcentration");
+        if (eq.type === "/equipment_types/talisman") {
+          wearableTalismans.push(parsed);
+          continue;
+        }
+        const mult = multTable[parsed.enhancementLevel] || 0;
+        applyNoncombatStats(eq.noncombatStats, eq.noncombatEnhancementBonuses, mult, skillPart, acc, extra, 1);
+        if (Array.isArray(eq.buffs)) {
+          accumulateBuffList(eq.buffs, skillLevelBuffHrid, acc, 1, skillExpBuffHrid, extra);
+        }
       }
     }
-    const teaScale = 1 + Math.max(0, drinkConc);
-    for (const hrid of resolveActionDrinks(actionType, loadout, drinkSlotsMap)) {
-      accumulateBuffList(itemDetailMap[hrid]?.consumableDetail?.buffs, skillLevelBuffHrid, acc, teaScale);
+    const beltTalismanPower = extractBeltTalismanPower(loadout, itemDetailMap, multTable);
+    const talismanScale = 1 + beltTalismanPower;
+    const talismans = [...wearableTalismans, ...collectLoadoutTalismans(loadout)];
+    for (const tal of talismans) {
+      const itemDetail = itemDetailMap[tal.itemHrid];
+      if (!itemDetail) continue;
+      const eq = itemDetail.equipmentDetail;
+      const td = itemDetail.talismanDetail;
+      const mult = multTable[tal.enhancementLevel] || 0;
+      if (eq?.noncombatStats || eq?.noncombatEnhancementBonuses) {
+        applyNoncombatStats(eq.noncombatStats, eq.noncombatEnhancementBonuses, mult, skillPart, acc, extra, talismanScale);
+      } else if (td?.noncombatStats || td?.noncombatEnhancementBonuses) {
+        applyNoncombatStats(td.noncombatStats, td.noncombatEnhancementBonuses, mult, skillPart, acc, extra, talismanScale);
+      }
+      if (Array.isArray(td?.actionTypeBuffsMap?.[actionType])) {
+        accumulateBuffList(td.actionTypeBuffsMap[actionType], skillLevelBuffHrid, acc, talismanScale, skillExpBuffHrid, extra);
+      }
+      if (Array.isArray(td?.buffs)) {
+        accumulateBuffList(td.buffs, skillLevelBuffHrid, acc, talismanScale, skillExpBuffHrid, extra);
+      } else if (Array.isArray(eq?.buffs)) {
+        accumulateBuffList(eq.buffs, skillLevelBuffHrid, acc, talismanScale, skillExpBuffHrid, extra);
+      }
     }
-    return taskSpeed;
+    const teaScale = 1 + Math.max(0, extra.drinkConc);
+    for (const hrid of resolveActionDrinks(actionType, loadout, drinkSlotsMap)) {
+      accumulateBuffList(itemDetailMap[hrid]?.consumableDetail?.buffs, skillLevelBuffHrid, acc, teaScale, skillExpBuffHrid, extra);
+    }
+    return extra.taskSpeed;
   }
   function estimateActionTiming(input) {
     const { action, actionIndex, currentActionLoadoutId, clientData, buffSources, characterSkills, characterItems, characterQuests, characterLoadouts, drinkSlotsMap, nowMs = Date.now(), materialLimit = null } = input;
@@ -13004,9 +13277,19 @@ ${PANEL_SEL} [class*="MarketplacePanel_listingCount__"]{margin-right:auto!import
     else if (!reqSkillHrid && actionFunc === "/action_functions/enhancing") reqSkillHrid = "/skills/enhancing";
     const reqSkillPart = reqSkillHrid.split("/").pop() || skillPart;
     const skillLevelBuffHrid = reqSkillPart ? `/buff_types/${reqSkillPart}_level` : "";
-    const acc = { actionSpeed: 0, efficiency: 0, actionLevelFlat: 0, skillLevelFlat: 0, skillLevelRatio: 0 };
+    const skillExpBuffHrid = reqSkillPart ? `/buff_types/${reqSkillPart}_experience` : "";
+    const acc = {
+      actionSpeed: 0,
+      efficiency: 0,
+      actionLevelFlat: 0,
+      skillLevelFlat: 0,
+      skillLevelRatio: 0,
+      baseExperience: 0,
+      actionExperience: 0,
+      processing: 0
+    };
     for (const src of [buffSources.mooPass, buffSources.community, buffSources.house, buffSources.guild, buffSources.achievement, buffSources.personal]) {
-      accumulateBuffList(src?.[actionType], skillLevelBuffHrid, acc);
+      accumulateBuffList(src?.[actionType], skillLevelBuffHrid, acc, 1, skillExpBuffHrid);
     }
     const ldId = action?.characterLoadoutID;
     const switchedLoadout = actionIndex > 0 && typeof ldId === "number" && ldId > 0 && ldId !== currentActionLoadoutId ? characterLoadouts?.[ldId] || null : null;
@@ -13018,8 +13301,8 @@ ${PANEL_SEL} [class*="MarketplacePanel_listingCount__"]{margin-right:auto!import
       const ldTaskSpeed = collectLoadoutBonuses(switchedLoadout, actionType, skillPart, skillLevelBuffHrid, clientData, drinkSlotsMap, acc);
       if (onTask) taskActionSpeed = ldTaskSpeed;
     } else {
-      accumulateBuffList(buffSources.equipment?.[actionType], skillLevelBuffHrid, acc);
-      accumulateBuffList(buffSources.consumable?.[actionType], skillLevelBuffHrid, acc);
+      accumulateBuffList(buffSources.equipment?.[actionType], skillLevelBuffHrid, acc, 1, skillExpBuffHrid);
+      accumulateBuffList(buffSources.consumable?.[actionType], skillLevelBuffHrid, acc, 1, skillExpBuffHrid);
       if (onTask && Array.isArray(buffSources.equipmentTaskActionBuffs)) {
         for (const b of buffSources.equipmentTaskActionBuffs) {
           if (b?.typeHrid === "/buff_types/task_action_speed") taskActionSpeed += (b.flatBoost || 0) + (b.ratioBoost || 0);
@@ -13052,6 +13335,13 @@ ${PANEL_SEL} [class*="MarketplacePanel_listingCount__"]{margin-right:auto!import
       const startMs = new Date(action.startTime).getTime();
       if (Number.isFinite(startMs)) elapsedFraction = Math.min(perAttemptSec * 0.99, Math.max(0, (nowMs - startMs) / 1e3) % perAttemptSec);
     }
+    const baseExperience = Math.max(0, acc.baseExperience);
+    const actionExperience = Math.max(0, acc.actionExperience);
+    const experienceMultiplier = computeExperienceMultiplier(baseExperience, actionExperience);
+    const rawXp = Number(detail.experienceGain?.value) || 0;
+    const xpPerAction = rawXp > 0 ? rawXp * experienceMultiplier : 0;
+    const xpPerHour = effectiveSecPerCount > 0 && xpPerAction > 0 ? xpPerAction * 3600 / effectiveSecPerCount : 0;
+    const processingChance = Math.max(0, Math.min(1, acc.processing));
     return {
       perAttemptSec,
       effectiveSecPerCount,
@@ -13061,7 +13351,13 @@ ${PANEL_SEL} [class*="MarketplacePanel_listingCount__"]{margin-right:auto!import
       remainingActions,
       totalSec: bounded ? Math.max(0, remainingActions * effectiveSecPerCount - elapsedFraction) : 0,
       isInfinite: !bounded,
-      materialLimited: matLimit !== null
+      materialLimited: matLimit !== null,
+      baseExperience,
+      actionExperience,
+      experienceMultiplier,
+      xpPerAction,
+      xpPerHour,
+      processingChance
     };
   }
 
@@ -13090,6 +13386,10 @@ ${PANEL_SEL} [class*="MarketplacePanel_listingCount__"]{margin-right:auto!import
     if (est.taskActionSpeed > 0) parts.push(`${t("任务加速", "Task Spd")}: +${(est.taskActionSpeed * 100).toFixed(1)}%`);
     if (est.efficiency > 0) {
       parts.push(`${t("效率", "Efficiency")}: +${(est.efficiency * 100).toFixed(1)}%`, `${t("等效", "Eff")}: ${est.effectiveSecPerCount.toFixed(2)}s/${t("次", "act")}`);
+    }
+    if (est.xpPerHour > 0) {
+      const xpFmt = est.xpPerHour >= 1e6 ? `${(est.xpPerHour / 1e6).toFixed(2)}M` : est.xpPerHour >= 1e3 ? `${(est.xpPerHour / 1e3).toFixed(1)}K` : String(Math.round(est.xpPerHour));
+      parts.push(`${t("经验/时", "XP/h")}: ${xpFmt}`);
     }
     if (est.materialLimited && limit && !limit.isInfinite) {
       const name = limit.bottleneckHrid ? ctx.i18n.getItemName(limit.bottleneckHrid) : "";
@@ -13520,6 +13820,7 @@ ${PANEL_SEL} [class*="MarketplacePanel_listingCount__"]{margin-right:auto!import
       "crimson_cheese",
       "rainbow_cheese",
       "holy_cheese",
+      "eternal_cheese",
       "lumber",
       "birch_lumber",
       "cedar_lumber",
@@ -13527,16 +13828,19 @@ ${PANEL_SEL} [class*="MarketplacePanel_listingCount__"]{margin-right:auto!import
       "ginkgo_lumber",
       "redwood_lumber",
       "arcane_lumber",
+      "ancient_lumber",
       "cotton_fabric",
       "linen_fabric",
       "bamboo_fabric",
       "silk_fabric",
       "radiant_fabric",
+      "ethereal_fabric",
       "rough_leather",
       "reptile_leather",
       "gobo_leather",
       "beast_leather",
-      "umbral_leather"
+      "umbral_leather",
+      "dragon_leather"
     ].map((s) => `/items/${s}`)
   );
   function formatNum(num) {
@@ -13565,6 +13869,8 @@ ${PANEL_SEL} [class*="MarketplacePanel_listingCount__"]{margin-right:auto!import
     let tabAbort = null;
     let targets = /* @__PURE__ */ new Map(), catEnabled = /* @__PURE__ */ new Map();
     let tabButton = null, tabPanel = null, listHost = null;
+    let houseSelectEl = null, houseLvEl = null;
+    let cachedRecipeClient = null, cachedRecipeByOutput = /* @__PURE__ */ new Map();
     let renderTimer = null, lastCharId = null;
     let pendingPrefill = null;
     const getCharScope = () => String(ctx?.gameData.getCharacterId() ?? "default");
@@ -13595,13 +13901,46 @@ ${PANEL_SEL} [class*="MarketplacePanel_listingCount__"]{margin-right:auto!import
       return ctx?.gameData.getClientData()?.itemDetailMap?.[hrid]?.categoryHrid || "/item_categories/materials";
     };
     const getDrinkConcentration = () => {
-      const cd = ctx?.gameData.getClientData(), gp = cd?.itemDetailMap?.["/items/guzzling_pouch"]?.equipmentDetail;
-      const mult = cd?.enhancementLevelTotalBonusMultiplierTable || [];
+      const cd = ctx?.gameData.getClientData();
+      if (!cd) return 1;
+      const items = ctx?.gameData.getCharacterItems() || [];
+      const equippedConc = computeDrinkConcentrationScale(cd, items, null);
+      if (equippedConc > 1) return equippedConc;
+      const gp = cd.itemDetailMap?.["/items/guzzling_pouch"]?.equipmentDetail;
+      const mult = cd.enhancementLevelTotalBonusMultiplierTable || [];
       let bestEnh = -1;
-      for (const item of ctx?.gameData.getCharacterItems() || []) {
+      for (const item of items) {
         if (item?.itemHrid === "/items/guzzling_pouch") bestEnh = Math.max(bestEnh, item.enhancementLevel || 0);
       }
       return bestEnh < 0 || !gp ? 1 : 1 + (gp.noncombatStats?.drinkConcentration || 0) + (gp.noncombatEnhancementBonuses?.drinkConcentration || 0) * (mult[bestEnh] || 0);
+    };
+    const getProductionActionByOutput = (cd, itemHrid) => {
+      if (cachedRecipeClient !== cd) {
+        cachedRecipeClient = cd;
+        cachedRecipeByOutput = /* @__PURE__ */ new Map();
+        for (const act of Object.values(cd?.actionDetailMap || {})) {
+          if (!act || act.function !== "/action_functions/production" || !Array.isArray(act.outputItems)) continue;
+          const actType = typeof act.type === "string" ? act.type.split("/").pop() || "" : "";
+          for (const out of act.outputItems) {
+            if (typeof out?.itemHrid === "string" && out.itemHrid && !cachedRecipeByOutput.has(out.itemHrid)) {
+              cachedRecipeByOutput.set(out.itemHrid, { actType, action: act });
+            }
+          }
+        }
+      }
+      return cachedRecipeByOutput.get(itemHrid) || null;
+    };
+    const getHouseMaxLevel = (cd, roomHrid) => {
+      const rooms = roomHrid ? [cd?.houseRoomDetailMap?.[roomHrid]] : Object.values(cd?.houseRoomDetailMap || {});
+      let maxLv = 8;
+      for (const r of rooms) {
+        if (!r?.upgradeCostsMap || typeof r.upgradeCostsMap !== "object") continue;
+        for (const k of Object.keys(r.upgradeCostsMap)) {
+          const n = Number(k);
+          if (Number.isFinite(n) && n > maxLv) maxLv = Math.floor(n);
+        }
+      }
+      return maxLv;
     };
     const tryGetRecipe = (itemHrid) => {
       const cd = ctx?.gameData.getClientData();
@@ -13611,19 +13950,33 @@ ${PANEL_SEL} [class*="MarketplacePanel_listingCount__"]{margin-right:auto!import
       if (shop?.category === "/shop_categories/dungeon" && Array.isArray(shop.costs)) {
         return { inputs: shop.costs.map((c) => ({ itemHrid: c.itemHrid, count: c.count })), outputCount: 1 };
       }
-      const drinkSlots = ctx.gameData.getActionTypeDrinkSlots(), conc = getDrinkConcentration();
+      let matchedActType = "", act = null;
       for (const actType of ["cheesesmithing", "crafting", "tailoring", "cooking", "brewing"]) {
-        const act = cd.actionDetailMap?.[`/actions/${actType}/${slug}`];
-        if (!act) continue;
-        const drinks = drinkSlots.get(`/action_types/${actType}`) || [];
-        const artisan = drinks.some((d) => d?.itemHrid === "/items/artisan_tea") ? 0.1 * conc : 0;
-        const gourmet = drinks.some((d) => d?.itemHrid === "/items/gourmet_tea") && (actType === "cooking" || actType === "brewing") ? 0.12 * conc : 0;
-        const inputs = (act.inputItems || []).map((i) => ({ itemHrid: i.itemHrid, count: i.count * (1 - artisan) }));
-        if (act.upgradeItemHrid) inputs.push({ itemHrid: act.upgradeItemHrid, count: 1 });
-        const out = (act.outputItems || []).find((o) => o.itemHrid === itemHrid);
-        return { inputs, outputCount: (out?.count || 1) * (1 + gourmet) };
+        const candidate = cd.actionDetailMap?.[`/actions/${actType}/${slug}`];
+        if (candidate) {
+          matchedActType = actType;
+          act = candidate;
+          break;
+        }
       }
-      return null;
+      if (!act) {
+        const fallback = getProductionActionByOutput(cd, itemHrid);
+        if (fallback) {
+          matchedActType = fallback.actType;
+          act = fallback.action;
+        }
+      }
+      if (!act) return null;
+      const drinkSlots = ctx.gameData.getActionTypeDrinkSlots(), conc = getDrinkConcentration();
+      const drinks = drinkSlots.get(`/action_types/${matchedActType}`) || [];
+      const artisanRate = readBuffValueFromItem(cd, "/items/artisan_tea", "/buff_types/artisan") || 0.1;
+      const gourmetRate = readBuffValueFromItem(cd, "/items/gourmet_tea", "/buff_types/gourmet") || 0.12;
+      const artisan = drinks.some((d) => d?.itemHrid === "/items/artisan_tea") ? artisanRate * conc : 0;
+      const gourmet = drinks.some((d) => d?.itemHrid === "/items/gourmet_tea") && (matchedActType === "cooking" || matchedActType === "brewing") ? gourmetRate * conc : 0;
+      const inputs = (act.inputItems || []).map((i) => ({ itemHrid: i.itemHrid, count: i.count * (1 - artisan) }));
+      if (act.upgradeItemHrid) inputs.push({ itemHrid: act.upgradeItemHrid, count: 1 });
+      const out = (act.outputItems || []).find((o) => o.itemHrid === itemHrid);
+      return { inputs, outputCount: (out?.count || 1) * (1 + gourmet) };
     };
     const computeRequiredMap = (inventoryPool) => {
       const result = /* @__PURE__ */ new Map(), queue = /* @__PURE__ */ new Map();
@@ -13639,7 +13992,8 @@ ${PANEL_SEL} [class*="MarketplacePanel_listingCount__"]{margin-right:auto!import
         if (target.itemHrid.startsWith("/house_rooms/")) {
           const curLv = houseRooms.get(target.itemHrid)?.level || 0;
           const costsMap = cd?.houseRoomDetailMap?.[target.itemHrid]?.upgradeCostsMap;
-          for (let lv = curLv + 1; costsMap && lv <= target.count && lv <= 8; lv++) {
+          const maxLv = getHouseMaxLevel(cd, target.itemHrid);
+          for (let lv = curLv + 1; costsMap && lv <= target.count && lv <= maxLv; lv++) {
             for (const c of Array.isArray(costsMap[lv]) ? costsMap[lv] : []) queue.set(c.itemHrid, (queue.get(c.itemHrid) || 0) + c.count);
           }
         } else if (target.count < 0) {
@@ -13767,8 +14121,9 @@ ${PANEL_SEL} [class*="MarketplacePanel_listingCount__"]{margin-right:auto!import
       const rightEl = listHost.querySelector(".mwi-lite-calc-right");
       if (!leftEl || !rightEl) return;
       const buyTitle = escapeHtml(t("双击前往市场购买缺口", "Dbl-click to buy shortage in Market"));
+      const orderedCats = [...ITEM_CATEGORIES, ...Array.from(catRows.keys()).filter((c) => !ITEM_CATEGORIES.includes(c))];
       const leftHtml = [];
-      for (const cat of ITEM_CATEGORIES) {
+      for (const cat of orderedCats) {
         const list = catRows.get(cat);
         if (!list?.length) continue;
         list.sort((a, b) => sortIdx(a.itemHrid) - sortIdx(b.itemHrid));
@@ -13810,9 +14165,25 @@ ${PANEL_SEL} [class*="MarketplacePanel_listingCount__"]{margin-right:auto!import
         renderCalculatorContent();
       }, 180);
     };
+    const syncHouseSelectOptions = () => {
+      if (!ctx || !houseSelectEl) return;
+      const cd = ctx.gameData.getClientData();
+      const rooms = Object.values(cd?.houseRoomDetailMap || {}).sort((a, b) => (a.sortIndex ?? 99) - (b.sortIndex ?? 99));
+      if (!rooms.length) return;
+      const prevVal = houseSelectEl.value;
+      const sig = `${ctx.i18n.getLang()}|${rooms.map((r) => r.hrid).join(",")}`;
+      if (houseSelectEl.dataset.mwiHouseSig !== sig) {
+        houseSelectEl.dataset.mwiHouseSig = sig;
+        houseSelectEl.innerHTML = rooms.map((hr) => `<option value="${escapeHtml(hr.hrid)}">${escapeHtml(ctx.i18n.getHouseRoomName(hr.hrid))}</option>`).join("");
+        if (prevVal && rooms.some((r) => r.hrid === prevVal)) houseSelectEl.value = prevVal;
+      }
+      if (houseLvEl) houseLvEl.max = String(getHouseMaxLevel(cd, houseSelectEl.value || void 0));
+    };
     const buildCalculatorPanelDom = () => {
       const { t } = ctx.i18n;
-      const houseOpts = Object.values(ctx.gameData.getClientData()?.houseRoomDetailMap || {}).sort((a, b) => (a.sortIndex ?? 99) - (b.sortIndex ?? 99)).map((hr) => `<option value="${escapeHtml(hr.hrid)}">${escapeHtml(ctx.i18n.getHouseRoomName(hr.hrid))}</option>`).join("");
+      const cd = ctx.gameData.getClientData();
+      const maxLv = getHouseMaxLevel(cd);
+      const houseOpts = Object.values(cd?.houseRoomDetailMap || {}).sort((a, b) => (a.sortIndex ?? 99) - (b.sortIndex ?? 99)).map((hr) => `<option value="${escapeHtml(hr.hrid)}">${escapeHtml(ctx.i18n.getHouseRoomName(hr.hrid))}</option>`).join("");
       const root = createEl("div", {
         className: "mwi-px-panel mwi-lite-calc-root",
         "data-mwi-lite": "1",
@@ -13820,16 +14191,17 @@ ${PANEL_SEL} [class*="MarketplacePanel_listingCount__"]{margin-right:auto!import
         <div class="mwi-lite-calc-searchbox"><input type="text" class="mwi-px-input mwi-lite-calc-search" placeholder="${escapeHtml(t("搜索物品名称...", "Search item..."))}"/>
           <input type="text" class="mwi-px-input mwi-lite-calc-qty" value="1"/><button type="button" class="mwi-px-btn mwi-px-btn-green mwi-lite-calc-add" data-act="add-item">${escapeHtml(t("添加", "Add"))}</button>
           <button type="button" class="mwi-px-btn mwi-px-btn-red mwi-lite-calc-clear" data-act="clear-all">${escapeHtml(t("清空", "Clear"))}</button><div class="mwi-lite-calc-dropdown" style="display:none"></div></div>
-        <div class="mwi-lite-calc-housebox"><select class="mwi-px-input mwi-lite-calc-house">${houseOpts}</select><input type="number" min="1" max="8" value="1" class="mwi-px-input mwi-lite-calc-lv"/>
+        <div class="mwi-lite-calc-housebox"><select class="mwi-px-input mwi-lite-calc-house">${houseOpts}</select><input type="number" min="1" max="${maxLv}" value="1" class="mwi-px-input mwi-lite-calc-lv"/>
           <button type="button" class="mwi-px-btn mwi-px-btn-green mwi-lite-calc-add" data-act="add-house">${escapeHtml(t("房屋", "+Room"))}</button></div>
       </div><div class="mwi-lite-calc-columns"><div class="mwi-lite-calc-left"></div><div class="mwi-lite-calc-right"></div></div>`
       });
       const searchInput = root.querySelector(".mwi-lite-calc-search");
       const qtyInput = root.querySelector(".mwi-lite-calc-qty");
       const dropdown = root.querySelector(".mwi-lite-calc-dropdown");
-      const houseSelect = root.querySelector(".mwi-lite-calc-house");
-      const houseLv = root.querySelector(".mwi-lite-calc-lv");
+      const houseSelect = houseSelectEl = root.querySelector(".mwi-lite-calc-house");
+      const houseLv = houseLvEl = root.querySelector(".mwi-lite-calc-lv");
       listHost = root.querySelector(".mwi-lite-calc-columns");
+      syncHouseSelectOptions();
       const commitItem = () => {
         const hrid = ctx.i18n.getItemHridByName(searchInput.value.trim());
         if (!hrid) return;
@@ -13870,7 +14242,8 @@ ${PANEL_SEL} [class*="MarketplacePanel_listingCount__"]{margin-right:auto!import
           targets.clear();
           saveAndRender();
         } else if (act === "add-house" && houseSelect.value) {
-          targets.set(houseSelect.value, { itemHrid: houseSelect.value, count: Math.max(1, Math.min(8, parseInt(houseLv.value, 10) || 1)), needCalc: true });
+          const maxLv2 = getHouseMaxLevel(ctx.gameData.getClientData(), houseSelect.value);
+          targets.set(houseSelect.value, { itemHrid: houseSelect.value, count: Math.max(1, Math.min(maxLv2, parseInt(houseLv.value, 10) || 1)), needCalc: true });
           saveAndRender();
         } else if (act === "cat-clear" && el.dataset.cat) {
           e.preventDefault();
@@ -13924,7 +14297,7 @@ ${PANEL_SEL} [class*="MarketplacePanel_listingCount__"]{margin-right:auto!import
     const ensureTabInjected = (route) => {
       if (!ctx) return;
       if (lastTabMissTs > 0 && lastTabMissRoute === route && Date.now() - lastTabMissTs < 600) return;
-      const container = document.querySelector('[class^="CharacterManagement_tabsComponentContainer"]');
+      const container = document.querySelector('[class^="CharacterManagement_tabsComponentContainer"]') || document.querySelector('[class*="CharacterManagement_tabsComponentContainer"]');
       if (!container) {
         lastTabMissTs = Date.now();
         lastTabMissRoute = route;
@@ -13953,6 +14326,8 @@ ${PANEL_SEL} [class*="MarketplacePanel_listingCount__"]{margin-right:auto!import
       tabButton = gameButtons[gameButtons.length - 1].cloneNode(true);
       tabButton.id = TAB_BTN_ID;
       tabButton.setAttribute("data-mwi-lite", "1");
+      tabButton.classList.remove("Mui-selected");
+      tabButton.tabIndex = -1;
       (tabButton.children[0] || tabButton).textContent = ctx.i18n.t("MWI计算器", "Calculator");
       gameButtons[0].parentElement?.appendChild(tabButton);
       tabPanel = createEl("div", {
@@ -14010,12 +14385,20 @@ ${PANEL_SEL} [class*="MarketplacePanel_listingCount__"]{margin-right:auto!import
 .mwi-lite-calc-short-badge{background:#141f46;border:1px solid var(--mwi-px-gold,#fde047);color:var(--mwi-px-gold,#fde047);padding:1px 6px;font-weight:700}`
         );
         unsubs = [
+          ctx.gameData.on("client_data_ready", () => {
+            syncHouseSelectOptions();
+            scheduleRender();
+          }),
           ctx.gameData.on("character_initialized", () => {
             loadSaved();
+            syncHouseSelectOptions();
             scheduleRender();
           }),
           ctx.gameData.on("items_updated", scheduleRender),
-          ctx.gameData.on("house_rooms_updated", scheduleRender),
+          ctx.gameData.on("house_rooms_updated", () => {
+            syncHouseSelectOptions();
+            scheduleRender();
+          }),
           ctx.marketStore.onPriceUpdate(scheduleRender)
         ];
         return () => {
@@ -14036,6 +14419,10 @@ ${PANEL_SEL} [class*="MarketplacePanel_listingCount__"]{margin-right:auto!import
           tabButton = null;
           tabPanel = null;
           listHost = null;
+          houseSelectEl = null;
+          houseLvEl = null;
+          cachedRecipeClient = null;
+          cachedRecipeByOutput.clear();
           ctx = null;
         };
       },
