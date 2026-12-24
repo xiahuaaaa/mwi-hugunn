@@ -31,6 +31,10 @@ function formatTimingTooltip(ctx: KernelContext, est: ActionTimingEstimate, limi
   if (est.efficiency > 0) {
     parts.push(`${t("效率", "Efficiency")}: +${(est.efficiency * 100).toFixed(1)}%`, `${t("等效", "Eff")}: ${est.effectiveSecPerCount.toFixed(2)}s/${t("次", "act")}`);
   }
+  if (est.xpPerHour > 0) {
+    const xpFmt = est.xpPerHour >= 1e6 ? `${(est.xpPerHour / 1e6).toFixed(2)}M` : est.xpPerHour >= 1e3 ? `${(est.xpPerHour / 1e3).toFixed(1)}K` : String(Math.round(est.xpPerHour));
+    parts.push(`${t("经验/时", "XP/h")}: ${xpFmt}`);
+  }
   if (est.materialLimited && limit && !limit.isInfinite) {
     const name = limit.bottleneckHrid ? ctx.i18n.getItemName(limit.bottleneckHrid) : "";
     parts.push(`${t("材料可做", "Materials allow")}: ${est.remainingActions.toLocaleString()} ${t("次", "acts")}${name ? ` (${t("瓶颈", "bottleneck")}: ${name})` : ""}`);
