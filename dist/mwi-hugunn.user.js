@@ -2,7 +2,7 @@
 // @name         MWI · Hugunn
 // @name:zh-CN   MWI · Hugunn
 // @namespace    https://milkywayidle.com/mwi-hugunn
-// @version      1.9.0
+// @version      1.9.1
 // @description  Tired of reinstalling a pile of laggy, mismatched scripts on every device? Fast! Lightweight! One script is all you need—come fight me if it's not! 15-in-1 MWI suite, zero deps & 100% read-only.
 // @description:zh-CN 受够了换设备就重装一堆卡顿又杂乱的脚本？快速！轻量！一个就够！不好用你来打我！15合1 MWI 聚合插件（市场/规划/迷宫/战斗），零依赖纯只读。
 // @author       adudu
@@ -657,11 +657,111 @@
   }
   function isTalismanEquipped(t) {
     if (!t || typeof t !== "object") return false;
+    if (typeof t.slotIndex === "number" && Number.isFinite(t.slotIndex)) return t.slotIndex > 0;
+    if (typeof t.talismanSlotIndex === "number" && Number.isFinite(t.talismanSlotIndex)) return t.talismanSlotIndex > 0;
     if (typeof t.isEquipped === "boolean") return t.isEquipped;
-    if (typeof t.slotIndex === "number" && Number.isFinite(t.slotIndex) && t.slotIndex >= 0) return true;
-    if (typeof t.talismanSlotIndex === "number" && Number.isFinite(t.talismanSlotIndex) && t.talismanSlotIndex >= 0) return true;
     if (typeof t.itemLocationHrid === "string" && t.itemLocationHrid && t.itemLocationHrid !== "/item_locations/inventory") return true;
     return false;
+  }
+  function toCamelStatKey(rawKey) {
+    return rawKey ? rawKey[0].toLowerCase() + rawKey.slice(1) : "";
+  }
+  function resolveLoadoutTalismansById(loadout, characterTalismans, maxSlots) {
+    const idMap = loadout?.talismanIdMap;
+    if (!idMap || typeof idMap !== "object") return [];
+    const byId = /* @__PURE__ */ new Map();
+    if (characterTalismans instanceof Map) {
+      for (const [k, v] of characterTalismans.entries()) {
+        if (!v || typeof v !== "object") continue;
+        if (v.id != null) byId.set(String(v.id), v);
+        byId.set(String(k), v);
+      }
+    } else if (Array.isArray(characterTalismans)) {
+      for (const t of characterTalismans) {
+        if (t && typeof t === "object" && t.id != null) byId.set(String(t.id), t);
+      }
+    } else if (characterTalismans && typeof characterTalismans === "object") {
+      for (const [k, v] of Object.entries(characterTalismans)) {
+        if (!v || typeof v !== "object") continue;
+        if (v.id != null) byId.set(String(v.id), v);
+        byId.set(String(k), v);
+      }
+    }
+    if (!byId.size) return [];
+    const entries = idMap instanceof Map ? Array.from(idMap.entries()).map(([k, v]) => [String(k), v]) : Object.entries(idMap);
+    const slotCap = typeof maxSlots === "number" && Number.isFinite(maxSlots) && maxSlots > 0 ? Math.trunc(maxSlots) : null;
+    const out = [];
+    const seenSlots = /* @__PURE__ */ new Set();
+    for (const [slotKey, rawId] of entries) {
+      const slotNum = Number(slotKey);
+      if (Number.isFinite(slotNum)) {
+        if (slotNum <= 0) continue;
+        if (slotCap !== null && slotNum > slotCap) continue;
+        if (seenSlots.has(slotNum)) continue;
+        seenSlots.add(slotNum);
+      }
+      const idNum = Number(rawId);
+      if (!Number.isFinite(idNum) || idNum <= 0) continue;
+      const found = byId.get(String(Math.trunc(idNum))) ?? byId.get(String(rawId));
+      if (found) out.push(found);
+    }
+    return out;
+  }
+  function resolveTalismanModifierStats(activeTalismans, beltTalismanPower, clientData) {
+    const modifiers = {};
+    const stats = {};
+    if (!Array.isArray(activeTalismans) || !activeTalismans.length) return { modifiers, stats };
+    const power = Number.isFinite(beltTalismanPower) && beltTalismanPower > 0 ? beltTalismanPower : 0;
+    const scale = 1 + power;
+    const modifierDetailMap = clientData?.talismanModifierDetailMap || {};
+    const nonSpecialTotals = {};
+    const specialBest = {};
+    for (const t of activeTalismans) {
+      if (!t || typeof t !== "object") continue;
+      const rawMods = Array.isArray(t.modifiers) ? t.modifiers : Array.isArray(t.talismanModifiers) ? t.talismanModifiers : [];
+      const perTalisman = /* @__PURE__ */ new Map();
+      for (const mod of rawMods) {
+        if (!mod || typeof mod !== "object") continue;
+        const hrid = typeof mod.hrid === "string" && mod.hrid || typeof mod.talismanModifierHrid === "string" && mod.talismanModifierHrid || typeof mod.modifierHrid === "string" && mod.modifierHrid || typeof mod.typeHrid === "string" && mod.typeHrid || typeof mod.statHrid === "string" && mod.statHrid || "";
+        if (!hrid) continue;
+        const detail = modifierDetailMap[hrid];
+        const rawGrade = readFiniteNumber(mod.grade);
+        const grade = rawGrade !== null && rawGrade >= 1 ? Math.trunc(rawGrade) : 0;
+        const gradeVal = grade >= 1 && Array.isArray(detail?.gradeValues) ? readFiniteNumber(detail.gradeValues[grade - 1]) : null;
+        const baseVal = gradeVal ?? readFiniteNumber(mod.value) ?? readFiniteNumber(mod.ratioBoost) ?? readFiniteNumber(mod.flatBoost) ?? readFiniteNumber(mod.amount) ?? readFiniteNumber(detail?.baseValue) ?? 0;
+        const prev = perTalisman.get(hrid);
+        if (!prev || grade > prev.grade || grade === prev.grade && baseVal > prev.value) {
+          perTalisman.set(hrid, { grade, value: baseVal });
+        }
+      }
+      for (const [hrid, entry] of perTalisman.entries()) {
+        const detail = modifierDetailMap[hrid];
+        if (detail?.groupHrid === "/talisman_modifier_groups/special") {
+          const prev = specialBest[hrid];
+          if (!prev || entry.grade > prev.grade || entry.grade === prev.grade && entry.value > prev.value) {
+            specialBest[hrid] = entry;
+          }
+        } else {
+          nonSpecialTotals[hrid] = (nonSpecialTotals[hrid] || 0) + entry.value;
+        }
+      }
+    }
+    const applyScaled = (hrid, baseVal) => {
+      const scaled = baseVal * scale;
+      if (!Number.isFinite(scaled) || scaled === 0) return;
+      modifiers[hrid] = (modifiers[hrid] || 0) + scaled;
+      const keys = modifierDetailMap[hrid]?.keys;
+      if (Array.isArray(keys)) {
+        for (const rawKey of keys) {
+          if (typeof rawKey !== "string" || !rawKey) continue;
+          const statKey = toCamelStatKey(rawKey);
+          if (statKey) stats[statKey] = (stats[statKey] || 0) + scaled;
+        }
+      }
+    };
+    for (const [hrid, baseVal] of Object.entries(nonSpecialTotals)) applyScaled(hrid, baseVal);
+    for (const [hrid, entry] of Object.entries(specialBest)) applyScaled(hrid, entry.value);
+    return { modifiers, stats };
   }
   function patchTalismans(target, delta) {
     for (const t of delta) {
@@ -709,38 +809,25 @@
     };
   }
   function computeTalismanModifiers(talismans, belt, clientData) {
-    const equipped = Array.isArray(talismans) ? talismans.filter(isTalismanEquipped) : [];
+    const all = normalizeTalismanCollection(talismans);
+    const equipped = all.filter(isTalismanEquipped);
     if (!equipped.length || belt.talismanSlots <= 0) {
-      return { belt, equippedCount: equipped.length, activeCount: 0, modifiers: {} };
+      return { belt, equippedCount: equipped.length, activeCount: 0, modifiers: {}, stats: {} };
     }
     const active = [];
     for (const t of equipped) {
       const slotIdx = readFiniteNumber(t.slotIndex) ?? readFiniteNumber(t.talismanSlotIndex);
-      if (slotIdx !== null && slotIdx >= belt.talismanSlots) continue;
+      if (slotIdx !== null && (slotIdx <= 0 || slotIdx > belt.talismanSlots)) continue;
       if (active.length >= belt.talismanSlots) break;
       active.push(t);
     }
-    const power = Number.isFinite(belt.talismanPower) && belt.talismanPower > 0 ? belt.talismanPower : 0;
-    const modifierDetailMap = clientData?.talismanModifierDetailMap || {};
-    const totals = {};
-    for (const t of active) {
-      const rawMods = Array.isArray(t.modifiers) ? t.modifiers : Array.isArray(t.talismanModifiers) ? t.talismanModifiers : [];
-      for (const mod of rawMods) {
-        if (!mod || typeof mod !== "object") continue;
-        const key = typeof mod.talismanModifierHrid === "string" && mod.talismanModifierHrid || typeof mod.modifierHrid === "string" && mod.modifierHrid || typeof mod.typeHrid === "string" && mod.typeHrid || typeof mod.statHrid === "string" && mod.statHrid || "";
-        if (!key) continue;
-        const detail = modifierDetailMap[key];
-        const baseVal = readFiniteNumber(mod.value) ?? readFiniteNumber(mod.ratioBoost) ?? readFiniteNumber(mod.flatBoost) ?? readFiniteNumber(mod.amount) ?? readFiniteNumber(detail?.baseValue) ?? 0;
-        const scaled = baseVal * power;
-        if (!Number.isFinite(scaled) || scaled === 0) continue;
-        totals[key] = (totals[key] || 0) + scaled;
-      }
-    }
+    const { modifiers, stats } = resolveTalismanModifierStats(active, belt.talismanPower, clientData);
     return {
       belt,
       equippedCount: equipped.length,
       activeCount: active.length,
-      modifiers: totals
+      modifiers,
+      stats
     };
   }
   function mergeMarketListings(cur = [], upd = []) {
@@ -772,6 +859,12 @@
   function readCoreArray(st, mapKey, arrKey) {
     if (st?.[mapKey] instanceof Map) return Array.from(st[mapKey].values());
     return arrKey && Array.isArray(st?.[arrKey]) ? st[arrKey] : [];
+  }
+  function readLabyrinthAutoRestart(setting) {
+    if (!setting || typeof setting !== "object") return false;
+    return Boolean(
+      setting.labyrinthAutoStartNextRun ?? setting.labyrinthAutoRestart ?? setting.isLabyrinthAutoRestart ?? setting.labyrinthAutoRestartEnabled ?? false
+    );
   }
   function extractSkipThresholds(setting) {
     const out = {};
@@ -1015,7 +1108,7 @@
       ]) {
         wsBus.on(ev, (data) => {
           if (!data || typeof data !== "object") return;
-          const delta = normalizeTalismanCollection(data.endCharacterTalismans);
+          const delta = normalizeTalismanCollection(data.endCharacterTalismans ?? data.endCharacterTalismanMap);
           if (delta.length) {
             patchTalismans(this.characterTalismans, delta);
             this.hasInitCharTalismans = true;
@@ -1068,18 +1161,16 @@
     applyLabyrinthSetting(setting) {
       this.labyrinthMaxAttempts = setting.labyrinthMaxAttemptsPerRoom ?? 1;
       this.labyrinthFullAutoFloor = setting.labyrinthFullAutoFloor || 0;
-      this.labyrinthAutoRestart = Boolean(
-        setting.labyrinthAutoRestart ?? setting.isLabyrinthAutoRestart ?? setting.labyrinthAutoRestartEnabled ?? false
-      );
+      this.labyrinthAutoRestart = readLabyrinthAutoRestart(setting);
       this.labyrinthSkipThresholds = extractSkipThresholds(setting);
       this.hasLabyrinthSetting = true;
     }
     extractTalismansFromPayload(data) {
       if (!data || typeof data !== "object") return [];
-      const primary = normalizeTalismanCollection(data.characterTalismans ?? data.characterTalismanMap ?? data.characterTalismanDict);
+      const primary = normalizeTalismanCollection(data.characterTalismanMap ?? data.characterTalismans ?? data.characterTalismanDict);
       if (primary.length) return primary;
       const equipped = normalizeTalismanCollection(data.equippedTalismans ?? data.equippedTalismanMap ?? data.talismanSlots);
-      return equipped.map((t, idx) => t.isEquipped !== void 0 || t.slotIndex !== void 0 ? t : { ...t, isEquipped: true, slotIndex: idx });
+      return equipped.map((t, idx) => t.isEquipped !== void 0 || t.slotIndex !== void 0 ? t : { ...t, isEquipped: true, slotIndex: idx + 1 });
     }
     getClientData() {
       return this.clientData || this.tryDecodeLocalInitClientData();
@@ -1203,9 +1294,7 @@
         pathCap: this.labyrinthPathCap > 0 ? this.labyrinthPathCap : Number(st?.characterInfo?.labyrinthPathCap) || 3,
         maxAttempts: this.hasLabyrinthSetting ? this.labyrinthMaxAttempts : st?.characterSetting?.labyrinthMaxAttemptsPerRoom ?? 1,
         fullAutoFloor: this.hasLabyrinthSetting ? this.labyrinthFullAutoFloor : st?.characterSetting?.labyrinthFullAutoFloor || 0,
-        autoRestart: this.hasLabyrinthSetting ? this.labyrinthAutoRestart : Boolean(
-          st?.characterSetting?.labyrinthAutoRestart ?? st?.characterSetting?.isLabyrinthAutoRestart ?? st?.characterSetting?.labyrinthAutoRestartEnabled ?? false
-        ),
+        autoRestart: this.hasLabyrinthSetting ? this.labyrinthAutoRestart : readLabyrinthAutoRestart(st?.characterSetting),
         skipThresholds: this.hasLabyrinthSetting ? this.labyrinthSkipThresholds : extractSkipThresholds(st?.characterSetting),
         rev: this.labyrinthRev
       };
@@ -2177,7 +2266,7 @@
   }
 
   // src/core/version.ts
-  var HUGUNN_VERSION = true ? "1.9.0" : "dev";
+  var HUGUNN_VERSION = true ? "1.9.1" : "dev";
 
   // src/core/settings-ui.ts
   var SETTINGS_BTN_ID = "mwi-lite-settings-btn";
@@ -12874,7 +12963,7 @@ ${PANEL_SEL} [class*="MarketplacePanel_listingCount__"]{margin-right:auto!import
     const enh = Number(parts[parts.length - 1]);
     return { itemHrid, enhancementLevel: Number.isFinite(enh) && enh >= 0 ? Math.floor(enh) : 0 };
   }
-  function computeDrinkConcentrationScale(clientData, characterItems, loadout) {
+  function computeDrinkConcentrationScale(clientData, characterItems, loadout, characterTalismans) {
     const itemDetailMap = clientData?.itemDetailMap || {};
     const multTable = clientData?.enhancementLevelTotalBonusMultiplierTable || [];
     const beltPowerOf = (hrid, enh) => {
@@ -12882,6 +12971,12 @@ ${PANEL_SEL} [class*="MarketplacePanel_listingCount__"]{margin-right:auto!import
       if (!eq) return 0;
       const mult = multTable[enh] || 0;
       return (typeof eq.combatStats?.talismanPower === "number" ? eq.combatStats.talismanPower : 0) + (typeof eq.combatEnhancementBonuses?.talismanPower === "number" ? eq.combatEnhancementBonuses.talismanPower * mult : 0) + (typeof eq.noncombatStats?.talismanPower === "number" ? eq.noncombatStats.talismanPower : 0) + (typeof eq.noncombatEnhancementBonuses?.talismanPower === "number" ? eq.noncombatEnhancementBonuses.talismanPower * mult : 0);
+    };
+    const beltSlotsOf = (hrid) => {
+      const eq = itemDetailMap[hrid]?.equipmentDetail;
+      if (!eq) return null;
+      const s = (typeof eq.talismanSlots === "number" && Number.isFinite(eq.talismanSlots) ? eq.talismanSlots : null) ?? (typeof eq.noncombatStats?.talismanSlots === "number" && Number.isFinite(eq.noncombatStats.talismanSlots) ? eq.noncombatStats.talismanSlots : null) ?? (typeof eq.combatStats?.talismanSlots === "number" && Number.isFinite(eq.combatStats.talismanSlots) ? eq.combatStats.talismanSlots : null);
+      return s !== null && s > 0 ? Math.trunc(s) : null;
     };
     const statOf = (hrid, enh) => {
       const detail = itemDetailMap[hrid];
@@ -12905,16 +13000,27 @@ ${PANEL_SEL} [class*="MarketplacePanel_listingCount__"]{margin-right:auto!import
     const isTalismanItem = (hrid, loc) => itemDetailMap[hrid]?.equipmentDetail?.type === "/equipment_types/talisman" || Boolean(itemDetailMap[hrid]?.talismanDetail) || typeof loc === "string" && loc.includes("talisman");
     let conc = 0;
     let beltPower = 0;
-    if (loadout?.wearableMap && typeof loadout.wearableMap === "object") {
+    if (loadout && typeof loadout === "object" && (loadout.wearableMap && typeof loadout.wearableMap === "object" || loadout.talismanIdMap && typeof loadout.talismanIdMap === "object")) {
       let hasItem = false;
+      let beltSlots = null;
       const wearableTalismans = [];
-      for (const raw of Object.values(loadout.wearableMap)) {
-        const p = parseItemHash(raw);
-        if (!p) continue;
+      if (loadout.wearableMap && typeof loadout.wearableMap === "object") {
+        for (const raw of Object.values(loadout.wearableMap)) {
+          const p = parseItemHash(raw);
+          if (!p) continue;
+          hasItem = true;
+          beltPower += beltPowerOf(p.itemHrid, p.enhancementLevel);
+          const s = beltSlotsOf(p.itemHrid);
+          if (s !== null) beltSlots = (beltSlots ?? 0) + s;
+          if (isTalismanItem(p.itemHrid)) wearableTalismans.push(p);
+          else conc += statOf(p.itemHrid, p.enhancementLevel);
+        }
+      }
+      const slottedTalismans = resolveLoadoutTalismansById(loadout, characterTalismans, beltSlots);
+      if (slottedTalismans.length) {
         hasItem = true;
-        beltPower += beltPowerOf(p.itemHrid, p.enhancementLevel);
-        if (isTalismanItem(p.itemHrid)) wearableTalismans.push(p);
-        else conc += statOf(p.itemHrid, p.enhancementLevel);
+        const { stats } = resolveTalismanModifierStats(slottedTalismans, beltPower, clientData);
+        conc += stats.drinkConcentration || 0;
       }
       const extraRaw = loadout.talismanMap && typeof loadout.talismanMap === "object" ? Object.values(loadout.talismanMap) : loadout.talismanItemHashMap && typeof loadout.talismanItemHashMap === "object" ? Object.values(loadout.talismanItemHashMap) : Array.isArray(loadout.talismans) ? loadout.talismans : Array.isArray(loadout.talismanItemHrids) ? loadout.talismanItemHrids : [];
       const talScale2 = 1 + Math.max(0, beltPower);
@@ -12937,6 +13043,15 @@ ${PANEL_SEL} [class*="MarketplacePanel_listingCount__"]{margin-right:auto!import
         else conc += statOf(it.itemHrid, enh);
       }
     }
+    const liveEquipped = normalizeTalismanCollection(characterTalismans).filter(isTalismanEquipped);
+    if (liveEquipped.length) {
+      const activeBelt = computeActiveBeltInfo(characterItems, clientData);
+      const maxSlots = activeBelt.talismanSlots > 0 ? activeBelt.talismanSlots : null;
+      const activeLive = maxSlots !== null ? liveEquipped.filter((t) => typeof t.slotIndex !== "number" || t.slotIndex > 0 && t.slotIndex <= maxSlots).slice(0, maxSlots) : liveEquipped;
+      const effectivePower = beltPower > 0 ? beltPower : activeBelt.talismanPower;
+      const { stats } = resolveTalismanModifierStats(activeLive, effectivePower, clientData);
+      conc += stats.drinkConcentration || 0;
+    }
     const talScale = 1 + Math.max(0, beltPower);
     for (const t of equippedTalismans) conc += statOf(t.itemHrid, t.enhancementLevel) * talScale;
     return 1 + Math.max(0, conc);
@@ -12953,11 +13068,11 @@ ${PANEL_SEL} [class*="MarketplacePanel_listingCount__"]{margin-right:auto!import
     for (const b of buffs) if (b?.typeHrid === "/buff_types/artisan") total += (Number(b.flatBoost) || 0) + (Number(b.ratioBoost) || 0);
     return total;
   }
-  function computeArtisanSaving(drinkHrids, clientData, characterItems, loadout, activeConsumableBuffs) {
+  function computeArtisanSaving(drinkHrids, clientData, characterItems, loadout, activeConsumableBuffs, characterTalismans) {
     const itemDetailMap = clientData?.itemDetailMap || {};
     let artisan = 0;
     for (const hrid of drinkHrids) artisan += sumArtisanBuffs(itemDetailMap[hrid]?.consumableDetail?.buffs);
-    if (artisan > 0) return Math.min(0.99, artisan * computeDrinkConcentrationScale(clientData, characterItems, loadout));
+    if (artisan > 0) return Math.min(0.99, artisan * computeDrinkConcentrationScale(clientData, characterItems, loadout, characterTalismans));
     if (!loadout?.actionTypeHrid) {
       const active = sumArtisanBuffs(activeConsumableBuffs);
       if (active > 0) return Math.min(0.99, active);
@@ -12994,7 +13109,7 @@ ${PANEL_SEL} [class*="MarketplacePanel_listingCount__"]{margin-right:auto!import
     return 0;
   }
   function computeMaterialLimit(input) {
-    const { actionDetail, clientData, characterItems, drinkSlotsMap, loadout, actionInstance, activeConsumableBuffs } = input;
+    const { actionDetail, clientData, characterItems, drinkSlotsMap, loadout, actionInstance, activeConsumableBuffs, characterTalismans } = input;
     if (!actionDetail) return UNLIMITED;
     const itemDetailMap = clientData?.itemDetailMap || {};
     const actionFunc = actionDetail.function || "";
@@ -13038,7 +13153,7 @@ ${PANEL_SEL} [class*="MarketplacePanel_listingCount__"]{margin-right:auto!import
       }
     }
     if (costs.length) {
-      const artisan = isAlchemy || isEnhancing ? 0 : computeArtisanSaving(resolveActionDrinks(actionDetail.type || "", loadout, drinkSlotsMap), clientData, characterItems, loadout, activeConsumableBuffs);
+      const artisan = isAlchemy || isEnhancing ? 0 : computeArtisanSaving(resolveActionDrinks(actionDetail.type || "", loadout, drinkSlotsMap), clientData, characterItems, loadout, activeConsumableBuffs, characterTalismans);
       for (const c of costs) {
         const need = (1 - artisan) * c.count;
         if (need > 0) cap(Math.floor((inv.byKey.get(`${c.itemHrid}::${c.enhancementLevel}`) || 0) / need), c.itemHrid);
@@ -13048,13 +13163,13 @@ ${PANEL_SEL} [class*="MarketplacePanel_listingCount__"]{margin-right:auto!import
   }
   function computeProductionMaterialRequirements(input, targetCount) {
     if (!Number.isInteger(targetCount) || targetCount <= 0) return { targetCount: 0, artisanSaving: 0, items: [] };
-    const { actionDetail, clientData, characterItems, drinkSlotsMap, loadout, upgradeItemHash, activeConsumableBuffs } = input;
+    const { actionDetail, clientData, characterItems, drinkSlotsMap, loadout, upgradeItemHash, activeConsumableBuffs, characterTalismans } = input;
     if (!actionDetail || actionDetail.function !== "/action_functions/production") return { targetCount, artisanSaving: 0, items: [] };
     const upgradeHrid = typeof actionDetail.upgradeItemHrid === "string" ? actionDetail.upgradeItemHrid : "";
     const inputItems = Array.isArray(actionDetail.inputItems) ? actionDetail.inputItems : [];
     if (!upgradeHrid && !inputItems.length) return { targetCount, artisanSaving: 0, items: [] };
     const inv = buildInventory(characterItems);
-    const artisanSaving = computeArtisanSaving(resolveActionDrinks(actionDetail.type || "", loadout, drinkSlotsMap), clientData, characterItems, loadout, activeConsumableBuffs);
+    const artisanSaving = computeArtisanSaving(resolveActionDrinks(actionDetail.type || "", loadout, drinkSlotsMap), clientData, characterItems, loadout, activeConsumableBuffs, characterTalismans);
     const items = [];
     if (upgradeHrid) {
       const selected = resolveStack(inv, upgradeItemHash);
@@ -13211,7 +13326,19 @@ ${PANEL_SEL} [class*="MarketplacePanel_listingCount__"]{margin-right:auto!import
     }
     return out;
   }
-  function collectLoadoutBonuses(loadout, actionType, skillPart, skillLevelBuffHrid, clientData, drinkSlotsMap, acc) {
+  function extractBeltTalismanSlots(loadout, itemDetailMap) {
+    if (!loadout?.wearableMap || typeof loadout.wearableMap !== "object") return null;
+    let slots = null;
+    for (const raw of Object.values(loadout.wearableMap)) {
+      const parsed = parseItemHash(raw);
+      const eq = parsed ? itemDetailMap[parsed.itemHrid]?.equipmentDetail : null;
+      if (!parsed || !eq) continue;
+      const s = (typeof eq.talismanSlots === "number" && Number.isFinite(eq.talismanSlots) ? eq.talismanSlots : null) ?? (typeof eq.noncombatStats?.talismanSlots === "number" && Number.isFinite(eq.noncombatStats.talismanSlots) ? eq.noncombatStats.talismanSlots : null) ?? (typeof eq.combatStats?.talismanSlots === "number" && Number.isFinite(eq.combatStats.talismanSlots) ? eq.combatStats.talismanSlots : null);
+      if (s !== null && s > 0) slots = (slots ?? 0) + Math.trunc(s);
+    }
+    return slots;
+  }
+  function collectLoadoutBonuses(loadout, actionType, skillPart, skillLevelBuffHrid, clientData, drinkSlotsMap, acc, characterTalismans) {
     const itemDetailMap = clientData?.itemDetailMap || {};
     const multTable = clientData?.enhancementLevelTotalBonusMultiplierTable || [];
     const skillExpBuffHrid = skillPart ? `/buff_types/${skillPart}_experience` : "";
@@ -13235,6 +13362,12 @@ ${PANEL_SEL} [class*="MarketplacePanel_listingCount__"]{margin-right:auto!import
       }
     }
     const beltTalismanPower = extractBeltTalismanPower(loadout, itemDetailMap, multTable);
+    const beltSlots = extractBeltTalismanSlots(loadout, itemDetailMap);
+    const slottedTalismans = resolveLoadoutTalismansById(loadout, characterTalismans, beltSlots);
+    if (slottedTalismans.length) {
+      const { stats } = resolveTalismanModifierStats(slottedTalismans, beltTalismanPower, clientData);
+      applyNoncombatStats(stats, void 0, 0, skillPart, acc, extra, 1);
+    }
     const talismanScale = 1 + beltTalismanPower;
     const talismans = [...wearableTalismans, ...collectLoadoutTalismans(loadout)];
     for (const tal of talismans) {
@@ -13264,7 +13397,7 @@ ${PANEL_SEL} [class*="MarketplacePanel_listingCount__"]{margin-right:auto!import
     return extra.taskSpeed;
   }
   function estimateActionTiming(input) {
-    const { action, actionIndex, currentActionLoadoutId, clientData, buffSources, characterSkills, characterItems, characterQuests, characterLoadouts, drinkSlotsMap, nowMs = Date.now(), materialLimit = null } = input;
+    const { action, actionIndex, currentActionLoadoutId, clientData, buffSources, characterSkills, characterItems, characterQuests, characterLoadouts, drinkSlotsMap, characterTalismans, nowMs = Date.now(), materialLimit = null } = input;
     const detail = clientData?.actionDetailMap?.[action?.actionHrid];
     if (!detail) return ZERO_ESTIMATE;
     const rawBase = (detail.baseTimeCost || 0) / 1e9;
@@ -13298,11 +13431,14 @@ ${PANEL_SEL} [class*="MarketplacePanel_listingCount__"]{margin-right:auto!import
     );
     let taskActionSpeed = 0;
     if (switchedLoadout) {
-      const ldTaskSpeed = collectLoadoutBonuses(switchedLoadout, actionType, skillPart, skillLevelBuffHrid, clientData, drinkSlotsMap, acc);
+      const ldTaskSpeed = collectLoadoutBonuses(switchedLoadout, actionType, skillPart, skillLevelBuffHrid, clientData, drinkSlotsMap, acc, characterTalismans);
       if (onTask) taskActionSpeed = ldTaskSpeed;
     } else {
       accumulateBuffList(buffSources.equipment?.[actionType], skillLevelBuffHrid, acc, 1, skillExpBuffHrid);
       accumulateBuffList(buffSources.consumable?.[actionType], skillLevelBuffHrid, acc, 1, skillExpBuffHrid);
+      if (buffSources.talisman) {
+        accumulateBuffList(buffSources.talisman?.[actionType], skillLevelBuffHrid, acc, 1, skillExpBuffHrid);
+      }
       if (onTask && Array.isArray(buffSources.equipmentTaskActionBuffs)) {
         for (const b of buffSources.equipmentTaskActionBuffs) {
           if (b?.typeHrid === "/buff_types/task_action_speed") taskActionSpeed += (b.flatBoost || 0) + (b.ratioBoost || 0);
@@ -13403,6 +13539,7 @@ ${PANEL_SEL} [class*="MarketplacePanel_listingCount__"]{margin-right:auto!import
     const clientData = ctx.gameData.getClientData(), buffSources = ctx.gameData.getActionTypeBuffSources();
     const characterSkills = ctx.gameData.getCharacterSkills(), characterItems = ctx.gameData.getCharacterItems();
     const characterQuests = ctx.gameData.getCharacterQuests(), characterLoadouts = ctx.gameData.getCharacterLoadouts();
+    const characterTalismans = ctx.gameData.getCharacterTalismans();
     const drinkSlotsMap = ctx.gameData.getActionTypeDrinkSlots(), currentActionLoadoutId = actions[0]?.characterLoadoutID ?? null;
     const nowMs = Date.now();
     const limitFor = (action, index) => {
@@ -13414,7 +13551,7 @@ ${PANEL_SEL} [class*="MarketplacePanel_listingCount__"]{margin-right:auto!import
       const key = `${action.actionHrid}|${loadout ? ldId : 0}|${action.primaryItemHash || ""}|${action.secondaryItemHash || ""}|${action.enhancingMaxLevel || 0}`;
       let res = materialLimitCache.get(key);
       if (!res) {
-        res = computeMaterialLimit({ actionDetail: detail, clientData, characterItems, drinkSlotsMap, loadout, actionInstance: action, activeConsumableBuffs: buffSources.consumable?.[detail.type || ""] });
+        res = computeMaterialLimit({ actionDetail: detail, clientData, characterItems, drinkSlotsMap, loadout, actionInstance: action, activeConsumableBuffs: buffSources.consumable?.[detail.type || ""], characterTalismans });
         materialLimitCache.set(key, res);
       }
       return res;
@@ -13433,6 +13570,7 @@ ${PANEL_SEL} [class*="MarketplacePanel_listingCount__"]{margin-right:auto!import
         characterQuests,
         characterLoadouts,
         drinkSlotsMap,
+        characterTalismans,
         nowMs
       });
     };
@@ -13570,7 +13708,7 @@ ${PANEL_SEL} [class*="MarketplacePanel_listingCount__"]{margin-right:auto!import
 .${QUEUE_TAG_CLASS}{margin-left:6px;padding:0 4px;border:1px solid #354c8c;background:#101938;font:10.5px var(--mwi-px-mono,monospace);font-variant-numeric:tabular-nums;color:#bfdbfe;white-space:nowrap}`
         );
         unsubs = [
-          ...["character_initialized", "actions_updated", "items_updated", "buffs_updated", "consumables_updated"].map((ev) => ctx.gameData.on(ev, onMaterialsChanged)),
+          ...["character_initialized", "actions_updated", "items_updated", "buffs_updated", "consumables_updated", "talismans_updated"].map((ev) => ctx.gameData.on(ev, onMaterialsChanged)),
           ctx.gameData.on("action_completed", onActionCompleted),
           ...["skills_updated", "house_rooms_updated", "personal_buffs_updated", "quests_updated"].map((ev) => ctx.gameData.on(ev, syncTimers))
         ];
@@ -13904,7 +14042,8 @@ ${PANEL_SEL} [class*="MarketplacePanel_listingCount__"]{margin-right:auto!import
       const cd = ctx?.gameData.getClientData();
       if (!cd) return 1;
       const items = ctx?.gameData.getCharacterItems() || [];
-      const equippedConc = computeDrinkConcentrationScale(cd, items, null);
+      const talismans = ctx?.gameData.getCharacterTalismans() || [];
+      const equippedConc = computeDrinkConcentrationScale(cd, items, null, talismans);
       if (equippedConc > 1) return equippedConc;
       const gp = cd.itemDetailMap?.["/items/guzzling_pouch"]?.equipmentDetail;
       const mult = cd.enhancementLevelTotalBonusMultiplierTable || [];
@@ -14587,6 +14726,7 @@ ${PANEL_SEL} [class*="MarketplacePanel_listingCount__"]{margin-right:auto!import
       const characterLoadouts = ctx.gameData.getCharacterLoadouts();
       const { loadoutId, loadout } = findSelectedLoadout(detail, action?.type || "", characterLoadouts);
       const buffSources = ctx.gameData.getActionTypeBuffSources();
+      const characterTalismans = ctx.gameData.getCharacterTalismans();
       let effectiveSecPerCount = 0;
       if (!isCombat && actionHrid && clientData) {
         const currentActions = [...ctx.gameData.getCharacterActions()].sort((a, b) => (a.ordinal ?? 0) - (b.ordinal ?? 0));
@@ -14600,7 +14740,8 @@ ${PANEL_SEL} [class*="MarketplacePanel_listingCount__"]{margin-right:auto!import
           characterItems: ctx.gameData.getCharacterItems(),
           characterQuests: ctx.gameData.getCharacterQuests(),
           characterLoadouts,
-          drinkSlotsMap: ctx.gameData.getActionTypeDrinkSlots()
+          drinkSlotsMap: ctx.gameData.getActionTypeDrinkSlots(),
+          characterTalismans
         }).effectiveSecPerCount;
       }
       const maxLimit = action && !isCombat && lookup ? computeMaterialLimit({
@@ -14609,7 +14750,8 @@ ${PANEL_SEL} [class*="MarketplacePanel_listingCount__"]{margin-right:auto!import
         characterItems: ctx.gameData.getCharacterItems(),
         drinkSlotsMap: ctx.gameData.getActionTypeDrinkSlots(),
         loadout,
-        activeConsumableBuffs: buffSources.consumable?.[action.type || ""]
+        activeConsumableBuffs: buffSources.consumable?.[action.type || ""],
+        characterTalismans
       }) : { isInfinite: true, max: Infinity, bottleneckHrid: "" };
       const bottleneck = maxLimit.bottleneckHrid && lookup ? lookup.getItemName(maxLimit.bottleneckHrid) : "";
       const sig = `${actionHrid}|${loadoutId ?? ""}|${effectiveSecPerCount.toFixed(3)}|${maxLimit.isInfinite ? "inf" : maxLimit.max}|${addMode ? 1 : 0}|${ctx.i18n.getLang()}`;
@@ -14805,7 +14947,8 @@ ${PANEL_SEL} [class*="MarketplacePanel_listingCount__"]{margin-right:auto!import
           drinkSlotsMap: ctx.gameData.getActionTypeDrinkSlots(),
           loadout,
           upgradeItemHash,
-          activeConsumableBuffs: ctx.gameData.getActionTypeBuffSources().consumable?.[action.type || ""]
+          activeConsumableBuffs: ctx.gameData.getActionTypeBuffSources().consumable?.[action.type || ""],
+          characterTalismans: ctx.gameData.getCharacterTalismans()
         },
         targetCount
       );

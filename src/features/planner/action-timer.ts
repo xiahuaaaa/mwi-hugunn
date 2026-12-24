@@ -49,6 +49,7 @@ function buildActionEstimator(ctx: KernelContext, actions: readonly any[]) {
   const clientData = ctx.gameData.getClientData(), buffSources = ctx.gameData.getActionTypeBuffSources();
   const characterSkills = ctx.gameData.getCharacterSkills(), characterItems = ctx.gameData.getCharacterItems();
   const characterQuests = ctx.gameData.getCharacterQuests(), characterLoadouts = ctx.gameData.getCharacterLoadouts();
+  const characterTalismans = ctx.gameData.getCharacterTalismans();
   const drinkSlotsMap = ctx.gameData.getActionTypeDrinkSlots(), currentActionLoadoutId = actions[0]?.characterLoadoutID ?? null;
   const nowMs = Date.now();
 
@@ -61,7 +62,7 @@ function buildActionEstimator(ctx: KernelContext, actions: readonly any[]) {
     const key = `${action.actionHrid}|${loadout ? ldId : 0}|${action.primaryItemHash || ""}|${action.secondaryItemHash || ""}|${action.enhancingMaxLevel || 0}`;
     let res = materialLimitCache.get(key);
     if (!res) {
-      res = computeMaterialLimit({ actionDetail: detail, clientData, characterItems, drinkSlotsMap, loadout, actionInstance: action, activeConsumableBuffs: buffSources.consumable?.[detail.type || ""] });
+      res = computeMaterialLimit({ actionDetail: detail, clientData, characterItems, drinkSlotsMap, loadout, actionInstance: action, activeConsumableBuffs: buffSources.consumable?.[detail.type || ""], characterTalismans });
       materialLimitCache.set(key, res);
     }
     return res;
@@ -71,7 +72,7 @@ function buildActionEstimator(ctx: KernelContext, actions: readonly any[]) {
     const limit = limitFor(action, index);
     return estimateActionTiming({
       action, actionIndex: index, materialLimit: limit && !limit.isInfinite ? limit.max : null,
-      currentActionLoadoutId, clientData, buffSources, characterSkills, characterItems, characterQuests, characterLoadouts, drinkSlotsMap, nowMs,
+      currentActionLoadoutId, clientData, buffSources, characterSkills, characterItems, characterQuests, characterLoadouts, drinkSlotsMap, characterTalismans, nowMs,
     });
   };
   return { estimate, limitFor };
@@ -220,7 +221,7 @@ export function createActionTimerModule(): FeatureModule {
 .${QUEUE_TAG_CLASS}{margin-left:6px;padding:0 4px;border:1px solid #354c8c;background:#101938;font:10.5px var(--mwi-px-mono,monospace);font-variant-numeric:tabular-nums;color:#bfdbfe;white-space:nowrap}`
       );
       unsubs = [
-        ...["character_initialized", "actions_updated", "items_updated", "buffs_updated", "consumables_updated"].map((ev) => ctx!.gameData.on(ev, onMaterialsChanged)),
+        ...["character_initialized", "actions_updated", "items_updated", "buffs_updated", "consumables_updated", "talismans_updated"].map((ev) => ctx!.gameData.on(ev, onMaterialsChanged)),
         ctx.gameData.on("action_completed", onActionCompleted),
         ...["skills_updated", "house_rooms_updated", "personal_buffs_updated", "quests_updated"].map((ev) => ctx!.gameData.on(ev, syncTimers)),
       ];

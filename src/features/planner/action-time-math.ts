@@ -1,4 +1,5 @@
-import type { ActionTypeBuffSources } from "../../core/types";
+import { resolveLoadoutTalismansById, resolveTalismanModifierStats } from "../../core/game-data";
+import type { ActionTypeBuffSources, TalismanCollection } from "../../core/types";
 import { parseItemHash, resolveActionDrinks } from "./material-limit";
 
 export interface ActionEstimateInput {
@@ -7,6 +8,7 @@ export interface ActionEstimateInput {
   readonly characterSkills: readonly any[]; readonly characterItems: readonly any[];
   readonly characterQuests: readonly any[]; readonly characterLoadouts: Record<string, any>;
   readonly drinkSlotsMap: ReadonlyMap<string, readonly any[]>;
+  readonly characterTalismans?: TalismanCollection;
   readonly nowMs?: number; readonly materialLimit?: number | null;
 }
 
@@ -209,9 +211,26 @@ function collectLoadoutTalismans(loadout: any): Array<{ itemHrid: string; enhanc
   return out;
 }
 
+function extractBeltTalismanSlots(loadout: any, itemDetailMap: Record<string, any>): number | null {
+  if (!loadout?.wearableMap || typeof loadout.wearableMap !== "object") return null;
+  let slots: number | null = null;
+  for (const raw of Object.values(loadout.wearableMap)) {
+    const parsed = parseItemHash(raw);
+    const eq = parsed ? itemDetailMap[parsed.itemHrid]?.equipmentDetail : null;
+    if (!parsed || !eq) continue;
+    const s =
+      (typeof eq.talismanSlots === "number" && Number.isFinite(eq.talismanSlots) ? eq.talismanSlots : null) ??
+      (typeof eq.noncombatStats?.talismanSlots === "number" && Number.isFinite(eq.noncombatStats.talismanSlots) ? eq.noncombatStats.talismanSlots : null) ??
+      (typeof eq.combatStats?.talismanSlots === "number" && Number.isFinite(eq.combatStats.talismanSlots) ? eq.combatStats.talismanSlots : null);
+    if (s !== null && s > 0) slots = (slots ?? 0) + Math.trunc(s);
+  }
+  return slots;
+}
+
 export function collectLoadoutBonuses(
   loadout: any, actionType: string, skillPart: string, skillLevelBuffHrid: string,
-  clientData: any, drinkSlotsMap: ReadonlyMap<string, readonly any[]>, acc: BuffAcc
+  clientData: any, drinkSlotsMap: ReadonlyMap<string, readonly any[]>, acc: BuffAcc,
+  characterTalismans?: TalismanCollection
 ): number {
   const itemDetailMap = clientData?.itemDetailMap || {};
   const multTable: readonly number[] = clientData?.enhancementLevelTotalBonusMultiplierTable || [];
@@ -238,6 +257,13 @@ export function collectLoadoutBonuses(
   }
 
   const beltTalismanPower = extractBeltTalismanPower(loadout, itemDetailMap, multTable);
+  const beltSlots = extractBeltTalismanSlots(loadout, itemDetailMap);
+  const slottedTalismans = resolveLoadoutTalismansById(loadout, characterTalismans, beltSlots);
+  if (slottedTalismans.length) {
+    const { stats } = resolveTalismanModifierStats(slottedTalismans, beltTalismanPower, clientData);
+    applyNoncombatStats(stats, undefined, 0, skillPart, acc, extra, 1);
+  }
+
   const talismanScale = 1 + beltTalismanPower;
   const talismans = [...wearableTalismans, ...collectLoadoutTalismans(loadout)];
   for (const tal of talismans) {
@@ -269,7 +295,7 @@ export function collectLoadoutBonuses(
 }
 
 export function estimateActionTiming(input: ActionEstimateInput): ActionTimingEstimate {
-  const { action, actionIndex, currentActionLoadoutId, clientData, buffSources, characterSkills, characterItems, characterQuests, characterLoadouts, drinkSlotsMap, nowMs = Date.now(), materialLimit = null } = input;
+  const { action, actionIndex, currentActionLoadoutId, clientData, buffSources, characterSkills, characterItems, characterQuests, characterLoadouts, drinkSlotsMap, characterTalismans, nowMs = Date.now(), materialLimit = null } = input;
   const detail = clientData?.actionDetailMap?.[action?.actionHrid];
   if (!detail) return ZERO_ESTIMATE;
 
@@ -304,11 +330,14 @@ export function estimateActionTiming(input: ActionEstimateInput): ActionTimingEs
   let taskActionSpeed = 0;
 
   if (switchedLoadout) {
-    const ldTaskSpeed = collectLoadoutBonuses(switchedLoadout, actionType, skillPart, skillLevelBuffHrid, clientData, drinkSlotsMap, acc);
+    const ldTaskSpeed = collectLoadoutBonuses(switchedLoadout, actionType, skillPart, skillLevelBuffHrid, clientData, drinkSlotsMap, acc, characterTalismans);
     if (onTask) taskActionSpeed = ldTaskSpeed;
   } else {
     accumulateBuffList(buffSources.equipment?.[actionType], skillLevelBuffHrid, acc, 1, skillExpBuffHrid);
     accumulateBuffList(buffSources.consumable?.[actionType], skillLevelBuffHrid, acc, 1, skillExpBuffHrid);
+    if (buffSources.talisman) {
+      accumulateBuffList(buffSources.talisman?.[actionType], skillLevelBuffHrid, acc, 1, skillExpBuffHrid);
+    }
     if (onTask && Array.isArray(buffSources.equipmentTaskActionBuffs)) {
       for (const b of buffSources.equipmentTaskActionBuffs) {
         if (b?.typeHrid === "/buff_types/task_action_speed") taskActionSpeed += (b.flatBoost || 0) + (b.ratioBoost || 0);
