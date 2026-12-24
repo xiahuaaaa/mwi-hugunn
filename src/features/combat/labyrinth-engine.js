@@ -1,6 +1,70 @@
 // Extracted and refactored from Labyrinth Clear Rate Calculator 1.5.10 (https://greasyfork.org/scripts/566829)
 // Original Author: dakonglong (@dakonlong3), MIT License
 // Combat simulation workers bridged from MWICombatSimulatorTest by shykai (with contributions from amvoidguy, truthligh, etc.)
+
+export const BASE_SKILLING_SUCCESS_RATE = 0.7;
+export const SIMULATOR_SUPPORTED_EQUIPMENT_TYPES = new Set([
+  "head", "body", "legs", "feet", "hands", "main_hand", "two_hand",
+  "off_hand", "pouch", "back", "neck", "earrings", "ring", "charm", "belt",
+].map((s) => `/equipment_types/${s}`));
+export const COMBAT_SIM_CHUNK_CACHE_BUST = "20261224-1.8.3";
+export const COMBAT_MODEL_SIGNATURE = "official-simulator-core-v3-1224";
+const SIMULATOR_BASE_URL_TEST = "https://shykai.github.io/MWICombatSimulatorTest/Test/";
+const SIMULATOR_BASE_URL_DIST = "https://shykai.github.io/MWICombatSimulatorTest/dist/";
+
+export function resolveCombatSimUrls(initClientData = null, hostname = null) {
+  const host = String(hostname ?? (typeof location !== "undefined" ? location.hostname : "")).toLowerCase();
+  const isTestHost = /(?:^|\.)test\.milkywayidle(?:cn)?\.com$/.test(host);
+  const has1224ClientData = Boolean(
+    initClientData && typeof initClientData === "object" && (
+      initClientData.talismanInfo ||
+      initClientData.talismanDetailMap ||
+      initClientData.equipmentTypeDetailMap?.["/equipment_types/belt"] ||
+      initClientData.itemDetailMap?.["/items/constellation_chest"] ||
+      initClientData.actionDetailMap?.["/actions/combat/constellation_temple"]
+    )
+  );
+  const useTestChannel = isTestHost || !initClientData || has1224ClientData;
+  const channel = useTestChannel ? "Test" : "dist";
+  const baseUrl = useTestChannel ? SIMULATOR_BASE_URL_TEST : SIMULATOR_BASE_URL_DIST;
+  return {
+    channel,
+    baseUrl,
+    vendorUrl: `${baseUrl}vendors-node_modules_heap-js_dist_heap-js_es5_js.bundle.js?v=${COMBAT_SIM_CHUNK_CACHE_BUST}`,
+    workerUrl: `${baseUrl}src_worker_js.bundle.js?v=${COMBAT_SIM_CHUNK_CACHE_BUST}`,
+  };
+}
+
+export function computeSkillingSuccessChance(effLevel, roomLevel, successBonus = 0, baseRate = BASE_SKILLING_SUCCESS_RATE) {
+  const lv = Number.isFinite(effLevel) ? Number(effLevel) : 0;
+  const target = Number.isFinite(roomLevel) ? Number(roomLevel) : 0;
+  const bonus = Number.isFinite(successBonus) ? Number(successBonus) : 0;
+  const base = Number.isFinite(baseRate) ? Number(baseRate) : BASE_SKILLING_SUCCESS_RATE;
+  const d = lv - target;
+  const levelBonus = d >= 0 ? d * 0.005 : d * 0.01;
+  const raw = base * (1 + levelBonus + bonus);
+  return !Number.isFinite(raw) ? 0 : raw < 0 ? 0 : raw > 1 ? 1 : raw;
+}
+
+export function extractEquipmentChallengeSuccess(totals, skillId) {
+  if (!totals || typeof totals !== "object") return 0;
+  const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
+  return (
+    num(skillId ? totals[`${skillId}ChallengeSuccess`] : 0) +
+    num(totals.skillingChallengeSuccess) +
+    num(totals.challengeSuccess) +
+    num(totals.successRate)
+  );
+}
+
+export function computeFloorExitRewards(floor) {
+  const f = Math.max(1, Math.floor(Number.isFinite(floor) ? Number(floor) : 1));
+  const tokens = f >= 6 ? 5 * f + (5 * (f - 5) * (f - 4)) / 2 : 5 * f;
+  const box = f >= 4 ? (f - 3) / 2 : 0;
+  const refiningChests = f >= 6 ? 1 + (f - 6) / 5 : 0;
+  return { floor: f, tokens, skillingBoxes: box, combatBoxes: box, refiningChests };
+}
+
 export function createLabyrinthEngine(adapters) {
     "use strict";
 
@@ -23,14 +87,6 @@ export function createLabyrinthEngine(adapters) {
   const COMBAT_SIM_CACHE_LIMIT = 500;
   const COMBAT_ONE_SECOND_NS = 1e9;
   const COMBAT_SLOT_COUNT = 5;
-  const SIMULATOR_SUPPORTED_EQUIPMENT_TYPES = new Set([
-    "head", "body", "legs", "feet", "hands", "main_hand", "two_hand",
-    "off_hand", "pouch", "back", "neck", "earrings", "ring", "charm",
-  ].map((s) => `/equipment_types/${s}`));
-  const COMBAT_SIM_CHUNK_CACHE_BUST = "20260309-1.5.7";
-  const COMBAT_SIM_VENDOR_CHUNK_URL = `https://shykai.github.io/MWICombatSimulatorTest/dist/vendors-node_modules_heap-js_dist_heap-js_es5_js.bundle.js?v=${COMBAT_SIM_CHUNK_CACHE_BUST}`;
-  const COMBAT_SIM_WORKER_CHUNK_URL = `https://shykai.github.io/MWICombatSimulatorTest/dist/src_worker_js.bundle.js?v=${COMBAT_SIM_CHUNK_CACHE_BUST}`;
-  const COMBAT_MODEL_SIGNATURE = "official-simulator-core-v2";
   const ABILITY_ZH_BY_TAIL = {
     critical_aura: "暴击光环", elusiveness: "闪避", rain_of_arrows: "箭雨",
     penetrating_shot: "贯穿射击", steady_shot: "稳定射击", precision: "精确",
@@ -118,7 +174,6 @@ export function createLabyrinthEngine(adapters) {
     seal_of_critical_rate: "卷轴·暴击率", seal_of_wisdom: "卷轴·智慧", seal_of_rare_find: "卷轴·稀有掉落",
   };
   const SIMULATOR_BRIDGE_URL_STORAGE_KEY = "mwi_lab_simulator_bridge_url";
-  const SIMULATOR_BRIDGE_DEFAULT_URL = "https://shykai.github.io/MWICombatSimulatorTest/dist/";
   const ETA_INFINITE_TEXT = "999+";
   const UI_LANGUAGE_STORAGE_KEY = "i18nextLng";
   const UI_TEXT_PAIRS = {
@@ -274,6 +329,7 @@ export function createLabyrinthEngine(adapters) {
   let combatEstimateCache = new Map();
   let manualUpdateRunning = false;
   let combatWorkerScriptPromise = null;
+  let combatWorkerScriptChannel = "";
   let combatSimulatorWorker = null;
   let combatSimulatorWorkerUrl = "";
   let combatWorkerRequestId = 0;
@@ -802,7 +858,7 @@ export function createLabyrinthEngine(adapters) {
 
   // Simulator bridge URL & numeric settings
   function buildSimulatorBridgeLaunchUrl(payload) {
-    let baseUrl = SIMULATOR_BRIDGE_DEFAULT_URL;
+    let baseUrl = resolveCombatSimUrls(getInitClientData()).baseUrl;
     try {
       const raw = String(localStorage.getItem(SIMULATOR_BRIDGE_URL_STORAGE_KEY) || "").trim();
       if (raw) {
@@ -1081,7 +1137,12 @@ export function createLabyrinthEngine(adapters) {
         m.experienceBonus += amt;
         m.skillExperienceBonus += amt;
       } else if (isDoubleProgressBuffApplicable(skillId, type)) m.gatheringBonus += amt;
-      else if (type === "/buff_types/success_rate" || type === succType) m.successBonus += amt;
+      else if (
+        type === "/buff_types/success_rate" ||
+        type === succType ||
+        type === `/buff_types/${skillId}_challenge_success` ||
+        type === "/buff_types/challenge_success"
+      ) m.successBonus += amt;
     }
     return m;
   }
@@ -1547,12 +1608,13 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) { white-spa
         { label: t("combatBoxExpected"), value: box },
       ];
     } else if (rt === LABYRINTH_DESCEND_ROOM_TYPE) {
-      const box = fmt(floor >= 4 ? (floor - 3) / 2 : 0);
+      const exitRewards = computeFloorExitRewards(floor);
+      const box = fmt(exitRewards.skillingBoxes);
       rows = [
-        { label: t("tokenExpected"), value: fmt(5 * floor) },
+        { label: t("tokenExpected"), value: fmt(exitRewards.tokens) },
         { label: t("skillingBoxExpected"), value: box },
         { label: t("combatBoxExpected"), value: box },
-        { label: t("refiningChestExpected"), value: fmt(floor >= 6 ? (floor - 4) / 2 : 0) },
+        { label: t("refiningChestExpected"), value: fmt(exitRewards.refiningChests) },
       ];
     } else {
       return null;
@@ -3099,7 +3161,18 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
     var playerDto = clone(params.playerDto);
     if (!playerDto || !monsterHrid) throw new Error("Missing playerDto or monsterHrid");
 
-    var player = Player.createFromDTO(playerDto);
+    var player;
+    try {
+      player = Player.createFromDTO(playerDto);
+    } catch (beltErr) {
+      if (playerDto && playerDto.equipment && playerDto.equipment["/equipment_types/belt"]) {
+        var fallbackDto = clone(playerDto);
+        delete fallbackDto.equipment["/equipment_types/belt"];
+        player = Player.createFromDTO(fallbackDto);
+      } else {
+        throw beltErr;
+      }
+    }
     player.food = [null, null, null];
     player.drinks = [null, null, null];
     player.extraBuffs = normalizeBuffs(buildPersonalBuffs(params.playerPersonalBuffItemHrids).concat(params.labyrinthCombatBuffs || []));
@@ -3200,11 +3273,17 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
   }
 
   async function ensureCombatSimulatorWorker() {
-    if (combatSimulatorWorker) return combatSimulatorWorker;
-    if (!combatWorkerScriptPromise) {
+    const simUrls = resolveCombatSimUrls(getInitClientData());
+    if (combatSimulatorWorker && combatWorkerScriptChannel === simUrls.channel) return combatSimulatorWorker;
+    if (combatSimulatorWorker && combatWorkerScriptChannel !== simUrls.channel) {
+      resetCombatSimulatorWorker(new Error("Combat simulator channel switched"));
+      combatWorkerScriptPromise = null;
+    }
+    if (!combatWorkerScriptPromise || combatWorkerScriptChannel !== simUrls.channel) {
+      combatWorkerScriptChannel = simUrls.channel;
       combatWorkerScriptPromise = Promise.all([
-        fetchCombatWorkerChunkText(COMBAT_SIM_VENDOR_CHUNK_URL),
-        fetchCombatWorkerChunkText(COMBAT_SIM_WORKER_CHUNK_URL),
+        fetchCombatWorkerChunkText(simUrls.vendorUrl),
+        fetchCombatWorkerChunkText(simUrls.workerUrl),
       ]).then(([vendor, worker]) => buildCombatSimulatorWorkerSource(vendor, worker));
     }
     const workerSource = await combatWorkerScriptPromise;
@@ -3577,7 +3656,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
       return d >= 0 ? d * 0.005 : d * 0.01;
     };
     const levelBonus = levelBonusOf(effLevel);
-    const successChance = clamp01(0.8 * (1 + levelBonus + successBonus));
+    const successChance = computeSkillingSuccessChance(effLevel, roomLevel, successBonus, BASE_SKILLING_SUCCESS_RATE);
     const doubleChance = clamp01(crateDoubleProgressBonus + gatheringBonus);
     const baseSec = isEnh ? BASE_ENHANCING_ACTION_SECONDS : BASE_ACTION_SECONDS;
     const actionSeconds = baseSec / Math.max(0.05, 1 + actionSpeedBonus);
@@ -3599,9 +3678,9 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
     );
     const clearStats = runStats(attempts, successChance, doubleChance);
     const chanceOf = (st) => clamp01(finiteNumber(st?.clearChance));
-    const nextLvlSucc = clamp01(0.8 * (1 + levelBonusOf(effLevel + 1) + successBonus));
+    const nextLvlSucc = computeSkillingSuccessChance(effLevel + 1, roomLevel, successBonus, BASE_SKILLING_SUCCESS_RATE);
     const nextLvlPps = isEnh ? null : nonNegInt((effLevel + 1) * (1 + efficiencyBonus), 0);
-    const nextUpgSucc = clamp01(0.8 * (1 + levelBonus + successBonus + 0.005));
+    const nextUpgSucc = computeSkillingSuccessChance(effLevel, roomLevel, successBonus + 0.005, BASE_SKILLING_SUCCESS_RATE);
     const nextUpgDbl = clamp01(doubleChance + 0.01);
     const succUpgLv = getLabyrinthUpgradeLevel(upgLevels, "/labyrinth_upgrades/skilling_success");
     const dblUpgLv = getLabyrinthUpgradeLevel(upgLevels, "/labyrinth_upgrades/skilling_double_progress");
@@ -4068,6 +4147,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
     pushBuff("/buff_types/efficiency", finiteNumber(totals[`${skillId}Efficiency`]) + finiteNumber(totals.skillingEfficiency), false);
     pushBuff("/buff_types/gathering", totals.gatheringQuantity, false);
     pushBuff(`/buff_types/${skillId}_success`, totals[`${skillId}Success`], true);
+    pushBuff("/buff_types/success_rate", extractEquipmentChallengeSuccess(totals, skillId), true);
     pushBuff("/buff_types/wisdom", finiteNumber(totals.wisdom) + finiteNumber(totals.skillingExperience) + finiteNumber(totals[`${skillId}Experience`]), true);
 
     return {

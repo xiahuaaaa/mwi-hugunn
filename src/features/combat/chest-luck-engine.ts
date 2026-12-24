@@ -1,7 +1,8 @@
 // Credit: Chest luck CDF & rarity tier model inspired by [银河奶牛]康康运气 (Weierstras, https://greasyfork.org/scripts/536205, MIT License).
 import {
-  CHEST_COST_FALLBACKS, CombatPriceResolver, DUNGEON_CHEST_KEYS, DUNGEON_ENTRY_KEYS,
+  CHEST_COST_FALLBACKS, CombatPriceResolver,
   dropItemCharaFunc, getCharaFuncCDF, getLuckColor, itemCountExpt, itemCountVar, mulListCF, powCF,
+  resolveDungeonKeyHrids,
   type CombatPriceMode, type CountedLootItem, type ItemDropModel,
 } from "./combat-luck-engine";
 
@@ -89,15 +90,16 @@ export function computeChestCost(
   chestHrid: string, openedCount: number, priceMode: CombatPriceMode,
   priceResolver: CombatPriceResolver, clientData: any | null, marketEpoch: string
 ): number {
-  const chestKey = openedCount > 0 ? DUNGEON_CHEST_KEYS[chestHrid] : undefined;
-  if (!chestKey) return 0;
+  if (openedCount <= 0) return 0;
+  const { chestKeyHrid, entryKeyHrid } = resolveDungeonKeyHrids(chestHrid, clientData);
+  if (!chestKeyHrid && !entryKeyHrid) return 0;
   const costMode: CombatPriceMode = priceMode === "bid_net" ? "ask" : "bid_net";
   const fb = CHEST_COST_FALLBACKS[chestHrid];
   const priceOr = (hrid: string | undefined, fbVal: number | undefined) =>
     hrid ? priceResolver.getUnitPrice(hrid, costMode, 0, clientData, marketEpoch) || fbVal || 0 : 0;
   return (
-    priceOr(chestKey, costMode === "ask" ? fb?.keyAsk : fb?.keyBid) +
-    priceOr(DUNGEON_ENTRY_KEYS[chestHrid], costMode === "ask" ? fb?.entryAsk : fb?.entryBid)
+    priceOr(chestKeyHrid, costMode === "ask" ? fb?.keyAsk : fb?.keyBid) +
+    priceOr(entryKeyHrid, costMode === "ask" ? fb?.entryAsk : fb?.entryBid)
   ) * openedCount;
 }
 

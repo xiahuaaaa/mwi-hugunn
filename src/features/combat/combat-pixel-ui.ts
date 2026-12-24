@@ -218,7 +218,7 @@ function renderSoloOverview(stat: PlayerBattleAnalysis, i18n: I18nAPI): string {
   } else if (topDrops.length <= 3) {
     dropsBody = topDrops.map((d) => {
       const color = getRarityColor(d.rarity);
-      const icon = d.itemHrid.includes("_chest") ? PIXEL_CHEST_SVG : pixelGemSvg(color);
+      const icon = d.itemHrid.includes("_chest") || d.itemHrid.includes("purdoras_box") ? PIXEL_CHEST_SVG : pixelGemSvg(color);
       return `<div class="mwi-pixel-loot-featured">${icon}<div class="mwi-pixel-loot-fmeta"><span style="color:${color};font-weight:700">${escapeHtml(formatCombatPrice(d.count))} ${escapeHtml(formatItemLabel(i18n, d))}</span><strong style="color:#f8fafc">${escapeHtml(formatCombatPrice(d.totalPrice))}</strong></div></div>`;
     }).join("");
   } else {

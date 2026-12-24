@@ -520,7 +520,10 @@ export function createCombatScoreModule(): FeatureModule {
       const bookPrice = ab?.abilityHrid && ab.level ? marketVal(`/items/${ab.abilityHrid.replace("/abilities/", "")}`) : 0;
       if (bookPrice > 0) abilityCost += Math.ceil((expTable[ab.level] || ab.level * 50) / 50) * bookPrice;
     }
-    for (const item of Object.values<any>(profile.wearableItemMap || {})) {
+    const wearableEntries = profile.wearableItemMap instanceof Map
+      ? Array.from(profile.wearableItemMap.values())
+      : Object.values<any>(profile.wearableItemMap || {});
+    for (const item of wearableEntries) {
       if (!item?.itemHrid) continue;
       const enh = item.enhancementLevel || 0, direct = marketVal(item.itemHrid, enh);
       gearCost += direct > 0 ? direct : marketVal(item.itemHrid) * Math.pow(1.35, Math.min(enh, 12));
