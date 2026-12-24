@@ -28,6 +28,49 @@ export function computeSkillingSuccessChance(
   baseRate?: number
 ): number;
 export function extractEquipmentChallengeSuccess(totals: Record<string, unknown> | null | undefined, skillId: string): number;
+export function extractEquipmentDoubleProgress(totals: Record<string, unknown> | null | undefined, skillId: string): number;
+export function resolveLoadoutSlottedTalismans(
+  loadout: any,
+  state: any,
+  initClientData: any,
+  maxEnhByItem?: Map<string, number> | Record<string, number> | null
+): Array<{
+  talismanTypeHrid: string;
+  modifiers: Array<{ hrid: string; grade: number }>;
+  slotIndex: number;
+}>;
+export function applyLoadoutTalismanBonuses(
+  totals: Record<string, number>,
+  loadout: any,
+  state: any,
+  initClientData: any,
+  maxEnhByItem?: Map<string, number> | Record<string, number> | null
+): { talismanSlots: number; talismanPower: number; activeCount: number };
+export function buildSkillingLoadoutBuffs(
+  totals: Record<string, unknown> | null | undefined,
+  skillId: string
+): Array<{
+  typeHrid: string;
+  flatBoost: number;
+  flatBoostLevelBonus: number;
+  ratioBoost: number;
+  ratioBoostLevelBonus: number;
+}>;
+export function evaluateSkillingBuffMetrics(
+  skillId: string,
+  buffs: readonly any[]
+): {
+  skillLevelBonus: number;
+  efficiencyBonus: number;
+  actionSpeedBonus: number;
+  successBonus: number;
+  experienceBonus: number;
+  genericExperienceBonus: number;
+  skillingExperienceBonus: number;
+  skillExperienceBonus: number;
+  crateDoubleProgressBonus: number;
+  gatheringBonus: number;
+};
 export function computeFloorExitRewards(floor: number): {
   floor: number;
   tokens: number;

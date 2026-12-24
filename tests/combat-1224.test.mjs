@@ -8,10 +8,15 @@ import {
   COMBAT_MODEL_SIGNATURE,
   COMBAT_SIM_CHUNK_CACHE_BUST,
   SIMULATOR_SUPPORTED_EQUIPMENT_TYPES,
+  applyLoadoutTalismanBonuses,
+  buildSkillingLoadoutBuffs,
   computeFloorExitRewards,
   computeSkillingSuccessChance,
+  evaluateSkillingBuffMetrics,
   extractEquipmentChallengeSuccess,
+  extractEquipmentDoubleProgress,
   resolveCombatSimUrls,
+  resolveLoadoutSlottedTalismans,
 } from "../src/features/combat/labyrinth-engine.js";
 
 async function importTsModule(relPath) {
@@ -69,6 +74,372 @@ describe("MWI 2026/12/24 Wave 3 — Labyrinth Skilling Success Rate", () => {
 
     // Does not leak unrelated skill challenge success
     assert.equal(extractEquipmentChallengeSuccess({ foragingChallengeSuccess: 0.14 }, "milking"), 0);
+  });
+
+  it("extracts Explorer gear skillingChallengeDoubleProgress (+0 and +10) into crateDoubleProgressBonus", () => {
+    const enhMult10 = 16.5;
+    // 4-piece Explorer's gear at +0: 4 * 0.02 = 0.08
+    const baseTotals = { skillingChallengeDoubleProgress: 4 * 0.02 };
+    assert.ok(Math.abs(extractEquipmentDoubleProgress(baseTotals, "alchemy") - 0.08) < 1e-9);
+    const baseMetrics = evaluateSkillingBuffMetrics("alchemy", buildSkillingLoadoutBuffs(baseTotals, "alchemy"));
+    assert.ok(Math.abs(baseMetrics.crateDoubleProgressBonus - 0.08) < 1e-9);
+
+    // 4-piece Explorer's gear at +10: 4 * (0.02 + 0.0004 * 16.5) = 4 * 0.0266 = 0.1064
+    const enhTotals = {
+      skillingChallengeDoubleProgress: 4 * (0.02 + 0.0004 * enhMult10),
+      alchemyChallengeDoubleProgress: 0.015,
+    };
+    const expectedDouble = 4 * (0.02 + 0.0004 * enhMult10) + 0.015;
+    assert.ok(Math.abs(extractEquipmentDoubleProgress(enhTotals, "alchemy") - expectedDouble) < 1e-9);
+    const enhMetrics = evaluateSkillingBuffMetrics("alchemy", buildSkillingLoadoutBuffs(enhTotals, "alchemy"));
+    assert.ok(Math.abs(enhMetrics.crateDoubleProgressBonus - expectedDouble) < 1e-9);
+
+    // Does not leak unrelated skill double progress
+    assert.equal(extractEquipmentDoubleProgress({ foragingChallengeDoubleProgress: 0.05 }, "alchemy"), 0);
+  });
+
+  it("applies Belt talismanPower x skilling talisman modifiers capped at talismanSlots with safe fallback", () => {
+    const initClientData = {
+      enhancementLevelTotalBonusMultiplierTable: [0, 1, 2, 3, 4, 5, 6.5, 8, 10, 12, 16.5],
+      itemDetailMap: {
+        "/items/dragon_belt": {
+          hrid: "/items/dragon_belt",
+          equipmentDetail: {
+            type: "/equipment_types/belt",
+            combatStats: { talismanSlots: 2, talismanPower: 0.2 },
+            combatEnhancementBonuses: { talismanPower: 0.01 },
+          },
+        },
+      },
+      talismanModifierDetailMap: {
+        AlchemySpeed: { baseValue: 0.03 },
+        SkillingEfficiency: { baseValue: 0.04 },
+        SkillingChallengeSuccess: { baseValue: 0.02 },
+        SkillingChallengeDoubleProgress: { baseValue: 0.015 },
+        AlchemyExperience: { baseValue: 0.05 },
+      },
+    };
+
+    // Dragon Belt +10 => talismanPower = 0.2 + 0.01 * 16.5 = 0.365 => scale = 1.365, slots = 2
+    // 3 talismans provided, third must be capped out by talismanSlots = 2
+    const loadout = {
+      useExactEnhancement: true,
+      wearableMap: {
+        "/item_locations/belt": "123::/item_locations/belt::/items/dragon_belt::10",
+      },
+      talismanMap: {
+        "0": {
+          slotIndex: 0,
+          modifiers: [
+            { talismanModifierHrid: "AlchemySpeed", value: 0.03 },
+            { talismanModifierHrid: "SkillingChallengeSuccess", value: 0.02 },
+          ],
+        },
+        "1": {
+          slotIndex: 1,
+          modifiers: [
+            { talismanModifierHrid: "SkillingEfficiency", value: 0.04 },
+            { talismanModifierHrid: "SkillingChallengeDoubleProgress", value: 0.015 },
+            { talismanModifierHrid: "AlchemyExperience", value: 0.05 },
+          ],
+        },
+        "2": {
+          slotIndex: 2,
+          modifiers: [
+            { talismanModifierHrid: "AlchemySpeed", value: 0.99 },
+          ],
+        },
+      },
+    };
+
+    const totals = {};
+    const info = applyLoadoutTalismanBonuses(totals, loadout, {}, initClientData, new Map());
+    const scale = 1 + (0.2 + 0.01 * 16.5);
+    assert.equal(info.talismanSlots, 2);
+    assert.equal(info.activeCount, 2);
+    assert.ok(Math.abs(info.talismanPower - 0.365) < 1e-9);
+    assert.ok(Math.abs(totals.alchemySpeed - 0.03 * scale) < 1e-9);
+    assert.ok(Math.abs(totals.skillingEfficiency - 0.04 * scale) < 1e-9);
+    assert.ok(Math.abs(totals.skillingChallengeSuccess - 0.02 * scale) < 1e-9);
+    assert.ok(Math.abs(totals.skillingChallengeDoubleProgress - 0.015 * scale) < 1e-9);
+    assert.ok(Math.abs(totals.alchemyExperience - 0.05 * scale) < 1e-9);
+
+    const metrics = evaluateSkillingBuffMetrics("alchemy", buildSkillingLoadoutBuffs(totals, "alchemy"));
+    assert.ok(Math.abs(metrics.actionSpeedBonus - 0.03 * scale) < 1e-9);
+    assert.ok(Math.abs(metrics.efficiencyBonus - 0.04 * scale) < 1e-9);
+    assert.ok(Math.abs(metrics.successBonus - 0.02 * scale) < 1e-9);
+    assert.ok(Math.abs(metrics.crateDoubleProgressBonus - 0.015 * scale) < 1e-9);
+    assert.ok(Math.abs(metrics.skillExperienceBonus - 0.05 * scale) < 1e-9);
+    assert.equal(metrics.genericExperienceBonus, 0);
+
+    // Safe no-op when belt or talismans are absent (older saves/servers)
+    const emptyTotals = {};
+    const noBelt = applyLoadoutTalismanBonuses(emptyTotals, { wearableMap: {} }, {}, initClientData, new Map());
+    assert.equal(noBelt.talismanSlots, 0);
+    assert.equal(noBelt.activeCount, 0);
+    assert.deepEqual(emptyTotals, {});
+
+    // Fallback to state.characterTalismanMap when loadout omits talismanMap
+    const fallbackTotals = {};
+    const fallbackState = {
+      characterTalismanMap: {
+        t1: { id: "t1", isEquipped: true, slotIndex: 0, modifiers: [{ talismanModifierHrid: "SkillingSpeed", value: 0.02 }] },
+        t2: { id: "t2", isEquipped: false, modifiers: [{ talismanModifierHrid: "SkillingSpeed", value: 0.5 }] },
+      },
+    };
+    const fallbackInfo = applyLoadoutTalismanBonuses(
+      fallbackTotals,
+      { useExactEnhancement: true, wearableMap: { "/item_locations/belt": "123::/item_locations/belt::/items/dragon_belt::0" } },
+      fallbackState,
+      initClientData,
+      new Map()
+    );
+    assert.equal(fallbackInfo.activeCount, 1);
+    assert.ok(Math.abs(fallbackTotals.skillingSpeed - 0.02 * 1.2) < 1e-9);
+  });
+
+  it("routes equipment ${skillId}Experience to multiplicative action_experience rather than additive wisdom", () => {
+    const totals = {
+      wisdom: 0.5,
+      alchemyExperience: 0.3,
+    };
+    const buffs = buildSkillingLoadoutBuffs(totals, "alchemy");
+    const wisdomBuff = buffs.find((b) => b.typeHrid === "/buff_types/wisdom");
+    const actionExpBuff = buffs.find((b) => b.typeHrid === "/buff_types/action_experience");
+    assert.ok(wisdomBuff && Math.abs(wisdomBuff.ratioBoost - 0.5) < 1e-9);
+    assert.ok(actionExpBuff && Math.abs(actionExpBuff.ratioBoost - 0.3) < 1e-9);
+
+    const metrics = evaluateSkillingBuffMetrics("alchemy", [
+      ...buffs,
+      { typeHrid: "/buff_types/skilling_experience", flatBoost: 0, ratioBoost: 0.2 },
+    ]);
+    assert.ok(Math.abs(metrics.genericExperienceBonus - 0.5) < 1e-9);
+    assert.ok(Math.abs(metrics.skillingExperienceBonus - 0.2) < 1e-9);
+    assert.ok(Math.abs(metrics.skillExperienceBonus - 0.3) < 1e-9);
+
+    // Independent multiplicative product: (1 + 0.5) * (1 + 0.2) * (1 + 0.3) = 2.34 (NOT (1 + 0.8) * 1.2 = 2.16)
+    const mult =
+      (1 + metrics.genericExperienceBonus) *
+      (1 + metrics.skillingExperienceBonus) *
+      (1 + metrics.skillExperienceBonus);
+    assert.ok(Math.abs(mult - 2.34) < 1e-9);
+  });
+
+  it("supports live test-server talismanIdMap, { hrid, grade } + gradeValues/.keys, special dedupe, slotIndex > 0, and dto.slottedTalismans", () => {
+    const initClientData = {
+      enhancementLevelTotalBonusMultiplierTable: [0, 1, 2, 3, 4, 5, 6.5, 8, 10, 12, 16.5],
+      itemDetailMap: {
+        "/items/celestial_belt": {
+          hrid: "/items/celestial_belt",
+          equipmentDetail: {
+            type: "/equipment_types/belt",
+            combatStats: { talismanSlots: 2, talismanPower: 0.25 },
+            combatEnhancementBonuses: { talismanPower: 0.01 },
+          },
+        },
+        "/items/cosmic_belt": {
+          hrid: "/items/cosmic_belt",
+          equipmentDetail: {
+            type: "/equipment_types/belt",
+            combatStats: { talismanSlots: 3, talismanPower: 0.3 },
+            combatEnhancementBonuses: { talismanPower: 0.01 },
+          },
+        },
+      },
+      talismanModifierDetailMap: {
+        "/talisman_modifiers/alchemy_speed": {
+          hrid: "/talisman_modifiers/alchemy_speed",
+          groupHrid: "/talisman_modifier_groups/skilling",
+          keys: ["AlchemySpeed"],
+          gradeValues: [0.01, 0.02, 0.03, 0.04, 0.05, 0.06],
+        },
+        "/talisman_modifiers/skilling_efficiency": {
+          hrid: "/talisman_modifiers/skilling_efficiency",
+          groupHrid: "/talisman_modifier_groups/skilling",
+          keys: ["SkillingEfficiency"],
+          gradeValues: [0.01, 0.015, 0.02, 0.025, 0.03, 0.04],
+        },
+        "/talisman_modifiers/special_double_progress": {
+          hrid: "/talisman_modifiers/special_double_progress",
+          groupHrid: "/talisman_modifier_groups/special",
+          keys: ["SkillingChallengeDoubleProgress"],
+          gradeValues: [0.01, 0.02, 0.03, 0.04, 0.05, 0.06],
+        },
+        "/talisman_modifiers/melee_accuracy": {
+          hrid: "/talisman_modifiers/melee_accuracy",
+          groupHrid: "/talisman_modifier_groups/combat",
+          keys: ["MeleeAccuracy"],
+          gradeValues: [0.02, 0.04, 0.06, 0.08, 0.1, 0.12],
+        },
+      },
+    };
+
+    // State with Map-backed characterTalismanMap (includes slotIndex: 0 inventory talisman)
+    const state = {
+      characterTalismanMap: new Map([
+        [
+          101,
+          {
+            id: 101,
+            talismanTypeHrid: "/talisman_types/skilling",
+            slotIndex: 0, // Currently unequipped in inventory, but slotted by loadout.talismanIdMap
+            modifiers: [
+              { hrid: "/talisman_modifiers/alchemy_speed", grade: 4 }, // 0.04
+              { hrid: "/talisman_modifiers/alchemy_speed", grade: 4 }, // Duplicate hrid on same talisman -> deduplicated
+              { hrid: "/talisman_modifiers/special_double_progress", grade: 3 }, // Special grade 3 (0.03)
+            ],
+          },
+        ],
+        [
+          102,
+          {
+            id: 102,
+            talismanTypeHrid: "/talisman_types/skilling",
+            slotIndex: 1,
+            modifiers: [
+              { hrid: "/talisman_modifiers/skilling_efficiency", grade: 5 }, // 0.03
+              { hrid: "/talisman_modifiers/special_double_progress", grade: 5 }, // Special grade 5 (0.05) overrides grade 3
+            ],
+          },
+        ],
+        [
+          103,
+          {
+            id: 103,
+            talismanTypeHrid: "/talisman_types/skilling",
+            slotIndex: 2,
+            modifiers: [
+              { hrid: "/talisman_modifiers/alchemy_speed", grade: 6 }, // 0.06 (only active on 3-slot belt)
+            ],
+          },
+        ],
+        [
+          201,
+          {
+            id: 201,
+            talismanTypeHrid: "/talisman_types/combat",
+            slotIndex: 0, // Unequipped in inventory
+            modifiers: [{ hrid: "/talisman_modifiers/melee_accuracy", grade: 6 }],
+          },
+        ],
+        [
+          202,
+          {
+            id: 202,
+            talismanTypeHrid: "/talisman_types/combat",
+            slotIndex: 1,
+            modifiers: [{ hrid: "/talisman_modifiers/melee_accuracy", grade: 4 }],
+          },
+        ],
+        [
+          203,
+          {
+            id: 203,
+            talismanTypeHrid: "/talisman_types/combat",
+            slotIndex: 3,
+            modifiers: [{ hrid: "/talisman_modifiers/melee_accuracy", grade: 5 }],
+          },
+        ],
+      ]),
+    };
+
+    // 1. Skilling loadout with talismanIdMap on 2-slot belt (+10 => talismanPower = 0.25 + 0.01 * 16.5 = 0.415, scale = 1.415)
+    // Slot 3 must be ignored because celestial_belt only has 2 slots.
+    const skillingLoadout2 = {
+      useExactEnhancement: true,
+      wearableMap: {
+        "/item_locations/belt": "1::/item_locations/belt::/items/celestial_belt::10",
+      },
+      talismanIdMap: { "1": 101, "2": 102, "3": 103 },
+    };
+    const totals2 = {};
+    const info2 = applyLoadoutTalismanBonuses(totals2, skillingLoadout2, state, initClientData, new Map());
+    const scale2 = 1 + (0.25 + 0.01 * 16.5);
+    assert.equal(info2.talismanSlots, 2);
+    assert.equal(info2.activeCount, 2);
+    // alchemySpeed: 0.04 (deduplicated) * scale2; slot 3 (0.06) excluded
+    assert.ok(Math.abs(totals2.alchemySpeed - 0.04 * scale2) < 1e-9);
+    // skillingEfficiency: 0.03 * scale2
+    assert.ok(Math.abs(totals2.skillingEfficiency - 0.03 * scale2) < 1e-9);
+    // special_double_progress: highest grade across slotted talismans is grade 5 (0.05), NOT 0.03 + 0.05
+    assert.ok(Math.abs(totals2.skillingChallengeDoubleProgress - 0.05 * scale2) < 1e-9);
+
+    // 2. Empty slot (0) in talismanIdMap on 3-slot belt (+0 => scale = 1.3)
+    const skillingLoadout3 = {
+      useExactEnhancement: true,
+      wearableMap: {
+        "/item_locations/belt": "1::/item_locations/belt::/items/cosmic_belt::0",
+      },
+      talismanIdMap: { "1": 101, "2": 0, "3": 103 },
+    };
+    const totals3 = {};
+    const info3 = applyLoadoutTalismanBonuses(totals3, skillingLoadout3, state, initClientData, new Map());
+    assert.equal(info3.talismanSlots, 3);
+    assert.equal(info3.activeCount, 2);
+    assert.ok(Math.abs(totals3.alchemySpeed - (0.04 + 0.06) * 1.3) < 1e-9);
+    assert.ok(Math.abs(totals3.skillingChallengeDoubleProgress - 0.03 * 1.3) < 1e-9);
+
+    // 3. Combat dto.slottedTalismans resolved from loadout.talismanIdMap + capped at belt talismanSlots
+    const combatLoadout = {
+      useExactEnhancement: true,
+      wearableMap: {
+        "/item_locations/belt": "1::/item_locations/belt::/items/celestial_belt::0", // 2 slots
+      },
+      talismanIdMap: { "1": 201, "2": 0, "3": 203 },
+    };
+    const slotted2 = resolveLoadoutSlottedTalismans(combatLoadout, state, initClientData, new Map());
+    assert.deepEqual(slotted2, [
+      {
+        talismanTypeHrid: "/talisman_types/combat",
+        modifiers: [{ hrid: "/talisman_modifiers/melee_accuracy", grade: 6 }],
+        slotIndex: 1,
+      },
+    ]);
+
+    // On 3-slot belt, slot 3 (id 203) is also included and slot 2 (0) is skipped
+    const combatLoadout3 = {
+      useExactEnhancement: true,
+      wearableMap: {
+        "/item_locations/belt": "1::/item_locations/belt::/items/cosmic_belt::0", // 3 slots
+      },
+      talismanIdMap: { "1": 201, "2": 0, "3": 203 },
+    };
+    const slotted3 = resolveLoadoutSlottedTalismans(combatLoadout3, state, initClientData, new Map());
+    assert.deepEqual(slotted3, [
+      {
+        talismanTypeHrid: "/talisman_types/combat",
+        modifiers: [{ hrid: "/talisman_modifiers/melee_accuracy", grade: 6 }],
+        slotIndex: 1,
+      },
+      {
+        talismanTypeHrid: "/talisman_types/combat",
+        modifiers: [{ hrid: "/talisman_modifiers/melee_accuracy", grade: 5 }],
+        slotIndex: 3,
+      },
+    ]);
+
+    // 4. Fallback to currently equipped talismans (slotIndex > 0; slotIndex === 0 is unequipped in inventory!)
+    const equippedFallbackState = {
+      characterTalismanMap: {
+        201: { id: 201, talismanTypeHrid: "/talisman_types/combat", slotIndex: 0, modifiers: [{ hrid: "/talisman_modifiers/melee_accuracy", grade: 6 }] },
+        202: { id: 202, talismanTypeHrid: "/talisman_types/combat", slotIndex: 1, modifiers: [{ hrid: "/talisman_modifiers/melee_accuracy", grade: 4 }] },
+        203: { id: 203, talismanTypeHrid: "/talisman_types/combat", slotIndex: 3, modifiers: [{ hrid: "/talisman_modifiers/melee_accuracy", grade: 5 }] },
+      },
+    };
+    const fallbackSlotted = resolveLoadoutSlottedTalismans(
+      { useExactEnhancement: true, wearableMap: { "/item_locations/belt": "1::/item_locations/belt::/items/celestial_belt::0" } },
+      equippedFallbackState,
+      initClientData,
+      new Map()
+    );
+    // id 201 (slotIndex 0 = inventory) excluded, id 203 (slotIndex 3 > 2 slots) excluded, only id 202 (slotIndex 1) included
+    assert.deepEqual(fallbackSlotted, [
+      {
+        talismanTypeHrid: "/talisman_types/combat",
+        modifiers: [{ hrid: "/talisman_modifiers/melee_accuracy", grade: 4 }],
+        slotIndex: 1,
+      },
+    ]);
   });
 });
 
