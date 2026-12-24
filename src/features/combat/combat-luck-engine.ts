@@ -59,7 +59,7 @@ export interface PlayerBattleAnalysis {
   aura: string | null; deathCount: number; hasMapModel: boolean;
 }
 
-const DUNGEON_PREFIXES = ["chimerical", "sinister", "enchanted", "pirate"] as const;
+const DUNGEON_PREFIXES = ["chimerical", "sinister", "enchanted", "pirate", "constellation"] as const;
 export const DUNGEON_ENTRY_KEYS: Record<string, string> = Object.fromEntries(
   DUNGEON_PREFIXES.map((p) => [`/items/${p}_chest`, `/items/${p}_entry_key`])
 );
@@ -72,6 +72,54 @@ export const CHEST_COST_FALLBACKS: Record<string, { keyAsk: number; keyBid: numb
   "/items/enchanted_chest": { keyAsk: 8200e3, keyBid: 7800e3, entryAsk: 400e3, entryBid: 370e3 },
   "/items/pirate_chest": { keyAsk: 9400e3, keyBid: 9200e3, entryAsk: 460e3, entryBid: 440e3 },
 };
+
+const DUNGEON_CHEST_RE = /^\/items\/([a-z0-9_]+?)(_refinement)?_chest$/;
+
+export function resolveDungeonKeyHrids(
+  chestHrid: string,
+  clientData: any | null
+): { chestKeyHrid?: string; entryKeyHrid?: string } {
+  if (!chestHrid || typeof chestHrid !== "string") return {};
+  const itemMap = clientData?.itemDetailMap;
+  const openableDetail = itemMap?.[chestHrid]?.openableDetail;
+  let chestKeyHrid: string | undefined =
+    typeof openableDetail?.keyItemHrid === "string" && openableDetail.keyItemHrid
+      ? openableDetail.keyItemHrid
+      : undefined;
+  let entryKeyHrid: string | undefined;
+
+  const match = DUNGEON_CHEST_RE.exec(chestHrid);
+  const isRefinement = Boolean(match?.[2]);
+  if (match) {
+    const prefix = match[1];
+    const candChestKey = `/items/${prefix}_chest_key`;
+    if (!chestKeyHrid && (itemMap?.[candChestKey] || DUNGEON_CHEST_KEYS[chestHrid])) {
+      chestKeyHrid = candChestKey;
+    }
+    if (!isRefinement) {
+      const candEntryKey = `/items/${prefix}_entry_key`;
+      if (itemMap?.[candEntryKey] || DUNGEON_ENTRY_KEYS[chestHrid]) {
+        entryKeyHrid = candEntryKey;
+      }
+    }
+  }
+
+  if (!isRefinement && !entryKeyHrid && clientData?.actionDetailMap) {
+    for (const detail of Object.values<any>(clientData.actionDetailMap)) {
+      if (!detail?.combatZoneInfo?.isDungeon) continue;
+      const dInfo = detail.combatZoneInfo.dungeonInfo;
+      const rewards = Array.isArray(dInfo?.rewardDropTable) ? dInfo.rewardDropTable : [];
+      if (rewards.some((r: any) => r?.itemHrid === chestHrid)) {
+        if (typeof dInfo?.keyItemHrid === "string" && dInfo.keyItemHrid) {
+          entryKeyHrid = dInfo.keyItemHrid;
+        }
+        break;
+      }
+    }
+  }
+
+  return { chestKeyHrid, entryKeyHrid };
+}
 export const AURA_ABILITY_SUFFIXES = [
   "revive", "insanity", "invincible", "fierce_aura", "aqua_aura", "sylvan_aura", "flame_aura", "speed_aura", "critical_aura",
 ];
@@ -582,10 +630,10 @@ export class CombatPriceResolver {
           const ec = (drop.dropRate || 0) * ((drop.minCount || 0) + (drop.maxCount ?? drop.minCount ?? 0)) * 0.5;
           ask += p.ask * ec; bid += p.bid * ec; bidNet += p.bidNet * ec;
         }
-        const chestKey = DUNGEON_CHEST_KEYS[boxHrid];
-        if (chestKey) {
-          const fb = CHEST_COST_FALLBACKS[boxHrid], kp = this.getAllPriceModes(chestKey);
-          const ep = DUNGEON_ENTRY_KEYS[boxHrid] ? this.getAllPriceModes(DUNGEON_ENTRY_KEYS[boxHrid]) : null;
+        const { chestKeyHrid, entryKeyHrid } = resolveDungeonKeyHrids(boxHrid, clientData);
+        if (chestKeyHrid) {
+          const fb = CHEST_COST_FALLBACKS[boxHrid], kp = this.getAllPriceModes(chestKeyHrid);
+          const ep = entryKeyHrid ? this.getAllPriceModes(entryKeyHrid) : null;
           const cAsk = (kp.ask || fb?.keyAsk || 0) + (ep ? ep.ask || fb?.entryAsk || 0 : 0);
           const cBid = (kp.bidNet || fb?.keyBid || 0) + (ep ? ep.bidNet || fb?.entryBid || 0 : 0);
           this.specialPrices.set(boxHrid, { ask: Math.max(0, ask - cBid), bid: Math.max(0, bid - cAsk), bidNet: Math.max(0, bidNet - cAsk) });
@@ -742,7 +790,7 @@ export class CombatMapRegistry {
       return { mapType: "dungeon", spawnInfo: entry.spawnInfo, bossCount: completed, normalCount: 0, bossDrops: { _dungeon: dungeonModels }, monsterDrops: {} };
     }
 
-    const tierMult = 1 + 0.1 * tier, qtyMult = (1 + dq) / partySize;
+    const tierMult = 1 + 0.2 * tier, qtyMult = (1 + dq) / partySize;
     const convert = (drops: RawMapDrop[]): ItemDropModel[] => {
       const list: ItemDropModel[] = [];
       for (const drop of drops) {
@@ -761,7 +809,7 @@ export class CombatMapRegistry {
 
   getItemRarity(itemHrid: string, unitPrice: number): number {
     const freq = this.itemFreq.get(itemHrid) ?? 0;
-    if (freq >= 1 || unitPrice <= 1000) return itemHrid.includes("_chest") ? 0 : -1;
+    if (freq >= 1 || unitPrice <= 1000) return itemHrid.includes("_chest") || itemHrid.includes("purdoras_box") ? 0 : -1;
     if (itemHrid.includes("_aura") || itemHrid === "/items/revive" || itemHrid === "/items/insanity" || itemHrid === "/items/invincible") return 6;
     if (unitPrice >= 2e6) return 5;
     if (unitPrice >= 8e5) return 4;
