@@ -36,6 +36,7 @@ const banner = `// ==UserScript==
 // @match        https://test.milkywayidle.com/*
 // @match        https://www.milkywayidlecn.com/*
 // @match        https://test.milkywayidlecn.com/*
+// @match        https://shykai.github.io/MWICombatSimulatorTest/*
 // @icon         ${iconDataUri}
 // @run-at       document-start
 // @grant        GM_getValue

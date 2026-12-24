@@ -9,13 +9,18 @@ import {
 } from "./core";
 import { mountPixelTheme } from "./core/pixel-theme";
 import { HUGUNN_VERSION } from "./core/version";
-import { combatModules, isLabyrinthWorkerActive } from "./features/combat";
+import { combatModules, isLabyrinthWorkerActive, runShykaiSimulatorAutoImport } from "./features/combat";
 import { marketModules } from "./features/market";
 import { plannerModules } from "./features/planner";
 
 const VERSION = HUGUNN_VERSION;
 
 function bootstrap(): void {
+  if (typeof location !== "undefined" && location.hostname === "shykai.github.io") {
+    runShykaiSimulatorAutoImport();
+    return;
+  }
+
   const pageWin = getPageWindow() as any;
   if (pageWin.__MWI_LITE_BOOTSTRAPPED__ || (window as any).__MWI_LITE_BOOTSTRAPPED__) {
     return;
