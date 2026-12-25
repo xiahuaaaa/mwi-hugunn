@@ -739,7 +739,7 @@ test("resolveTaskCardIcon resolves combat monster icons Fiber-first even with Ch
   const board = await loadTsModule("src/features/planner/task-board.ts");
   const zoneOrder = new Map([
     ["/monsters/sky_dragon", 1200010],
-    ["/monsters/ancient_dragon", 1200500],
+    ["/monsters/elder_dragon", 1200500],
     ["/monsters/orion", 1300500],
   ]);
 
@@ -760,12 +760,12 @@ test("resolveTaskCardIcon resolves combat monster icons Fiber-first even with Ch
     board.resolveTaskCardIcon({
       isCombat: true,
       taskTarget: "远古巨龙",
-      quest: { id: 102, monsterHrid: "/monsters/ancient_dragon" },
+      quest: { id: 102, monsterHrid: "/monsters/elder_dragon" },
       clientData: { combatMonsterDetailMap: {} },
       monsterZoneOrder: zoneOrder,
       resolveMonsterHrid: () => null,
     }),
-    { spriteType: "monsters", symbolId: "ancient_dragon", monsterSortIndex: 1200500 }
+    { spriteType: "monsters", symbolId: "elder_dragon", monsterSortIndex: 1200500 }
   );
 
   // Even when a brand-new monster is unknown to any static dictionary, Fiber monsterHrid still resolves
@@ -789,7 +789,7 @@ test("resolveTaskCardIcon & resolveMonsterHridFromText support English and Chine
       "/monsters/frostfire_dragon": { hrid: "/monsters/frostfire_dragon", name: "Frostfire Dragon" },
       "/monsters/evergreen_dragon": { hrid: "/monsters/evergreen_dragon", name: "Evergreen Dragon" },
       "/monsters/sky_dragon": { hrid: "/monsters/sky_dragon", name: "Sky Dragon" },
-      "/monsters/ancient_dragon": { hrid: "/monsters/ancient_dragon", name: "Ancient Dragon" },
+      "/monsters/elder_dragon": { hrid: "/monsters/elder_dragon", name: "Elder Dragon" },
       "/monsters/pegasus": { hrid: "/monsters/pegasus", name: "Pegasus" },
       "/monsters/gemini": { hrid: "/monsters/gemini", name: "Gemini" },
       "/monsters/leo": { hrid: "/monsters/leo", name: "Leo" },
@@ -814,7 +814,7 @@ test("resolveTaskCardIcon & resolveMonsterHridFromText support English and Chine
     ["冰火龙", "frostfire_dragon"],
     ["常青龙", "evergreen_dragon"],
     ["天空龙Z1", "sky_dragon"],
-    ["远古巨龙", "ancient_dragon"],
+    ["远古巨龙", "elder_dragon"],
     ["飞马座", "pegasus"],
     ["双子座", "gemini"],
     ["狮子座", "leo"],
@@ -829,14 +829,6 @@ test("resolveTaskCardIcon & resolveMonsterHridFromText support English and Chine
       `Chinese fallback failed for ${label}`
     );
   }
-
-  // Prefers ice_fire_dragon when clientData uses /monsters/ice_fire_dragon
-  const altClientData = {
-    combatMonsterDetailMap: {
-      "/monsters/ice_fire_dragon": { hrid: "/monsters/ice_fire_dragon", name: "Ice Fire Dragon" },
-    },
-  };
-  assert.equal(board.resolveMonsterHridFromText("冰火龙", altClientData), "/monsters/ice_fire_dragon");
 });
 
 test("resolveTaskCardIcon resolves non-combat Lv100 gathering tasks via Fiber actionHrid and text fallback", async () => {
@@ -877,12 +869,13 @@ test("i18n.getMonsterName falls back to Chinese names for 12/24 Dragon Planet & 
   globalThis.location = { hostname: "www.milkywayidle.com" };
 
   try {
-    const { i18n } = await loadTsModule("src/core/i18n.ts");
+    const { i18n, FALLBACK_MONSTER_NAMES_ZH } = await loadTsModule("src/core/i18n.ts");
+    assert.equal(FALLBACK_MONSTER_NAMES_ZH["/monsters/ancient_dragon"], undefined);
+    assert.equal(FALLBACK_MONSTER_NAMES_ZH["/monsters/ice_fire_dragon"], undefined);
     assert.equal(i18n.getMonsterName("/monsters/frostfire_dragon"), "冰火龙");
-    assert.equal(i18n.getMonsterName("/monsters/ice_fire_dragon"), "冰火龙");
     assert.equal(i18n.getMonsterName("/monsters/evergreen_dragon"), "常青龙");
     assert.equal(i18n.getMonsterName("/monsters/sky_dragon"), "天空龙");
-    assert.equal(i18n.getMonsterName("/monsters/ancient_dragon"), "远古巨龙");
+    assert.equal(i18n.getMonsterName("/monsters/elder_dragon"), "远古巨龙");
     assert.equal(i18n.getMonsterName("/monsters/pegasus"), "飞马座");
     assert.equal(i18n.getMonsterName("/monsters/gemini"), "双子座");
     assert.equal(i18n.getMonsterName("/monsters/leo"), "狮子座");
@@ -894,6 +887,71 @@ test("i18n.getMonsterName falls back to Chinese names for 12/24 Dragon Planet & 
     globalThis.document = prevDoc;
     globalThis.location = prevLoc;
   }
+});
+
+test("namespaceMonsterSpriteSvg prefixes nested <use>, clip-path, and gradient IDs without collisions", async () => {
+  const board = await loadTsModule("src/features/planner/task-board.ts");
+  const rawSprite = `<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <clipPath id="bja"><rect width="40" height="40"/></clipPath>
+    <path id="bjb" d="M4 20 L20 4 L36 20 Z"/>
+    <linearGradient id="bjc"><stop offset="0%" stop-color="#38bdf8"/><stop offset="100%" stop-color="#f97316"/></linearGradient>
+  </defs>
+  <symbol id="granite_golem" viewBox="0 0 40 40">
+    <path d="M5 5 H35 V35 H5 Z" fill="#94a3b8"/>
+  </symbol>
+  <symbol id="frostfire_dragon" viewBox="0 0 40 40">
+    <g clip-path="url(#bja)">
+      <use xlink:href="#bjb" fill="url(#bjc)"/>
+    </g>
+  </symbol>
+</svg>`;
+
+  const parsed = board.namespaceMonsterSpriteSvg(rawSprite);
+  assert.ok(parsed);
+  assert.equal(parsed.symbolIds.has("frostfire_dragon"), true);
+  assert.equal(parsed.symbolIds.has("granite_golem"), true);
+  assert.equal(parsed.symbolIds.has("bjb"), false);
+
+  // All internal IDs and references are namespaced
+  assert.ok(parsed.svgMarkup.includes('id="mwi-lite-ms-frostfire_dragon"'));
+  assert.ok(parsed.svgMarkup.includes('id="mwi-lite-ms-bja"'));
+  assert.ok(parsed.svgMarkup.includes('id="mwi-lite-ms-bjb"'));
+  assert.ok(parsed.svgMarkup.includes('id="mwi-lite-ms-bjc"'));
+  assert.ok(parsed.svgMarkup.includes('clip-path="url(#mwi-lite-ms-bja)"'));
+  assert.ok(parsed.svgMarkup.includes('xlink:href="#mwi-lite-ms-bjb"'));
+  assert.ok(parsed.svgMarkup.includes('fill="url(#mwi-lite-ms-bjc)"'));
+  // Auto-adds xmlns:xlink when xlink:href is used without namespace declaration
+  assert.ok(parsed.svgMarkup.includes('xmlns:xlink="http://www.w3.org/1999/xlink"'));
+  // No raw unprefixed IDs remain
+  assert.equal(parsed.svgMarkup.includes('id="bjb"'), false);
+  assert.equal(parsed.svgMarkup.includes('href="#bjb"'), false);
+  assert.equal(parsed.svgMarkup.includes("url(#bja)"), false);
+
+  // Invalid inputs return null cleanly
+  assert.equal(board.namespaceMonsterSpriteSvg("<div>not svg</div>"), null);
+
+  // resolveTaskIconUseHref waits until inline monster sprite is ready, then uses local #mwi-lite-ms- ref
+  const spriteUrl = "/static/media/combat_monsters_sprite.cf594018.svg";
+  assert.equal(
+    board.resolveTaskIconUseHref({ spriteType: "monsters", symbolId: "frostfire_dragon" }, spriteUrl, null),
+    null
+  );
+  assert.equal(
+    board.resolveTaskIconUseHref({ spriteType: "monsters", symbolId: "frostfire_dragon" }, spriteUrl, parsed.symbolIds),
+    "#mwi-lite-ms-frostfire_dragon"
+  );
+  // Unknown monster symbol falls back to external sprite URL once sprite is loaded
+  assert.equal(
+    board.resolveTaskIconUseHref({ spriteType: "monsters", symbolId: "future_boss" }, spriteUrl, parsed.symbolIds),
+    `${spriteUrl}#future_boss`
+  );
+  // Items and actions continue using external sprite URLs directly
+  assert.equal(
+    board.resolveTaskIconUseHref({ spriteType: "items", symbolId: "eternal_milk" }, "/static/media/items_sprite.svg", null),
+    "/static/media/items_sprite.svg#eternal_milk"
+  );
 });
 
 
