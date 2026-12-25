@@ -67,6 +67,80 @@ type TaskSortMode = "skill" | "name";
 export type SpriteType = "items" | "actions" | "monsters";
 export interface ActionIconSprite { readonly spriteType: SpriteType; readonly symbolId: string; }
 export interface ResolvedTaskCardIcon extends ActionIconSprite { readonly monsterSortIndex: number; }
+export const MONSTER_SPRITE_HOST_ID = "mwi-lite-monster-sprite-host";
+export const MONSTER_SPRITE_ID_PREFIX = "mwi-lite-ms-";
+export interface NamespacedMonsterSprite {
+  readonly svgMarkup: string;
+  readonly symbolIds: ReadonlySet<string>;
+}
+
+export function namespaceMonsterSpriteSvg(
+  svgText: string,
+  prefix = MONSTER_SPRITE_ID_PREFIX
+): NamespacedMonsterSprite | null {
+  if (typeof svgText !== "string") return null;
+  const start = svgText.search(/<svg\b/i);
+  const end = svgText.search(/<\/svg\s*>/i);
+  if (start < 0 || end < start) return null;
+  const closeIdx = svgText.indexOf(">", end);
+  if (closeIdx < 0) return null;
+  const rawSvg = svgText.slice(start, closeIdx + 1);
+
+  const definedIds = new Set<string>();
+  const symbolIds = new Set<string>();
+  const tagRe = /<[a-zA-Z][^>]*>/g;
+  const idAttrRe = /\bid\s*=\s*(["'])([^"']+)\1/g;
+
+  rawSvg.replace(tagRe, (tag) => {
+    const isSymbol = /^<symbol(?:\s|>|\/)/i.test(tag);
+    idAttrRe.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = idAttrRe.exec(tag))) {
+      const id = m[2];
+      if (!id) continue;
+      definedIds.add(id);
+      if (isSymbol) symbolIds.add(id);
+    }
+    return tag;
+  });
+
+  let rewritten = rawSvg.replace(tagRe, (tag) =>
+    tag
+      .replace(/\b(id\s*=\s*)(["'])([^"']+)\2/g, (all, attr, q, id) =>
+        definedIds.has(id) ? `${attr}${q}${prefix}${id}${q}` : all
+      )
+      .replace(/\b((?:xlink:)?href\s*=\s*)(["'])#([^"']+)\2/g, (all, attr, q, id) =>
+        definedIds.has(id) ? `${attr}${q}#${prefix}${id}${q}` : all
+      )
+  );
+
+  rewritten = rewritten.replace(/url\(\s*(["']?)#([^)"'\s]+)\1\s*\)/g, (all, q, id) =>
+    definedIds.has(id) ? `url(${q}#${prefix}${id}${q})` : all
+  );
+
+  if (/\bxlink:/.test(rewritten) && !/\bxmlns:xlink\s*=/.test(rewritten)) {
+    rewritten = rewritten.replace(/^<svg\b/i, '<svg xmlns:xlink="http://www.w3.org/1999/xlink"');
+  }
+
+  return { svgMarkup: rewritten, symbolIds };
+}
+
+export function resolveTaskIconUseHref(
+  resolved: ActionIconSprite,
+  spriteUrl: string,
+  inlineMonsterSymbols?: ReadonlySet<string> | null,
+  prefix = MONSTER_SPRITE_ID_PREFIX
+): string | null {
+  if (!resolved.symbolId) return null;
+  if (resolved.spriteType === "monsters") {
+    if (!inlineMonsterSymbols) return null;
+    if (inlineMonsterSymbols.size === 0 || inlineMonsterSymbols.has(resolved.symbolId)) {
+      return `#${prefix}${resolved.symbolId}`;
+    }
+    return spriteUrl ? `${spriteUrl}#${resolved.symbolId}` : null;
+  }
+  return spriteUrl ? `${spriteUrl}#${resolved.symbolId}` : null;
+}
 export interface ResolveTaskCardIconInput {
   readonly isCombat: boolean;
   readonly taskTarget: string;
@@ -450,6 +524,9 @@ export function createTaskBoardModule(): FeatureModule {
   const spriteUrls: Partial<Record<SpriteType, string>> = {};
   let manifestFetching: Promise<void> | null = null;
   let manifestDone = false, manifestNextRetryTs = 0;
+  let monsterSpriteCache: { url: string; parsed: NamespacedMonsterSprite } | null = null;
+  let monsterSpriteFetching: Promise<void> | null = null;
+  let monsterSpriteNextRetryTs = 0;
   let actionNameToHrid: Map<string, string> | null = null, monsterNameToHrid: Map<string, string> | null = null;
   let monsterZoneOrder: Map<string, number> | null = null, bossMonsterHrids: Set<string> | null = null;
   let clientLookupBuilt = false, i18nLookupBuilt = false;
@@ -600,6 +677,52 @@ export function createTaskBoardModule(): FeatureModule {
     });
   };
 
+  const mountInlineMonsterSprite = (url: string, parsed: NamespacedMonsterSprite): boolean => {
+    if (destroyed || !document.body) return false;
+    const existing = document.getElementById(MONSTER_SPRITE_HOST_ID);
+    if (existing && existing.getAttribute("data-mwi-sprite-url") === url) return true;
+    existing?.remove();
+    const doc = new DOMParser().parseFromString(parsed.svgMarkup, "image/svg+xml");
+    const svgRoot = doc.documentElement;
+    if (!svgRoot || svgRoot.tagName.toLowerCase() !== "svg" || doc.querySelector("parsererror")) return false;
+    const imported = document.importNode(svgRoot, true) as unknown as SVGSVGElement;
+    imported.id = MONSTER_SPRITE_HOST_ID;
+    imported.setAttribute("data-mwi-lite", "1");
+    imported.setAttribute("data-mwi-sprite-url", url);
+    imported.setAttribute("aria-hidden", "true");
+    imported.setAttribute("style", "position:absolute;width:0;height:0;overflow:hidden;pointer-events:none");
+    imported.removeAttribute("width");
+    imported.removeAttribute("height");
+    document.body.appendChild(imported);
+    return true;
+  };
+
+  const ensureInlineMonsterSprite = (url: string): ReadonlySet<string> | null => {
+    if (!url) return null;
+    if (monsterSpriteCache && monsterSpriteCache.url === url) {
+      return mountInlineMonsterSprite(url, monsterSpriteCache.parsed) ? monsterSpriteCache.parsed.symbolIds : null;
+    }
+    if (monsterSpriteFetching || Date.now() < monsterSpriteNextRetryTs) return null;
+    monsterSpriteFetching = (async () => {
+      try {
+        const res = await fetch(url);
+        if (!res.ok) { monsterSpriteNextRetryTs = Date.now() + 5000; return; }
+        const text = await res.text();
+        const parsed = namespaceMonsterSpriteSvg(text);
+        if (!parsed) { monsterSpriteNextRetryTs = Date.now() + 5000; return; }
+        monsterSpriteCache = { url, parsed };
+        if (!destroyed && mountInlineMonsterSprite(url, parsed)) {
+          ctx?.domScheduler.scheduleRun(false);
+        }
+      } catch {
+        monsterSpriteNextRetryTs = Date.now() + 5000;
+      } finally {
+        monsterSpriteFetching = null;
+      }
+    })();
+    return null;
+  };
+
   const renderTaskIcons = (
     cards: HTMLElement[],
     fiberQuests?: Map<HTMLElement, TaskQuestLike | null>,
@@ -624,9 +747,15 @@ export function createTaskBoardModule(): FeatureModule {
         needManifest = true;
         continue;
       }
+      const inlineMonsterSymbols = resolved.spriteType === "monsters" ? ensureInlineMonsterSprite(spriteUrl) : null;
+      const useHref = resolveTaskIconUseHref(resolved, spriteUrl, inlineMonsterSymbols);
+      if (!useHref) {
+        card.removeAttribute("data-mwi-task-icon");
+        continue;
+      }
       const wrap = createEl("span", {
         className: "mwi-lite-task-icon", "data-mwi-lite": "1",
-        innerHTML: `<svg width="20" height="20" aria-hidden="true"><use href="${spriteUrl}#${resolved.symbolId}"></use></svg>`,
+        innerHTML: `<svg width="20" height="20" aria-hidden="true"><use href="${useHref}"></use></svg>`,
       });
       parsed.nameEl.insertBefore(wrap, parsed.nameEl.firstChild);
       card.setAttribute("data-mwi-task-icon", parsed.fullText);
@@ -1400,7 +1529,7 @@ export function createTaskBoardModule(): FeatureModule {
 .mwi-lite-task-claim-next{font-variant-numeric:tabular-nums!important}
 .mwi-lite-task-claim-next[data-ready="1"]{border-color:var(--mwi-px-gold,#fde047)!important;background:var(--mwi-px-btn-gold)!important;color:#fef08a!important;box-shadow:0 0 0 1px #080d1a,inset 1px 1px 0 #eab308!important}
 .mwi-lite-task-claim-next:disabled{opacity:.5;cursor:not-allowed!important;background:linear-gradient(180deg,#27324a 0%,#1a2235 100%)!important;border-color:#64748b!important;color:#94a3b8!important}
-.mwi-lite-task-icon{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;margin-right:6px;background:#0e1634;border:1px solid var(--mwi-px-border-inner,#4f6fc4);box-shadow:0 0 0 1px #070b16;vertical-align:middle;pointer-events:none;flex-shrink:0}.mwi-lite-task-icon svg{display:block}
+.mwi-lite-task-icon{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;margin-right:6px;background:#0e1634;border:1px solid var(--mwi-px-border-inner,#4f6fc4);box-shadow:0 0 0 1px #070b16;vertical-align:middle;pointer-events:none;flex-shrink:0}.mwi-lite-task-icon svg{width:20px;height:20px;display:block}
 ${TASK_ACTION_SEL}{display:flex!important;align-items:center!important;justify-content:flex-start!important;flex-wrap:wrap!important;gap:4px 8px!important}
 .mwi-lite-task-stock-group{display:inline-flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:4px;max-width:100%;margin-left:auto}
 .mwi-lite-task-stock{display:inline-flex;align-items:center;max-width:100%;padding:1px 6px;font:700 11px/1.35 var(--mwi-px-mono,monospace);font-variant-numeric:tabular-nums;background:#0b1228;border:1px solid var(--mwi-px-border-inner,#4f6fc4);box-shadow:0 0 0 1px #070b16;color:var(--mwi-px-accent,#93c5fd);white-space:nowrap;flex-shrink:0}
@@ -1448,6 +1577,7 @@ ${TASK_INFO_SEL} :has(> .${TASK_PROGRESS_CLASS}){display:flex!important;align-it
         destroyed = true;
         manifestDone = false;
         manifestNextRetryTs = 0;
+        monsterSpriteNextRetryTs = 0;
         isQuickQueueing = false;
         manualSortedActive = false;
         clearTaskPins();
@@ -1467,7 +1597,7 @@ ${TASK_INFO_SEL} :has(> .${TASK_PROGRESS_CLASS}){display:flex!important;align-it
         timers = [];
         lastTaskListRef = null;
         document
-          .querySelectorAll(`.mwi-lite-task-toolbar, .mwi-lite-task-icon, .mwi-lite-task-stock-group, .mwi-lite-task-stock, .${TASK_QUEUED_BADGE_CLASS}, .${TASK_PROGRESS_CLASS}, .${TASK_QUEUE_BTN_CLASS}, #${TASK_N1_ID}, #${FREEZE_OVERLAY_ID}`)
+          .querySelectorAll(`.mwi-lite-task-toolbar, .mwi-lite-task-icon, .mwi-lite-task-stock-group, .mwi-lite-task-stock, .${TASK_QUEUED_BADGE_CLASS}, .${TASK_PROGRESS_CLASS}, .${TASK_QUEUE_BTN_CLASS}, #${TASK_N1_ID}, #${FREEZE_OVERLAY_ID}, #${MONSTER_SPRITE_HOST_ID}`)
           .forEach((el) => el.remove());
         for (const attr of ["data-mwi-task-icon", "data-mwi-task-stock", "data-mwi-task-progress", "data-mwi-task-queued", "data-mwi-task-queued-sig"]) {
           document.querySelectorAll(`[${attr}]`).forEach((el) => el.removeAttribute(attr));

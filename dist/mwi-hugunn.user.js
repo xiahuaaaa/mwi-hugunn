@@ -2,7 +2,7 @@
 // @name         MWI · Hugunn
 // @name:zh-CN   MWI · Hugunn
 // @namespace    https://milkywayidle.com/mwi-hugunn
-// @version      1.11.0
+// @version      1.11.1
 // @description  Tired of reinstalling a pile of laggy, mismatched scripts on every device? Fast! Lightweight! One script is all you need—come fight me if it's not! 15-in-1 MWI suite, zero deps & 100% read-only.
 // @description:zh-CN 受够了换设备就重装一堆卡顿又杂乱的脚本？快速！轻量！一个就够！不好用你来打我！15合1 MWI 聚合插件（市场/规划/迷宫/战斗），零依赖纯只读。
 // @author       adudu
@@ -1356,10 +1356,9 @@
   // src/core/i18n.ts
   var FALLBACK_MONSTER_NAMES_ZH = {
     "/monsters/frostfire_dragon": "冰火龙",
-    "/monsters/ice_fire_dragon": "冰火龙",
     "/monsters/evergreen_dragon": "常青龙",
     "/monsters/sky_dragon": "天空龙",
-    "/monsters/ancient_dragon": "远古巨龙",
+    "/monsters/elder_dragon": "远古巨龙",
     "/monsters/pegasus": "飞马座",
     "/monsters/gemini": "双子座",
     "/monsters/leo": "狮子座",
@@ -2288,7 +2287,7 @@
   }
 
   // src/core/version.ts
-  var HUGUNN_VERSION = true ? "1.11.0" : "dev";
+  var HUGUNN_VERSION = true ? "1.11.1" : "dev";
 
   // src/core/settings-ui.ts
   var SETTINGS_BTN_ID = "mwi-lite-settings-btn";
@@ -16511,6 +16510,62 @@ ${PANEL_SEL} [class*="MarketplacePanel_listingCount__"]{margin-right:auto!import
   var STOP_BTN_RE = /^(停止|Stop)$/i;
   var QUICK_QUEUE_ASYNC_TIMEOUT_MS = 600;
   var QUEUE_FEEDBACK_TTL_MS = 1200;
+  var MONSTER_SPRITE_HOST_ID = "mwi-lite-monster-sprite-host";
+  var MONSTER_SPRITE_ID_PREFIX = "mwi-lite-ms-";
+  function namespaceMonsterSpriteSvg(svgText, prefix = MONSTER_SPRITE_ID_PREFIX) {
+    if (typeof svgText !== "string") return null;
+    const start = svgText.search(/<svg\b/i);
+    const end = svgText.search(/<\/svg\s*>/i);
+    if (start < 0 || end < start) return null;
+    const closeIdx = svgText.indexOf(">", end);
+    if (closeIdx < 0) return null;
+    const rawSvg = svgText.slice(start, closeIdx + 1);
+    const definedIds = /* @__PURE__ */ new Set();
+    const symbolIds = /* @__PURE__ */ new Set();
+    const tagRe = /<[a-zA-Z][^>]*>/g;
+    const idAttrRe = /\bid\s*=\s*(["'])([^"']+)\1/g;
+    rawSvg.replace(tagRe, (tag) => {
+      const isSymbol = /^<symbol(?:\s|>|\/)/i.test(tag);
+      idAttrRe.lastIndex = 0;
+      let m;
+      while (m = idAttrRe.exec(tag)) {
+        const id = m[2];
+        if (!id) continue;
+        definedIds.add(id);
+        if (isSymbol) symbolIds.add(id);
+      }
+      return tag;
+    });
+    let rewritten = rawSvg.replace(
+      tagRe,
+      (tag) => tag.replace(
+        /\b(id\s*=\s*)(["'])([^"']+)\2/g,
+        (all, attr, q, id) => definedIds.has(id) ? `${attr}${q}${prefix}${id}${q}` : all
+      ).replace(
+        /\b((?:xlink:)?href\s*=\s*)(["'])#([^"']+)\2/g,
+        (all, attr, q, id) => definedIds.has(id) ? `${attr}${q}#${prefix}${id}${q}` : all
+      )
+    );
+    rewritten = rewritten.replace(
+      /url\(\s*(["']?)#([^)"'\s]+)\1\s*\)/g,
+      (all, q, id) => definedIds.has(id) ? `url(${q}#${prefix}${id}${q})` : all
+    );
+    if (/\bxlink:/.test(rewritten) && !/\bxmlns:xlink\s*=/.test(rewritten)) {
+      rewritten = rewritten.replace(/^<svg\b/i, '<svg xmlns:xlink="http://www.w3.org/1999/xlink"');
+    }
+    return { svgMarkup: rewritten, symbolIds };
+  }
+  function resolveTaskIconUseHref(resolved, spriteUrl, inlineMonsterSymbols, prefix = MONSTER_SPRITE_ID_PREFIX) {
+    if (!resolved.symbolId) return null;
+    if (resolved.spriteType === "monsters") {
+      if (!inlineMonsterSymbols) return null;
+      if (inlineMonsterSymbols.size === 0 || inlineMonsterSymbols.has(resolved.symbolId)) {
+        return `#${prefix}${resolved.symbolId}`;
+      }
+      return spriteUrl ? `${spriteUrl}#${resolved.symbolId}` : null;
+    }
+    return spriteUrl ? `${spriteUrl}#${resolved.symbolId}` : null;
+  }
   var SKILL_ORDER = {
     Milking: 1,
     "挤奶": 1,
@@ -16839,6 +16894,9 @@ ${PANEL_SEL} [class*="MarketplacePanel_listingCount__"]{margin-right:auto!import
     const spriteUrls = {};
     let manifestFetching = null;
     let manifestDone = false, manifestNextRetryTs = 0;
+    let monsterSpriteCache = null;
+    let monsterSpriteFetching = null;
+    let monsterSpriteNextRetryTs = 0;
     let actionNameToHrid = null, monsterNameToHrid = null;
     let monsterZoneOrder = null, bossMonsterHrids = null;
     let clientLookupBuilt = false, i18nLookupBuilt = false;
@@ -16985,6 +17043,56 @@ ${PANEL_SEL} [class*="MarketplacePanel_listingCount__"]{margin-right:auto!import
         resolveActionHrid: (target) => cd ? resolveActionHridByTarget(target, cd) : null
       });
     };
+    const mountInlineMonsterSprite = (url, parsed) => {
+      if (destroyed || !document.body) return false;
+      const existing = document.getElementById(MONSTER_SPRITE_HOST_ID);
+      if (existing && existing.getAttribute("data-mwi-sprite-url") === url) return true;
+      existing?.remove();
+      const doc = new DOMParser().parseFromString(parsed.svgMarkup, "image/svg+xml");
+      const svgRoot = doc.documentElement;
+      if (!svgRoot || svgRoot.tagName.toLowerCase() !== "svg" || doc.querySelector("parsererror")) return false;
+      const imported = document.importNode(svgRoot, true);
+      imported.id = MONSTER_SPRITE_HOST_ID;
+      imported.setAttribute("data-mwi-lite", "1");
+      imported.setAttribute("data-mwi-sprite-url", url);
+      imported.setAttribute("aria-hidden", "true");
+      imported.setAttribute("style", "position:absolute;width:0;height:0;overflow:hidden;pointer-events:none");
+      imported.removeAttribute("width");
+      imported.removeAttribute("height");
+      document.body.appendChild(imported);
+      return true;
+    };
+    const ensureInlineMonsterSprite = (url) => {
+      if (!url) return null;
+      if (monsterSpriteCache && monsterSpriteCache.url === url) {
+        return mountInlineMonsterSprite(url, monsterSpriteCache.parsed) ? monsterSpriteCache.parsed.symbolIds : null;
+      }
+      if (monsterSpriteFetching || Date.now() < monsterSpriteNextRetryTs) return null;
+      monsterSpriteFetching = (async () => {
+        try {
+          const res = await fetch(url);
+          if (!res.ok) {
+            monsterSpriteNextRetryTs = Date.now() + 5e3;
+            return;
+          }
+          const text = await res.text();
+          const parsed = namespaceMonsterSpriteSvg(text);
+          if (!parsed) {
+            monsterSpriteNextRetryTs = Date.now() + 5e3;
+            return;
+          }
+          monsterSpriteCache = { url, parsed };
+          if (!destroyed && mountInlineMonsterSprite(url, parsed)) {
+            ctx?.domScheduler.scheduleRun(false);
+          }
+        } catch {
+          monsterSpriteNextRetryTs = Date.now() + 5e3;
+        } finally {
+          monsterSpriteFetching = null;
+        }
+      })();
+      return null;
+    };
     const renderTaskIcons = (cards, fiberQuests, questById) => {
       detectDomSprites();
       let needManifest = false;
@@ -17005,10 +17113,16 @@ ${PANEL_SEL} [class*="MarketplacePanel_listingCount__"]{margin-right:auto!import
           needManifest = true;
           continue;
         }
+        const inlineMonsterSymbols = resolved.spriteType === "monsters" ? ensureInlineMonsterSprite(spriteUrl) : null;
+        const useHref = resolveTaskIconUseHref(resolved, spriteUrl, inlineMonsterSymbols);
+        if (!useHref) {
+          card.removeAttribute("data-mwi-task-icon");
+          continue;
+        }
         const wrap = createEl("span", {
           className: "mwi-lite-task-icon",
           "data-mwi-lite": "1",
-          innerHTML: `<svg width="20" height="20" aria-hidden="true"><use href="${spriteUrl}#${resolved.symbolId}"></use></svg>`
+          innerHTML: `<svg width="20" height="20" aria-hidden="true"><use href="${useHref}"></use></svg>`
         });
         parsed.nameEl.insertBefore(wrap, parsed.nameEl.firstChild);
         card.setAttribute("data-mwi-task-icon", parsed.fullText);
@@ -17737,7 +17851,7 @@ ${PANEL_SEL} [class*="MarketplacePanel_listingCount__"]{margin-right:auto!import
 .mwi-lite-task-claim-next{font-variant-numeric:tabular-nums!important}
 .mwi-lite-task-claim-next[data-ready="1"]{border-color:var(--mwi-px-gold,#fde047)!important;background:var(--mwi-px-btn-gold)!important;color:#fef08a!important;box-shadow:0 0 0 1px #080d1a,inset 1px 1px 0 #eab308!important}
 .mwi-lite-task-claim-next:disabled{opacity:.5;cursor:not-allowed!important;background:linear-gradient(180deg,#27324a 0%,#1a2235 100%)!important;border-color:#64748b!important;color:#94a3b8!important}
-.mwi-lite-task-icon{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;margin-right:6px;background:#0e1634;border:1px solid var(--mwi-px-border-inner,#4f6fc4);box-shadow:0 0 0 1px #070b16;vertical-align:middle;pointer-events:none;flex-shrink:0}.mwi-lite-task-icon svg{display:block}
+.mwi-lite-task-icon{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;margin-right:6px;background:#0e1634;border:1px solid var(--mwi-px-border-inner,#4f6fc4);box-shadow:0 0 0 1px #070b16;vertical-align:middle;pointer-events:none;flex-shrink:0}.mwi-lite-task-icon svg{width:20px;height:20px;display:block}
 ${TASK_ACTION_SEL}{display:flex!important;align-items:center!important;justify-content:flex-start!important;flex-wrap:wrap!important;gap:4px 8px!important}
 .mwi-lite-task-stock-group{display:inline-flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:4px;max-width:100%;margin-left:auto}
 .mwi-lite-task-stock{display:inline-flex;align-items:center;max-width:100%;padding:1px 6px;font:700 11px/1.35 var(--mwi-px-mono,monospace);font-variant-numeric:tabular-nums;background:#0b1228;border:1px solid var(--mwi-px-border-inner,#4f6fc4);box-shadow:0 0 0 1px #070b16;color:var(--mwi-px-accent,#93c5fd);white-space:nowrap;flex-shrink:0}
@@ -17787,6 +17901,7 @@ ${TASK_INFO_SEL} :has(> .${TASK_PROGRESS_CLASS}){display:flex!important;align-it
           destroyed = true;
           manifestDone = false;
           manifestNextRetryTs = 0;
+          monsterSpriteNextRetryTs = 0;
           isQuickQueueing = false;
           manualSortedActive = false;
           clearTaskPins();
@@ -17811,7 +17926,7 @@ ${TASK_INFO_SEL} :has(> .${TASK_PROGRESS_CLASS}){display:flex!important;align-it
           timers.forEach((t) => clearTimeout(t));
           timers = [];
           lastTaskListRef = null;
-          document.querySelectorAll(`.mwi-lite-task-toolbar, .mwi-lite-task-icon, .mwi-lite-task-stock-group, .mwi-lite-task-stock, .${TASK_QUEUED_BADGE_CLASS}, .${TASK_PROGRESS_CLASS}, .${TASK_QUEUE_BTN_CLASS}, #${TASK_N1_ID}, #${FREEZE_OVERLAY_ID}`).forEach((el) => el.remove());
+          document.querySelectorAll(`.mwi-lite-task-toolbar, .mwi-lite-task-icon, .mwi-lite-task-stock-group, .mwi-lite-task-stock, .${TASK_QUEUED_BADGE_CLASS}, .${TASK_PROGRESS_CLASS}, .${TASK_QUEUE_BTN_CLASS}, #${TASK_N1_ID}, #${FREEZE_OVERLAY_ID}, #${MONSTER_SPRITE_HOST_ID}`).forEach((el) => el.remove());
           for (const attr of ["data-mwi-task-icon", "data-mwi-task-stock", "data-mwi-task-progress", "data-mwi-task-queued", "data-mwi-task-queued-sig"]) {
             document.querySelectorAll(`[${attr}]`).forEach((el) => el.removeAttribute(attr));
           }

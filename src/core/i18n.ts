@@ -3,10 +3,9 @@ import type { I18nAPI } from "./types";
 
 export const FALLBACK_MONSTER_NAMES_ZH: Readonly<Record<string, string>> = {
   "/monsters/frostfire_dragon": "冰火龙",
-  "/monsters/ice_fire_dragon": "冰火龙",
   "/monsters/evergreen_dragon": "常青龙",
   "/monsters/sky_dragon": "天空龙",
-  "/monsters/ancient_dragon": "远古巨龙",
+  "/monsters/elder_dragon": "远古巨龙",
   "/monsters/pegasus": "飞马座",
   "/monsters/gemini": "双子座",
   "/monsters/leo": "狮子座",
