@@ -53,7 +53,7 @@ export interface WishlistRule {
 }
 
 export interface TalismanWishlistConfig {
-  globalMinGrade: number; // 0 = Off, 1..5 = G1..G5
+  globalMinGrade: number; // 0 = Off, 1..6 = G1..G6
   rules: WishlistRule[];
 }
 
@@ -131,7 +131,7 @@ const BILINGUAL_ALIASES: ReadonlyArray<readonly string[]> = [
   ["伤害", "damage"],
   ["护甲", "armor"],
   ["闪避", "evasion"],
-  ["命中", "accuracy"],
+  ["精准度", "命中", "accuracy"],
   ["效率", "efficiency"],
   ["速度", "speed"],
   ["饮品浓度", "drink concentration"],
@@ -172,7 +172,7 @@ function clampGrade(raw: unknown, allowZero: boolean, fallback: number): number 
   const n = Math.trunc(Number(raw));
   if (!Number.isFinite(n)) return fallback;
   if (allowZero && n <= 0) return 0;
-  return Math.max(allowZero ? 0 : 1, Math.min(5, n));
+  return Math.max(allowZero ? 0 : 1, Math.min(6, n));
 }
 
 export function parseTalismanModifierRow(
@@ -185,7 +185,12 @@ export function parseTalismanModifierRow(
   if (!match) return null;
   const grade = Number.parseInt(match[1], 10);
   if (!Number.isFinite(grade) || grade < 1 || grade > 9) return null;
-  const name = rawLabel.replace(GRADE_RE, "").replace(/\s+/g, " ").trim();
+  const name = rawLabel
+    .replace(GRADE_RE, "")
+    .trim()
+    .replace(/^✦\s*/, "")
+    .replace(/\s+/g, " ")
+    .trim();
   if (!name) return null;
   return {
     rawLabel,
@@ -1117,7 +1122,8 @@ export function createTalismanRollerModule(): FeatureModule {
       [2, "G2+"],
       [3, "G3+"],
       [4, "G4+"],
-      [5, "G5"],
+      [5, "G5+"],
+      [6, "G6"],
     ];
     for (const [val, label] of gradeChoices) {
       const opt = createEl("option", { value: String(val), textContent: label }) as HTMLOptionElement;
@@ -1146,7 +1152,7 @@ export function createTalismanRollerModule(): FeatureModule {
     }
 
     const gradeSelect = createEl("select", { className: "mwi-px-input mwi-lite-tr-select" }) as HTMLSelectElement;
-    for (let g = 1; g <= 5; g++) {
+    for (let g = 1; g <= 6; g++) {
       const opt = createEl("option", { value: String(g), textContent: `>= G${g}` }) as HTMLOptionElement;
       if (g === 3) opt.selected = true;
       gradeSelect.appendChild(opt);
