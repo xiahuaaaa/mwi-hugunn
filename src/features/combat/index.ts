@@ -8,6 +8,7 @@ import {
 import { createLabyrinthHelperModule } from "./labyrinth-helper";
 import { createLabyrinthRateModule, isLabyrinthWorkerActive } from "./labyrinth-rate";
 import { createCombatSimExportModule, runShykaiSimulatorAutoImport } from "./sim-export";
+import { createTalismanRollerModule } from "./talisman-roller";
 
 export const combatModules: FeatureModule[] = [
   createLabyrinthRateModule(),
@@ -17,6 +18,7 @@ export const combatModules: FeatureModule[] = [
   createLoadoutBadgeModule(),
   createCombatScoreModule(),
   createCombatSimExportModule(),
+  createTalismanRollerModule(),
 ];
 
 export { isLabyrinthWorkerActive, runShykaiSimulatorAutoImport };
