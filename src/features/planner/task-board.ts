@@ -74,6 +74,20 @@ export interface NamespacedMonsterSprite {
   readonly symbolIds: ReadonlySet<string>;
 }
 
+const INLINEABLE_DEF_SHAPE_RE = /<(path|circle|rect|ellipse|polygon|polyline|line)\b([^>]*?)\/>/gi;
+const XML_ATTR_RE = /\b([a-zA-Z_:][\w:.-]*)\s*=\s*(["'])([^"']*)\2/g;
+const USE_GEOM_ATTRS = new Set(["x", "y", "width", "height", "transform"]);
+
+function parseXmlAttrs(attrStr: string): Array<{ name: string; quote: string; value: string }> {
+  const out: Array<{ name: string; quote: string; value: string }> = [];
+  XML_ATTR_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = XML_ATTR_RE.exec(attrStr))) {
+    out.push({ name: m[1], quote: m[2], value: m[3] });
+  }
+  return out;
+}
+
 export function namespaceMonsterSpriteSvg(
   svgText: string,
   prefix = MONSTER_SPRITE_ID_PREFIX
@@ -117,6 +131,86 @@ export function namespaceMonsterSpriteSvg(
   rewritten = rewritten.replace(/url\(\s*(["']?)#([^)"'\s]+)\1\s*\)/g, (all, q, id) =>
     definedIds.has(id) ? `url(${q}#${prefix}${id}${q})` : all
   );
+
+  // Hoist <defs> out of <symbol> into a top-level <defs> and inline nested <use>
+  // referencing local <symbol><defs> shapes so Chromium/WebKit never fail on shadow-tree
+  // resolution of <defs> nested inside <symbol> or nested <use xlink:href="#...">.
+  const hoistedDefsChunks: string[] = [];
+  rewritten = rewritten.replace(/(<symbol\b[^>]*>)([\s\S]*?)(<\/symbol>)/gi, (_full, openTag: string, body: string, closeTag: string) => {
+    if (!/<defs\b/i.test(body)) return `${openTag}${body}${closeTag}`;
+
+    const extractedDefs: string[] = [];
+    let cleanBody = body.replace(/<defs\b[^>]*>([\s\S]*?)<\/defs>/gi, (_dAll, defsInner: string) => {
+      if (defsInner.trim()) extractedDefs.push(defsInner);
+      return "";
+    });
+
+    if (!extractedDefs.length) return `${openTag}${cleanBody}${closeTag}`;
+
+    const localShapes = new Map<string, { tag: string; attrs: Array<{ name: string; quote: string; value: string }>; attrNames: Set<string> }>();
+    for (const chunk of extractedDefs) {
+      INLINEABLE_DEF_SHAPE_RE.lastIndex = 0;
+      let sm: RegExpExecArray | null;
+      while ((sm = INLINEABLE_DEF_SHAPE_RE.exec(chunk))) {
+        const shapeTag = sm[1];
+        const parsedAttrs = parseXmlAttrs(sm[2]);
+        const idAttr = parsedAttrs.find((a) => a.name === "id");
+        if (!idAttr?.value) continue;
+        const withoutId = parsedAttrs.filter((a) => a.name !== "id");
+        localShapes.set(idAttr.value, {
+          tag: shapeTag,
+          attrs: withoutId,
+          attrNames: new Set(withoutId.map((a) => a.name)),
+        });
+      }
+    }
+
+    const inlinedShapeIds = new Set<string>();
+    if (localShapes.size > 0 && /<use\b/i.test(cleanBody)) {
+      cleanBody = cleanBody.replace(/<use\b([^>]*?)(?:\/>|>\s*<\/use>)/gi, (useTag, attrStr: string) => {
+        const useAttrs = parseXmlAttrs(attrStr);
+        const hrefAttr = useAttrs.find((a) => a.name === "href" || a.name === "xlink:href");
+        if (!hrefAttr || !hrefAttr.value.startsWith("#")) return useTag;
+        const targetId = hrefAttr.value.slice(1);
+        const shape = localShapes.get(targetId);
+        if (!shape) return useTag;
+        if (useAttrs.some((a) => USE_GEOM_ATTRS.has(a.name))) return useTag;
+
+        const merged: string[] = [];
+        for (const a of shape.attrs) merged.push(`${a.name}=${a.quote}${a.value}${a.quote}`);
+        for (const a of useAttrs) {
+          if (a.name === "href" || a.name === "xlink:href" || a.name === "id" || shape.attrNames.has(a.name)) continue;
+          merged.push(`${a.name}=${a.quote}${a.value}${a.quote}`);
+        }
+        inlinedShapeIds.add(targetId);
+        return `<${shape.tag}${merged.length ? " " + merged.join(" ") : ""}/>`;
+      });
+    }
+
+    for (let chunk of extractedDefs) {
+      if (inlinedShapeIds.size > 0) {
+        chunk = chunk.replace(INLINEABLE_DEF_SHAPE_RE, (shapeFull, _tag, attrStr: string) => {
+          const idMatch = attrStr.match(/\bid\s*=\s*(["'])([^"']+)\1/);
+          const id = idMatch?.[2];
+          if (id && inlinedShapeIds.has(id) && !cleanBody.includes(`#${id}`)) return "";
+          return shapeFull;
+        });
+      }
+      if (chunk.trim()) hoistedDefsChunks.push(chunk);
+    }
+
+    return `${openTag}${cleanBody}${closeTag}`;
+  });
+
+  if (hoistedDefsChunks.length > 0) {
+    rewritten = rewritten.replace(/^<svg\b[^>]*>/i, (openSvg) => `${openSvg}<defs>${hoistedDefsChunks.join("")}</defs>`);
+  }
+
+  // Ensure any remaining <use xlink:href="#..."> also carries modern SVG2 href="#..."
+  rewritten = rewritten.replace(/<use\b[^>]*>/gi, (useTag) => {
+    if (/(?:^|\s)href\s*=/.test(useTag)) return useTag;
+    return useTag.replace(/\bxlink:href\s*=\s*(["'])(#[^"']+)\1/, (all, q, val) => `${all} href=${q}${val}${q}`);
+  });
 
   if (/\bxlink:/.test(rewritten) && !/\bxmlns:xlink\s*=/.test(rewritten)) {
     rewritten = rewritten.replace(/^<svg\b/i, '<svg xmlns:xlink="http://www.w3.org/1999/xlink"');
@@ -831,9 +925,9 @@ export function createTaskBoardModule(): FeatureModule {
     imported.setAttribute("data-mwi-lite", "1");
     imported.setAttribute("data-mwi-sprite-url", url);
     imported.setAttribute("aria-hidden", "true");
+    imported.setAttribute("width", "0");
+    imported.setAttribute("height", "0");
     imported.setAttribute("style", "position:absolute;width:0;height:0;overflow:hidden;pointer-events:none");
-    imported.removeAttribute("width");
-    imported.removeAttribute("height");
     document.body.appendChild(imported);
     return true;
   };
