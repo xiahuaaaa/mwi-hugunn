@@ -17,6 +17,10 @@ export const SIMULATOR_SUPPORTED_EQUIPMENT_TYPES: Set<string>;
 export const COMBAT_SIM_CHUNK_CACHE_BUST: string;
 export const COMBAT_MODEL_SIGNATURE: string;
 
+export function normalizeSimulatorBridgeBaseUrl(
+  rawUrl: string | null | undefined,
+  fallbackBaseUrl?: string
+): string;
 export function resolveCombatSimUrls(
   initClientData?: any | null,
   hostname?: string | null
