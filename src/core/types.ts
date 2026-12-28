@@ -83,6 +83,7 @@ export interface I18nAPI {
   getSkillName(skillHrid: string): string;
   getMonsterName(monsterHrid: string): string;
   getHouseRoomName(roomHrid: string): string;
+  getTalismanModifierName(hrid: string, detail?: any): string;
   getItemHridByName(name: string): string | null;
 }
 

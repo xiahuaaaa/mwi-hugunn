@@ -1,4 +1,5 @@
 import { createEl, escapeHtml, isFastVisible } from "../../core/dom-utils";
+import { resolveTalismanModifierBilingualAliases } from "../../core/i18n";
 import {
   DOM_SCOPE,
   type FeatureModule,
@@ -236,8 +237,11 @@ function expandKeywordTerms(keyword: string): string[] {
   const norm = keyword.trim().toLowerCase();
   if (!norm) return [];
   const terms = new Set<string>([norm]);
+  for (const alias of resolveTalismanModifierBilingualAliases(keyword)) {
+    terms.add(alias);
+  }
   for (const group of BILINGUAL_ALIASES) {
-    if (group.some((alias) => alias === norm)) {
+    if (group.some((alias) => terms.has(alias))) {
       for (const alias of group) terms.add(alias);
     }
   }
@@ -284,17 +288,24 @@ export function evaluateTalismanWishlist(
 
 export function getWishlistPresetOptions(
   clientData: any,
-  i18n?: Pick<I18nAPI, "getName" | "isZh">
+  i18n?: Pick<I18nAPI, "getName" | "isZh"> & Partial<Pick<I18nAPI, "getTalismanModifierName">>
 ): WishlistPresetOption[] {
   const out: WishlistPresetOption[] = [];
   const seen = new Set<string>();
   const map = clientData?.talismanModifierDetailMap;
+  const isZh = i18n ? i18n.isZh() : true;
 
   if (map && typeof map === "object") {
     for (const [hrid, detail] of Object.entries<any>(map)) {
       if (!detail || typeof detail !== "object") continue;
-      const localized = i18n?.getName?.(hrid, "talismanModifierNames") || "";
-      const fallbackName = typeof detail.name === "string" ? detail.name : hrid.replace("/talisman_modifiers/", "").replace(/_/g, " ");
+      const localized =
+        typeof i18n?.getTalismanModifierName === "function"
+          ? i18n.getTalismanModifierName(hrid, detail)
+          : i18n?.getName?.(hrid, "talismanModifierNames") || "";
+      const fallbackName =
+        typeof detail.name === "string"
+          ? detail.name
+          : hrid.replace("/talisman_modifiers/", "").replace(/_/g, " ");
       const label = (localized || fallbackName).trim();
       if (!label) continue;
       const key = label.toLowerCase();
@@ -305,7 +316,6 @@ export function getWishlistPresetOptions(
   }
 
   if (out.length === 0) {
-    const isZh = i18n ? i18n.isZh() : true;
     const defaults: Array<[string, string]> = [
       ["战斗稀有发现", "Combat Rare Find"],
       ["暴击率", "Critical Rate"],
@@ -320,6 +330,15 @@ export function getWishlistPresetOptions(
       const label = isZh ? zh : en;
       out.push({ keyword: label, label });
     }
+  }
+
+  if (out.length > 1) {
+    const locale = isZh ? "zh-CN" : "en";
+    const collator =
+      typeof Intl !== "undefined" && typeof Intl.Collator === "function"
+        ? new Intl.Collator(locale, { numeric: true, sensitivity: "base" })
+        : null;
+    out.sort((a, b) => (collator ? collator.compare(a.label, b.label) : a.label.localeCompare(b.label, locale)));
   }
 
   return out;

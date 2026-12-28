@@ -47,15 +47,17 @@ test("i18n methods remain self-bound when destructured", async () => {
   globalThis.location = { hostname: "www.milkywayidle.com" };
 
   const { i18n } = await importTsModule("src/core/i18n.ts");
-  const { getLang, isZh, t } = i18n;
+  const { getLang, isZh, t, getTalismanModifierName } = i18n;
   assert.equal(getLang(), "zh");
   assert.equal(isZh(), true);
   assert.equal(t("中文", "English"), "中文");
+  assert.equal(getTalismanModifierName("/talisman_modifiers/cooking_efficiency", { name: "Cooking Efficiency" }), "烹饪效率");
 
   globalThis.localStorage = { getItem: () => "en" };
   assert.equal(getLang(), "en");
   assert.equal(isZh(), false);
   assert.equal(t("中文", "English"), "English");
+  assert.equal(getTalismanModifierName("/talisman_modifiers/cooking_efficiency", { name: "Cooking Efficiency" }), "Cooking Efficiency");
 });
 
 test("escapeHtml escapes HTML meta characters", async () => {
