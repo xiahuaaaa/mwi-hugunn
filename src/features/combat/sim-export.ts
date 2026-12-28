@@ -16,6 +16,7 @@ export const SIM_TEST_URL = SIM_DIST_URL;
 export const SIM_IMPORT_HASH = "#mwiHugunnImport=1";
 
 const SIM_EXPORT_BAR_CLASS = "mwi-lite-sim-export-bar";
+const SIM_EXPORT_SLOT_CLASS = "mwi-lite-sim-export-slot";
 const SIM_EXPORT_SETTINGS_ROW_ID = "mwi-lite-sim-export-settings-row";
 const SIM_TOAST_ID = "mwi-hugunn-sim-import-toast";
 
@@ -718,6 +719,34 @@ export function createCombatSimExportModule(): FeatureModule {
     return bar;
   };
 
+  const isLoadoutsPanel = (el: Element | null): boolean =>
+    Boolean(el && typeof el.className === "string" && el.className.includes("LoadoutsPanel_"));
+
+  const hasClass = (el: Element | null, cls: string): boolean =>
+    Boolean(el && typeof el.className === "string" && el.className.split(/\s+/).includes(cls));
+
+  const isUnsafeGridOrRowContainer = (el: Element | null): boolean => {
+    if (!el) return false;
+    const getCS =
+      typeof globalThis.getComputedStyle === "function"
+        ? globalThis.getComputedStyle
+        : typeof window !== "undefined" && typeof window.getComputedStyle === "function"
+          ? window.getComputedStyle
+          : null;
+    if (!getCS) return false;
+    try {
+      const cs = getCS(el);
+      if (!cs) return false;
+      const display = (cs.display || "").toLowerCase();
+      if (display.includes("grid")) return true;
+      if (display.includes("flex")) {
+        const dir = (cs.flexDirection || "row").toLowerCase();
+        if (!dir.startsWith("column")) return true;
+      }
+    } catch {}
+    return false;
+  };
+
   const findVisiblePanel = (doc: Document): Element | null => {
     for (const sel of PANEL_SELECTORS) {
       const matches = doc.querySelectorAll(sel);
@@ -729,13 +758,31 @@ export function createCombatSimExportModule(): FeatureModule {
   };
 
   const findTopAnchor = (panel: Element): Element | null => {
-    const isLoadoutsRoot = typeof panel.className === "string" && panel.className.includes("LoadoutsPanel_");
-    const children = Array.from(panel.children || []);
+    const isLoadoutsRoot = isLoadoutsPanel(panel);
+    const children = Array.from(panel.children || []).filter(
+      (ch) => !hasClass(ch, SIM_EXPORT_SLOT_CLASS) && !hasClass(ch, SIM_EXPORT_BAR_CLASS)
+    );
 
     const directTabs = children.find(
       (ch) => typeof ch.className === "string" && ch.className.includes("TabsComponent_tabsContainer")
     );
     if (directTabs) return directTabs;
+
+    if (isLoadoutsRoot) {
+      // In LoadoutsPanel_, never descend into nested headers/rows; only anchor to direct flow children.
+      // Prefer placing cleanly below the native newLoadout/createLoadout control row so it cannot overlap it.
+      const directNewLoadout = children.find(
+        (ch) => typeof ch.className === "string" && /(?:newLoadout|createLoadout)/i.test(ch.className)
+      );
+      if (directNewLoadout) return directNewLoadout;
+
+      const directHeader = children.find(
+        (ch) => typeof ch.className === "string" && /header/i.test(ch.className)
+      );
+      if (directHeader) return directHeader;
+
+      return null;
+    }
 
     const directHeader = children.find(
       (ch) => typeof ch.className === "string" && ch.className.includes("Header")
@@ -743,45 +790,103 @@ export function createCombatSimExportModule(): FeatureModule {
     if (directHeader) return directHeader;
 
     const nestedTabs = panel.querySelector('[class*="TabsComponent_tabsContainer"]');
-    if (nestedTabs && (isLoadoutsRoot || !nestedTabs.closest('[class*="LoadoutsPanel_"]'))) {
+    if (nestedTabs && !nestedTabs.closest('[class*="LoadoutsPanel_"]')) {
       return nestedTabs;
     }
 
     const nestedHeader = panel.querySelector('[class*="Header"]');
-    if (nestedHeader && (isLoadoutsRoot || !nestedHeader.closest('[class*="LoadoutsPanel_"]'))) {
+    if (nestedHeader && !nestedHeader.closest('[class*="LoadoutsPanel_"]')) {
       return nestedHeader;
     }
 
-    return panel.firstElementChild;
+    return children[0] ?? panel.firstElementChild;
+  };
+
+  const resolvePanelMountPoint = (
+    doc: Document,
+    panel: Element
+  ): { parent: Element; beforeNode: ChildNode | null; wrapInSlot: boolean } => {
+    if (isLoadoutsPanel(panel)) {
+      const parent = panel.parentElement;
+      if (
+        isUnsafeGridOrRowContainer(panel) &&
+        parent &&
+        parent !== doc.body &&
+        parent !== doc.documentElement &&
+        !isUnsafeGridOrRowContainer(parent)
+      ) {
+        return { parent, beforeNode: panel, wrapInSlot: true };
+      }
+
+      const anchor = findTopAnchor(panel);
+      if (anchor && anchor.parentElement === panel) {
+        return { parent: panel, beforeNode: anchor.nextSibling, wrapInSlot: true };
+      }
+      return { parent: panel, beforeNode: panel.firstChild, wrapInSlot: true };
+    }
+
+    const anchor = findTopAnchor(panel);
+    if (anchor?.parentElement && !isUnsafeGridOrRowContainer(anchor.parentElement)) {
+      return { parent: anchor.parentElement, beforeNode: anchor.nextSibling, wrapInSlot: false };
+    }
+    return { parent: panel, beforeNode: panel.firstChild, wrapInSlot: false };
+  };
+
+  const createMountedBarNode = (wrapInSlot: boolean): HTMLElement => {
+    const bar = createActionBar(true);
+    if (!wrapInSlot) return bar;
+    const slot = createEl("div", {
+      className: SIM_EXPORT_SLOT_CLASS,
+      "data-mwi-lite": "1",
+    });
+    slot.appendChild(bar);
+    return slot;
   };
 
   const injectIntoPanel = (doc: Document, panel: Element | null) => {
-    if (!panel || !isFastVisible(panel)) return;
+    // Collect top-level panel mount roots (slots and bare bars outside Settings modal)
+    const existingPanelRoots = Array.from(
+      doc.querySelectorAll(`.${SIM_EXPORT_SLOT_CLASS}, .${SIM_EXPORT_BAR_CLASS}`)
+    ).filter((el) => {
+      if (el.closest(`#${SIM_EXPORT_SETTINGS_ROW_ID}`) || el.closest("#mwi-lite-settings-modal")) {
+        return false;
+      }
+      if (!hasClass(el, SIM_EXPORT_SLOT_CLASS) && el.closest(`.${SIM_EXPORT_SLOT_CLASS}`)) {
+        return false;
+      }
+      return true;
+    });
 
-    // Enforce a strict single-instance guard across the active route/page (outside Settings modal)
-    const existingPanelBars = Array.from(doc.querySelectorAll(`.${SIM_EXPORT_BAR_CLASS}`)).filter(
-      (el) => !el.closest(`#${SIM_EXPORT_SETTINGS_ROW_ID}`) && !el.closest("#mwi-lite-settings-modal")
-    );
-    const visibleBars = existingPanelBars.filter((el) => isFastVisible(el));
-    if (visibleBars.length > 0) {
-      // Deduplicate any stale or extra bars so at most 1 visible bar exists
-      for (const bar of existingPanelBars) {
-        if (bar !== visibleBars[0]) bar.remove();
+    if (!panel || !isFastVisible(panel)) {
+      // Clean up stale/orphaned bars when switching to tabs without a combat/loadout panel (e.g. Equipment / Labyrinth)
+      for (const root of existingPanelRoots) {
+        root.remove();
       }
       return;
     }
-    // Remove hidden/stale panel bars from previously active tabs before mounting on the new visible panel
-    for (const bar of existingPanelBars) {
-      bar.remove();
+
+    const { parent, beforeNode, wrapInSlot } = resolvePanelMountPoint(doc, panel);
+
+    const matchingRoot = existingPanelRoots.find(
+      (el) =>
+        el.parentElement === parent &&
+        hasClass(el, SIM_EXPORT_SLOT_CLASS) === wrapInSlot &&
+        isFastVisible(el)
+    );
+    if (matchingRoot) {
+      // Deduplicate any stale or extra bars so at most 1 visible bar exists
+      for (const root of existingPanelRoots) {
+        if (root !== matchingRoot) root.remove();
+      }
+      return;
     }
 
-    if (panel.querySelector(`.${SIM_EXPORT_BAR_CLASS}`)) return;
-    const anchor = findTopAnchor(panel);
-    if (anchor?.parentElement) {
-      anchor.parentElement.insertBefore(createActionBar(true), anchor.nextSibling);
-    } else {
-      panel.insertBefore(createActionBar(true), panel.firstChild);
+    // Remove stale/mismatched panel bars from previously active tabs before mounting on the new visible panel
+    for (const root of existingPanelRoots) {
+      root.remove();
     }
+
+    parent.insertBefore(createMountedBarNode(wrapInSlot), beforeNode);
   };
 
   const injectIntoSettingsModal = (doc: Document) => {
@@ -817,10 +922,12 @@ export function createCombatSimExportModule(): FeatureModule {
       unregStyle = ctx.addStyle(
         "combat-sim-export",
         `
-        .${SIM_EXPORT_BAR_CLASS} { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 5px; margin: 2px 0; }
-        .${SIM_EXPORT_BAR_CLASS}.compact { display: inline-flex; flex-wrap: nowrap; align-items: center; align-self: flex-start; width: fit-content; max-width: 100%; gap: 4px; margin: 2px 0; padding: 2px 5px; min-height: 0; line-height: 1.1; background: rgba(14, 22, 52, 0.85); border: 1px solid var(--mwi-px-border-inner, #4f6fc4); border-radius: 0; }
-        .${SIM_EXPORT_BAR_CLASS}.compact .mwi-px-btn { padding: 1px 6px; font-size: 11px; line-height: 1.2; min-height: 20px; }
-        .${SIM_EXPORT_BAR_CLASS} .mwi-lite-sim-select { max-width: 120px; font-size: 11px; padding: 1px 4px; height: 20px; line-height: 1.1; }
+        .${SIM_EXPORT_SLOT_CLASS} { display: flex; flex-wrap: wrap; align-items: center; flex: 0 0 auto; align-self: stretch; grid-column: 1 / -1; width: 100%; height: auto; min-height: 28px; box-sizing: border-box; margin: 4px 0 6px 0; position: relative; z-index: 1; }
+        .${SIM_EXPORT_BAR_CLASS} { display: flex; flex-wrap: wrap; align-items: center; flex: 0 0 auto; box-sizing: border-box; gap: 5px; margin: 2px 0; }
+        .${SIM_EXPORT_BAR_CLASS}.compact { display: flex; flex-wrap: wrap; align-items: center; flex: 0 0 auto; align-self: flex-start; grid-column: 1 / -1; width: fit-content; max-width: 100%; height: auto; min-height: 28px; box-sizing: border-box; gap: 4px; margin: 4px 0 6px 0; padding: 4px 6px; position: relative; z-index: 1; line-height: 1.2; background: rgba(14, 22, 52, 0.85); border: 1px solid var(--mwi-px-border-inner, #4f6fc4); border-radius: 0; }
+        .${SIM_EXPORT_SLOT_CLASS} > .${SIM_EXPORT_BAR_CLASS}.compact { margin: 0; }
+        .${SIM_EXPORT_BAR_CLASS}.compact .mwi-px-btn { padding: 2px 6px; font-size: 11px; line-height: 1.2; min-height: 22px; height: auto; box-sizing: border-box; flex: 0 0 auto; }
+        .${SIM_EXPORT_BAR_CLASS} .mwi-lite-sim-select { max-width: 120px; font-size: 11px; padding: 2px 4px; min-height: 22px; height: auto; line-height: 1.2; box-sizing: border-box; flex: 0 0 auto; }
         .mwi-lite-sim-settings-box { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px; background: #0e1736; border: 1px solid var(--mwi-px-border-inner, #4f6fc4); }
         .mwi-lite-sim-settings-label { font-size: 12px; font-weight: 700; color: var(--mwi-px-gold, #fde047); }
         `
@@ -837,7 +944,9 @@ export function createCombatSimExportModule(): FeatureModule {
         unregStyle?.();
         unregStyle = null;
         if (typeof document !== "undefined") {
-          document.querySelectorAll(`.${SIM_EXPORT_BAR_CLASS}, #${SIM_EXPORT_SETTINGS_ROW_ID}`).forEach((el) => el.remove());
+          document
+            .querySelectorAll(`.${SIM_EXPORT_SLOT_CLASS}, .${SIM_EXPORT_BAR_CLASS}, #${SIM_EXPORT_SETTINGS_ROW_ID}`)
+            .forEach((el) => el.remove());
         }
         ctx = null;
       };
