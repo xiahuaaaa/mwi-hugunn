@@ -954,4 +954,452 @@ test("namespaceMonsterSpriteSvg prefixes nested <use>, clip-path, and gradient I
   );
 });
 
+test("resolveTaskCardIcon rejects stale cross-skill, combat, and same-skill Fiber quests (Enchanted Gloves vs Cake)", async () => {
+  const board = await loadTsModule("src/features/planner/task-board.ts");
+
+  const clientData = {
+    actionDetailMap: {
+      "/actions/cooking/strawberry_cake": {
+        hrid: "/actions/cooking/strawberry_cake",
+        name: "Strawberry Cake",
+        type: "/action_types/cooking",
+        outputItems: [{ itemHrid: "/items/strawberry_cake", count: 1 }],
+      },
+      "/actions/tailoring/enchanted_gloves": {
+        hrid: "/actions/tailoring/enchanted_gloves",
+        name: "Enchanted Gloves",
+        type: "/action_types/tailoring",
+        outputItems: [{ itemHrid: "/items/enchanted_gloves", count: 1 }],
+      },
+      "/actions/tailoring/wool_gloves": {
+        hrid: "/actions/tailoring/wool_gloves",
+        name: "Wool Gloves",
+        type: "/action_types/tailoring",
+        outputItems: [{ itemHrid: "/items/wool_gloves", count: 1 }],
+      },
+      "/actions/crafting/shared_item": {
+        hrid: "/actions/crafting/shared_item",
+        name: "Shared Item",
+        type: "/action_types/crafting",
+        outputItems: [{ itemHrid: "/items/crafting_shared_item", count: 1 }],
+      },
+      "/actions/tailoring/shared_item": {
+        hrid: "/actions/tailoring/shared_item",
+        name: "Shared Item",
+        type: "/action_types/tailoring",
+        outputItems: [{ itemHrid: "/items/tailoring_shared_item", count: 1 }],
+      },
+    },
+    itemDetailMap: {
+      "/items/strawberry_cake": { hrid: "/items/strawberry_cake", name: "Strawberry Cake" },
+      "/items/enchanted_gloves": { hrid: "/items/enchanted_gloves", name: "Enchanted Gloves" },
+      "/items/wool_gloves": { hrid: "/items/wool_gloves", name: "Wool Gloves" },
+      "/items/crafting_shared_item": { hrid: "/items/crafting_shared_item", name: "Shared Item" },
+      "/items/tailoring_shared_item": { hrid: "/items/tailoring_shared_item", name: "Shared Item" },
+    },
+    combatMonsterDetailMap: {
+      "/monsters/sky_dragon": { hrid: "/monsters/sky_dragon", name: "Sky Dragon" },
+      "/monsters/elder_dragon": { hrid: "/monsters/elder_dragon", name: "Elder Dragon" },
+    },
+  };
+
+  const zhActionNames = {
+    "/actions/cooking/strawberry_cake": "草莓蛋糕",
+    "/actions/tailoring/enchanted_gloves": "附魔手套",
+    "/actions/tailoring/wool_gloves": "羊毛手套",
+    "/actions/crafting/shared_item": "同名物品",
+    "/actions/tailoring/shared_item": "同名物品",
+  };
+  const getActionName = (hrid) => zhActionNames[hrid] || clientData.actionDetailMap[hrid]?.name || hrid;
+  const resolveActionHrid = (target, expectedType) => {
+    const lower = target.trim().toLowerCase();
+    const hits = Object.entries(clientData.actionDetailMap)
+      .filter(([h, d]) => d.name.toLowerCase() === lower || (zhActionNames[h] || "").toLowerCase() === lower)
+      .map(([h]) => h);
+    if (!hits.length) return null;
+    if (expectedType) {
+      const exact = hits.find((h) => clientData.actionDetailMap[h]?.type === expectedType);
+      if (exact) return exact;
+    }
+    return hits[0];
+  };
+
+  // 1) Chinese "缝纫 - 附魔手套" with stale Cooking cake quest -> must resolve to enchanted_gloves
+  assert.deepEqual(
+    board.resolveTaskCardIcon({
+      isCombat: false,
+      skillType: "缝纫",
+      taskTarget: "附魔手套",
+      quest: { id: 10, actionHrid: "/actions/cooking/strawberry_cake" },
+      clientData,
+      getActionName,
+      resolveActionHrid,
+    }),
+    { spriteType: "items", symbolId: "enchanted_gloves", monsterSortIndex: 0 }
+  );
+
+  // 2) English "Tailoring - Enchanted Gloves" with stale Cooking cake quest -> must resolve to enchanted_gloves
+  assert.deepEqual(
+    board.resolveTaskCardIcon({
+      isCombat: false,
+      skillType: "Tailoring",
+      taskTarget: "Enchanted Gloves",
+      quest: { id: 11, actionHrid: "/actions/cooking/strawberry_cake" },
+      clientData,
+      getActionName,
+      resolveActionHrid,
+    }),
+    { spriteType: "items", symbolId: "enchanted_gloves", monsterSortIndex: 0 }
+  );
+
+  // 3) Non-combat "缝纫 - 附魔手套" with stale combat monsterHrid -> must NOT render monster icon
+  assert.deepEqual(
+    board.resolveTaskCardIcon({
+      isCombat: false,
+      skillType: "缝纫",
+      taskTarget: "附魔手套",
+      quest: { id: 12, monsterHrid: "/monsters/sky_dragon" },
+      clientData,
+      getActionName,
+      resolveActionHrid,
+    }),
+    { spriteType: "items", symbolId: "enchanted_gloves", monsterSortIndex: 0 }
+  );
+
+  // 4) Same-skill stale Fiber quest (wool_gloves on Enchanted Gloves card) -> must prefer text-matched enchanted_gloves
+  assert.deepEqual(
+    board.resolveTaskCardIcon({
+      isCombat: false,
+      skillType: "缝纫",
+      taskTarget: "附魔手套",
+      quest: { id: 13, actionHrid: "/actions/tailoring/wool_gloves" },
+      clientData,
+      getActionName,
+      resolveActionHrid,
+    }),
+    { spriteType: "items", symbolId: "enchanted_gloves", monsterSortIndex: 0 }
+  );
+
+  // 5) Combat card with stale monsterHrid -> must prefer text-matched elder_dragon
+  assert.deepEqual(
+    board.resolveTaskCardIcon({
+      isCombat: true,
+      skillType: "击败",
+      taskTarget: "远古巨龙",
+      quest: { id: 14, monsterHrid: "/monsters/sky_dragon" },
+      clientData,
+    }),
+    { spriteType: "monsters", symbolId: "elder_dragon", monsterSortIndex: 999_999_999 }
+  );
+
+  // 6) Cross-skill same-name disambiguation via skillType (CN & EN)
+  assert.deepEqual(
+    board.resolveTaskCardIcon({
+      isCombat: false,
+      skillType: "缝纫",
+      taskTarget: "同名物品",
+      quest: null,
+      clientData,
+      getActionName,
+      resolveActionHrid,
+    }),
+    { spriteType: "items", symbolId: "tailoring_shared_item", monsterSortIndex: 0 }
+  );
+  assert.deepEqual(
+    board.resolveTaskCardIcon({
+      isCombat: false,
+      skillType: "Crafting",
+      taskTarget: "Shared Item",
+      quest: null,
+      clientData,
+      getActionName,
+      resolveActionHrid,
+    }),
+    { spriteType: "items", symbolId: "crafting_shared_item", monsterSortIndex: 0 }
+  );
+});
+
+test("createTaskBoardModule refreshes task icon 1:1 on DOM card reuse, reroll, stale data-attr, and duplicate icons", async () => {
+  const board = await loadTsModule("src/features/planner/task-board.ts");
+
+  class FakeTextNode {
+    constructor(text) {
+      this.nodeType = 3;
+      this.nodeValue = String(text);
+      this.parentElement = null;
+    }
+    get textContent() { return this.nodeValue; }
+    set textContent(v) { this.nodeValue = String(v); }
+  }
+
+  class FakeElement {
+    constructor(tagName, className = "") {
+      this.nodeType = 1;
+      this.tagName = tagName.toUpperCase();
+      this.className = className;
+      this.children = [];
+      this.childNodes = [];
+      this.attributes = new Map();
+      this.dataset = {};
+      this.parentElement = null;
+      this.style = {};
+      this.isConnected = true;
+      this._listeners = new Map();
+    }
+    get firstChild() { return this.childNodes[0] || null; }
+    get firstElementChild() { return this.children[0] || null; }
+    get nextSibling() {
+      if (!this.parentElement) return null;
+      const idx = this.parentElement.childNodes.indexOf(this);
+      return idx >= 0 ? this.parentElement.childNodes[idx + 1] || null : null;
+    }
+    get textContent() {
+      return this.childNodes.map((n) => n.textContent || "").join("");
+    }
+    set textContent(v) {
+      this.childNodes = [];
+      this.children = [];
+      if (v !== "") this.appendChild(new FakeTextNode(v));
+    }
+    set innerHTML(html) {
+      this.childNodes = [];
+      this.children = [];
+      const m = String(html).match(/<use\s+href="([^"]+)"/i);
+      if (m) {
+        const svg = new FakeElement("svg");
+        const use = new FakeElement("use");
+        use.setAttribute("href", m[1]);
+        svg.appendChild(use);
+        this.appendChild(svg);
+      }
+    }
+    setAttribute(k, v) { this.attributes.set(k, String(v)); }
+    getAttribute(k) { return this.attributes.has(k) ? this.attributes.get(k) : null; }
+    hasAttribute(k) { return this.attributes.has(k); }
+    removeAttribute(k) { this.attributes.delete(k); }
+    appendChild(node) {
+      if (node.parentElement) node.parentElement.removeChild(node);
+      node.parentElement = this;
+      this.childNodes.push(node);
+      if (node.nodeType === 1) this.children.push(node);
+      return node;
+    }
+    append(...nodes) {
+      for (const n of nodes) this.appendChild(typeof n === "string" ? new FakeTextNode(n) : n);
+    }
+    insertBefore(node, ref) {
+      if (node.parentElement) node.parentElement.removeChild(node);
+      node.parentElement = this;
+      const idx = ref ? this.childNodes.indexOf(ref) : -1;
+      if (idx < 0) this.childNodes.push(node);
+      else this.childNodes.splice(idx, 0, node);
+      this.children = this.childNodes.filter((n) => n.nodeType === 1);
+      return node;
+    }
+    removeChild(node) {
+      const idx = this.childNodes.indexOf(node);
+      if (idx >= 0) this.childNodes.splice(idx, 1);
+      this.children = this.childNodes.filter((n) => n.nodeType === 1);
+      node.parentElement = null;
+      return node;
+    }
+    replaceChildren(...nodes) {
+      this.childNodes = [];
+      this.children = [];
+      this.append(...nodes);
+    }
+    remove() {
+      if (this.parentElement) this.parentElement.removeChild(this);
+    }
+    addEventListener(type, fn) {
+      const arr = this._listeners.get(type) || [];
+      arr.push(fn);
+      this._listeners.set(type, arr);
+    }
+    matches(sel) {
+      const parts = sel.split(",").map((s) => s.trim()).filter(Boolean);
+      return parts.some((p) => {
+        if (p.startsWith(".")) return this.className.split(/\s+/).includes(p.slice(1));
+        if (p.startsWith("#")) return this.id === p.slice(1);
+        const clsContains = p.match(/^\[class\*="([^"]+)"\]$/);
+        if (clsContains) return this.className.includes(clsContains[1]);
+        const attrOnly = p.match(/^\[([^\]]+)\]$/);
+        if (attrOnly) return this.hasAttribute(attrOnly[1]);
+        const useHref = p.match(/^use\[href\*="([^"]+)"\]$/);
+        if (useHref) return this.tagName === "USE" && (this.getAttribute("href") || "").includes(useHref[1]);
+        return this.tagName === p.toUpperCase();
+      });
+    }
+    closest(sel) {
+      let cur = this;
+      while (cur) {
+        if (cur.matches(sel)) return cur;
+        cur = cur.parentElement;
+      }
+      return null;
+    }
+    querySelectorAll(sel) {
+      const out = [];
+      const visit = (el) => {
+        for (const ch of el.children) {
+          if (ch.matches(sel)) out.push(ch);
+          visit(ch);
+        }
+      };
+      visit(this);
+      return out;
+    }
+    querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+  }
+
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  const root = new FakeElement("div");
+  const spriteSeedUse = new FakeElement("use");
+  spriteSeedUse.setAttribute("href", "/static/media/items_sprite.test.svg#coin");
+  root.appendChild(spriteSeedUse);
+
+  const taskList = new FakeElement("div", "TasksPanel_taskList__1");
+  const card = new FakeElement("div", "RandomTask_randomTask__1");
+  const actionWrap = new FakeElement("div", "RandomTask_action__1");
+  const nameEl = new FakeElement("div", "RandomTask_name__1");
+  nameEl.textContent = "烹饪 - 草莓蛋糕";
+  actionWrap.appendChild(nameEl);
+  card.appendChild(actionWrap);
+  taskList.appendChild(card);
+  root.appendChild(taskList);
+
+  // Set up React double-buffered Fiber tree on the card
+  const fiberRoot = { current: null };
+  const rootA = { stateNode: fiberRoot, return: null };
+  const rootB = { stateNode: fiberRoot, return: null };
+  rootA.alternate = rootB;
+  rootB.alternate = rootA;
+  const compA = { memoizedProps: { characterQuest: { id: 1, actionHrid: "/actions/cooking/strawberry_cake" } }, return: rootA };
+  const compB = { memoizedProps: { characterQuest: { id: 2, actionHrid: "/actions/tailoring/enchanted_gloves" } }, return: rootB };
+  compA.alternate = compB;
+  compB.alternate = compA;
+  const hostA = { stateNode: null, return: compA };
+  const hostB = { stateNode: null, return: compB };
+  hostA.alternate = hostB;
+  hostB.alternate = hostA;
+  card.__reactFiber$taskcard = hostA;
+  fiberRoot.current = rootA;
+
+  globalThis.document = {
+    body: root,
+    createElement: (tag) => new FakeElement(tag),
+    querySelector: (sel) => root.querySelector(sel),
+    querySelectorAll: (sel) => root.querySelectorAll(sel),
+    getElementById: (id) => root.querySelector(`#${id}`),
+  };
+  globalThis.window = { setTimeout, clearTimeout, scrollX: 0, scrollY: 0, scrollTo: () => {} };
+
+  const clientData = {
+    actionDetailMap: {
+      "/actions/cooking/strawberry_cake": {
+        hrid: "/actions/cooking/strawberry_cake",
+        name: "Strawberry Cake",
+        type: "/action_types/cooking",
+        outputItems: [{ itemHrid: "/items/strawberry_cake", count: 1 }],
+      },
+      "/actions/tailoring/enchanted_gloves": {
+        hrid: "/actions/tailoring/enchanted_gloves",
+        name: "Enchanted Gloves",
+        type: "/action_types/tailoring",
+        outputItems: [{ itemHrid: "/items/enchanted_gloves", count: 1 }],
+      },
+    },
+    itemDetailMap: {
+      "/items/strawberry_cake": { hrid: "/items/strawberry_cake", name: "Strawberry Cake" },
+      "/items/enchanted_gloves": { hrid: "/items/enchanted_gloves", name: "Enchanted Gloves" },
+    },
+  };
+  const zhActions = {
+    "/actions/cooking/strawberry_cake": "草莓蛋糕",
+    "/actions/tailoring/enchanted_gloves": "附魔手套",
+  };
+  const zhItems = {
+    "/items/strawberry_cake": "草莓蛋糕",
+    "/items/enchanted_gloves": "附魔手套",
+  };
+
+  const ctx = {
+    storage: { get: (_k, d) => d, set: () => {} },
+    addStyle: () => () => {},
+    isFeatureEnabled: () => false,
+    domScheduler: {
+      getActiveRoute: () => "tasks",
+      getActiveRouteElement: () => null,
+      scheduleRun: () => {},
+      onRouteChange: () => () => {},
+    },
+    gameData: {
+      on: () => () => {},
+      getClientData: () => clientData,
+      getReactGameCore: () => ({
+        props: {
+          i18n: {
+            options: {
+              resources: {
+                zh: { translation: { actionNames: zhActions } },
+              },
+            },
+          },
+        },
+      }),
+      getCharacterQuests: () => [],
+      getCharacterItems: () => [],
+      getCharacterActions: () => [],
+    },
+    i18n: {
+      getLang: () => "zh",
+      t: (zh) => zh,
+      getActionName: (h) => zhActions[h] || h,
+      getItemName: (h) => zhItems[h] || h,
+      getMonsterName: (h) => h,
+    },
+  };
+
+  let dispose = null;
+  try {
+    const mod = board.createTaskBoardModule();
+    dispose = mod.init(ctx);
+
+    // Step 1: Initial render shows Strawberry Cake
+    mod.onDom(globalThis.document, "tasks");
+    assert.equal(card.querySelectorAll(".mwi-lite-task-icon").length, 1);
+    assert.equal(card.querySelector(".mwi-lite-task-icon")?.querySelector("use")?.getAttribute("href"), "/static/media/items_sprite.test.svg#strawberry_cake");
+
+    // Step 2: React reuses the exact same DOM card for "缝纫 - 附魔手套" (reroll/claim/sort).
+    // Even if FiberRoot.current is STILL stuck on stale rootA (cake), icon MUST update to enchanted_gloves!
+    const textNode = nameEl.childNodes.find((n) => n.nodeType === 3);
+    textNode.nodeValue = "缝纫 - 附魔手套";
+    // Also simulate a stale data-mwi-task-icon that mistakenly matched the text
+    card.setAttribute("data-mwi-task-icon", "缝纫 - 附魔手套");
+    mod.onDom(globalThis.document, "tasks");
+    assert.equal(card.querySelectorAll(".mwi-lite-task-icon").length, 1);
+    assert.equal(card.querySelector(".mwi-lite-task-icon")?.querySelector("use")?.getAttribute("href"), "/static/media/items_sprite.test.svg#enchanted_gloves");
+
+    // Step 3: FiberRoot.current commits rootB + duplicate stray icon injected -> deduped & stays enchanted_gloves
+    fiberRoot.current = rootB;
+    const stray = new FakeElement("span", "mwi-lite-task-icon");
+    stray.innerHTML = `<svg><use href="/static/media/items_sprite.test.svg#strawberry_cake"></use></svg>`;
+    card.appendChild(stray);
+    mod.onDom(globalThis.document, "tasks");
+    assert.equal(card.querySelectorAll(".mwi-lite-task-icon").length, 1);
+    assert.equal(card.querySelector(".mwi-lite-task-icon")?.querySelector("use")?.getAttribute("href"), "/static/media/items_sprite.test.svg#enchanted_gloves");
+
+    // Step 4: Card text becomes empty/unparseable -> old icon is removed instead of lingering
+    nameEl.childNodes.find((n) => n.nodeType === 3).nodeValue = "";
+    mod.onDom(globalThis.document, "tasks");
+    assert.equal(card.querySelectorAll(".mwi-lite-task-icon").length, 0);
+    assert.equal(card.getAttribute("data-mwi-task-icon"), null);
+  } finally {
+    dispose?.();
+    globalThis.document = prevDoc;
+    globalThis.window = prevWin;
+  }
+});
+
 

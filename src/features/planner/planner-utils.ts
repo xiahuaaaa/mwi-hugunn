@@ -184,6 +184,15 @@ export function buildQuestByIdMap<T extends { id?: number | string }>(ctx: Kerne
   return map;
 }
 
+export function readCleanTaskNameText(nameEl: Element): string {
+  let raw = "";
+  for (const n of nameEl.childNodes) {
+    if (n.nodeType === 3) raw += n.nodeValue || "";
+    else if (n.nodeType === 1 && !(n as Element).hasAttribute?.("data-mwi-lite")) raw += n.textContent || "";
+  }
+  return (raw || nameEl.textContent || "").trim();
+}
+
 export function isProgressTextNode(el: Element): boolean {
   return !(el.closest("[data-mwi-lite]") || el.closest(TASK_REWARDS_SEL) || el.closest(TASK_ACTION_SEL) || el.querySelector(TASK_REWARDS_SEL) || el.querySelector(TASK_ACTION_SEL));
 }

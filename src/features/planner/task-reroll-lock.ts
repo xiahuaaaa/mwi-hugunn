@@ -1,7 +1,7 @@
 import { createEl, escapeHtml } from "../../core/dom-utils";
 import type { FeatureModule, KernelContext } from "../../core/types";
 import {
-  buildQuestByIdMap, findTaskPanelElement, FREEZE_OVERLAY_ID, readDomCardProgress, readQuestFromCardFiber,
+  buildQuestByIdMap, findTaskPanelElement, FREEZE_OVERLAY_ID, readCleanTaskNameText, readDomCardProgress, readQuestFromCardFiber,
   SLOT_COUNT_SEL, TASK_ACTION_SEL, TASK_CARD_SEL, TASK_LIST_SEL, TASK_NAME_SEL, TASK_REWARDS_SEL,
 } from "./planner-utils";
 import {
@@ -47,15 +47,6 @@ function readDomCardTokenCount(card: Element): number | null {
     if (m && Number.isFinite(Number(m[1]))) return Number(m[1]);
   }
   return null;
-}
-
-function readCleanTaskNameText(nameEl: Element): string {
-  let raw = "";
-  for (const n of nameEl.childNodes) {
-    if (n.nodeType === Node.TEXT_NODE) raw += n.nodeValue || "";
-    else if (n instanceof Element && !n.hasAttribute("data-mwi-lite")) raw += n.textContent || "";
-  }
-  return (raw || nameEl.textContent || "").trim();
 }
 
 const renderChip = (bucket: string, value: string, label: string, selected: boolean, title: string, metaHtml: string) =>

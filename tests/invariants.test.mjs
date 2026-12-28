@@ -62,3 +62,45 @@ test("escapeHtml escapes HTML meta characters", async () => {
   const { escapeHtml } = await importTsModule("src/core/dom-utils.ts");
   assert.equal(escapeHtml(`<img src="x" onerror='alert(1)'>&`), "&lt;img src=&quot;x&quot; onerror=&#39;alert(1)&#39;&gt;&amp;");
 });
+
+test("findReactFiber & walkReactFiber prefer React committed current tree over stale double-buffered alternate", async () => {
+  const { findReactFiber, walkReactFiber } = await importTsModule("src/core/dom-utils.ts");
+
+  const fiberRoot = { current: null };
+  const rootA = { stateNode: fiberRoot, return: null };
+  const rootB = { stateNode: fiberRoot, return: null };
+  rootA.alternate = rootB;
+  rootB.alternate = rootA;
+
+  const taskCompA = { memoizedProps: { characterQuest: { id: 1, actionHrid: "/actions/cooking/strawberry_cake" } }, return: rootA };
+  const taskCompB = { memoizedProps: { characterQuest: { id: 2, actionHrid: "/actions/tailoring/enchanted_gloves" } }, return: rootB };
+  taskCompA.alternate = taskCompB;
+  taskCompB.alternate = taskCompA;
+
+  const hostA = { stateNode: null, return: taskCompA };
+  const hostB = { stateNode: null, return: taskCompB };
+  hostA.alternate = hostB;
+  hostB.alternate = hostA;
+
+  // DOM node keeps pointing at hostA from initial mount even after React commits tree B.
+  const cardEl = { __reactFiber$doublebuf: hostA, tagName: "DIV" };
+
+  fiberRoot.current = rootA;
+  assert.equal(findReactFiber(cardEl), hostA);
+  assert.equal(
+    walkReactFiber(cardEl, (f) => f.memoizedProps?.characterQuest?.actionHrid),
+    "/actions/cooking/strawberry_cake"
+  );
+
+  // After React reroll/reuse commit switches FiberRoot.current to rootB, findReactFiber must switch to hostB.
+  fiberRoot.current = rootB;
+  assert.equal(findReactFiber(cardEl), hostB);
+  assert.equal(
+    walkReactFiber(cardEl, (f) => f.memoizedProps?.characterQuest?.actionHrid),
+    "/actions/tailoring/enchanted_gloves"
+  );
+
+  // Switching back on the next commit follows rootA again.
+  fiberRoot.current = rootA;
+  assert.equal(findReactFiber(cardEl), hostA);
+});

@@ -23,12 +23,30 @@ export function isFastVisible(el: Element | null): el is HTMLElement {
 
 let cachedFiberKey: string | null = null;
 
+function isCurrentFiberRoot(fiber: any): boolean {
+  let node = fiber;
+  for (let steps = 0; node && steps < 256; steps++) {
+    if (!node.return) return node.stateNode?.current === node;
+    node = node.return;
+  }
+  return false;
+}
+
+// React double-buffers Fiber trees across commits while host DOM nodes keep pointing at the initial
+// mount Fiber. When alternate exists, follow .return to the HostRoot and prefer the committed tree.
+function resolveCurrentFiber(fiber: any): any {
+  if (!fiber || !fiber.alternate) return fiber;
+  if (isCurrentFiberRoot(fiber)) return fiber;
+  if (isCurrentFiberRoot(fiber.alternate)) return fiber.alternate;
+  return fiber;
+}
+
 // MWI monkey-patches Object.keys and Object.getOwnPropertyNames on Elements to strip "__react*"; Reflect.ownKeys stays native.
 export function findReactFiber(el: Element | null): any | null {
   if (!el) return null;
   if (cachedFiberKey) {
     const hit = (el as any)[cachedFiberKey];
-    if (hit) return hit;
+    if (hit) return resolveCurrentFiber(hit);
   }
   for (const k of Reflect.ownKeys(el)) {
     if (
@@ -36,7 +54,7 @@ export function findReactFiber(el: Element | null): any | null {
       (k.startsWith("__reactFiber$") || k.startsWith("__reactInternalInstance$") || k.startsWith("__reactContainer$"))
     ) {
       cachedFiberKey = k;
-      return (el as any)[k];
+      return resolveCurrentFiber((el as any)[k]);
     }
   }
   return null;
