@@ -2,7 +2,7 @@
 // @name         MWI · Hugunn
 // @name:zh-CN   MWI · Hugunn
 // @namespace    https://milkywayidle.com/mwi-hugunn
-// @version      1.12.3
+// @version      1.12.4
 // @description  Tired of reinstalling a pile of laggy, mismatched scripts on every device? Fast! Lightweight! One script is all you need—come fight me if it's not! 15-in-1 MWI suite, zero deps & 100% read-only.
 // @description:zh-CN 受够了换设备就重装一堆卡顿又杂乱的脚本？快速！轻量！一个就够！不好用你来打我！15合1 MWI 聚合插件（市场/规划/迷宫/战斗），零依赖纯只读。
 // @author       adudu
@@ -1399,11 +1399,12 @@
     ranged: "远程",
     magic: "魔法",
     combat: "战斗",
-    skilling: "生活",
+    skilling: "专业",
     gathering: "采集",
     production: "生产",
     task: "任务",
     physical: "物理",
+    healing: "治疗",
     water: "水系",
     nature: "自然",
     fire: "火系",
@@ -1427,54 +1428,136 @@
     level: "等级",
     action_level: "等级",
     damage: "伤害",
-    accuracy: "命中",
+    accuracy: "精准度",
     evasion: "闪避",
     resistance: "抗性",
+    amplify: "增幅",
     amplification: "增幅",
     penetration: "穿透",
     armor: "护甲",
     success: "成功",
     drop_quantity: "掉落数量",
-    drop_rate: "掉率",
+    drop_rate: "掉落率",
     processing: "加工",
-    challenge_success: "挑战成功",
+    challenge_success: "挑战成功率",
     challenge_double_progress: "挑战双倍进度"
   };
   var FALLBACK_TALISMAN_MODIFIER_NAMES_ZH = {
+    // Combat Modifiers (48 official + common HRID/slug variants)
+    auto_attack_damage: "自动攻击伤害",
+    ability_damage: "技能伤害",
+    attack_speed: "攻击速度",
+    cast_speed: "施法速度",
+    ability_haste: "技能急速",
     critical_rate: "暴击率",
     crit_rate: "暴击率",
     critical_damage: "暴击伤害",
     crit_damage: "暴击伤害",
-    damage_taken: "受到伤害",
+    melee_accuracy: "近战精准度",
+    ranged_accuracy: "远程精准度",
+    magic_accuracy: "魔法精准度",
+    melee_damage: "近战伤害",
+    ranged_damage: "远程伤害",
+    magic_damage: "魔法伤害",
     defensive_damage: "防御伤害",
+    physical_amplify: "物理增幅",
+    physical_amplification: "物理增幅",
+    elemental_amplify: "元素增幅",
+    elemental_amplification: "元素增幅",
+    healing_amplify: "治疗增幅",
+    healing_amplification: "治疗增幅",
+    healing_done: "治疗增幅",
+    armor_penetration: "护甲穿透",
+    elemental_penetration: "元素穿透",
+    thorn: "荆棘",
+    thorns: "荆棘",
+    max_hitpoints: "最大HP",
+    max_hp: "最大HP",
+    max_health: "最大HP",
+    max_manapoints: "最大MP",
+    max_mp: "最大MP",
+    max_mana: "最大MP",
+    melee_evasion: "近战闪避",
+    ranged_evasion: "远程闪避",
+    magic_evasion: "魔法闪避",
+    armor: "护甲",
+    elemental_resistance: "元素抗性",
+    damage_taken: "承受伤害",
+    tenacity: "韧性",
+    threat: "威胁",
+    hp_regen: "生命恢复",
+    hp_regeneration: "生命恢复",
+    health_regen: "生命恢复",
+    hitpoints_regen: "生命恢复",
+    life_regen: "生命恢复",
+    life_regeneration: "生命恢复",
+    mp_regen: "法力恢复",
+    mp_regeneration: "法力恢复",
+    mana_regen: "法力恢复",
+    manapoints_regen: "法力恢复",
+    combat_drop_rate: "战斗掉落率",
+    combat_rare_find: "战斗稀有发现",
+    combat_experience: "战斗经验",
+    stamina_experience: "耐力经验",
+    intelligence_experience: "智力经验",
+    attack_experience: "攻击经验",
+    defense_experience: "防御经验",
+    melee_experience: "近战经验",
+    ranged_experience: "远程经验",
+    magic_experience: "魔法经验",
+    smite: "制裁",
+    overkill: "过量伤害",
     echo: "回响",
+    shatter: "破甲",
+    fortify: "坚守",
+    consistency: "稳定",
+    // Skilling Modifiers (40 official)
+    skilling_speed: "专业速度",
+    milking_speed: "挤奶速度",
+    foraging_speed: "采摘速度",
+    woodcutting_speed: "伐木速度",
+    cheesesmithing_speed: "奶酪锻造速度",
+    crafting_speed: "制作速度",
+    tailoring_speed: "缝纫速度",
+    cooking_speed: "烹饪速度",
+    brewing_speed: "冲泡速度",
+    alchemy_speed: "炼金速度",
+    enhancing_speed: "强化速度",
+    skilling_efficiency: "专业效率",
+    milking_efficiency: "挤奶效率",
+    foraging_efficiency: "采摘效率",
+    woodcutting_efficiency: "伐木效率",
+    cheesesmithing_efficiency: "奶酪锻造效率",
+    crafting_efficiency: "制作效率",
+    tailoring_efficiency: "缝纫效率",
+    cooking_efficiency: "烹饪效率",
+    brewing_efficiency: "冲泡效率",
+    alchemy_efficiency: "炼金效率",
+    skilling_experience: "专业经验",
+    milking_experience: "挤奶经验",
+    foraging_experience: "采摘经验",
+    woodcutting_experience: "伐木经验",
+    cheesesmithing_experience: "奶酪锻造经验",
+    crafting_experience: "制作经验",
+    tailoring_experience: "缝纫经验",
+    cooking_experience: "烹饪经验",
+    brewing_experience: "冲泡经验",
+    alchemy_experience: "炼金经验",
+    enhancing_experience: "强化经验",
+    skilling_rare_find: "专业稀有发现",
+    skilling_essence_find: "专业精华发现",
+    skilling_challenge_success: "专业挑战成功率",
+    abundance: "丰饶",
+    prosperity: "招财",
+    invigoration: "振奋",
+    conservation: "节用",
     epiphany: "顿悟",
+    // Extra / generic stat & utility fallbacks
     essence_find: "精华发现",
     rare_find: "稀有发现",
-    combat_rare_find: "战斗稀有发现",
-    elemental_amplification: "元素增幅",
-    elemental_penetration: "元素穿透",
-    elemental_resistance: "元素抗性",
-    attack_speed: "攻击速度",
-    cast_speed: "施法速度",
     life_steal: "生命偷取",
-    hp_regen: "生命回复",
-    hp_regeneration: "生命回复",
-    health_regen: "生命回复",
-    hitpoints_regen: "生命回复",
-    mp_regen: "魔法回复",
-    mp_regeneration: "魔法回复",
-    mana_regen: "魔法回复",
-    manapoints_regen: "魔法回复",
-    max_hp: "最大生命",
-    max_health: "最大生命",
-    max_hitpoints: "最大生命",
-    max_mp: "最大魔法",
-    max_mana: "最大魔法",
-    max_manapoints: "最大魔法",
-    armor: "护甲",
     evasion: "闪避",
-    accuracy: "命中",
+    accuracy: "精准度",
     damage: "伤害",
     drink_concentration: "饮品浓度",
     task_speed: "任务速度",
@@ -1482,8 +1565,7 @@
     wisdom: "智慧",
     drop_quantity: "掉落数量",
     combat_drop_quantity: "战斗掉落数量",
-    drop_rate: "掉率",
-    combat_drop_rate: "战斗掉率",
+    drop_rate: "掉落率",
     gourmet: "美食",
     artisan: "工匠",
     blessed: "祝福",
@@ -1492,9 +1574,6 @@
     efficiency: "效率",
     experience: "经验",
     speed: "速度",
-    auto_attack_damage: "普攻伤害",
-    ability_haste: "技能急速",
-    tenacity: "韧性",
     parry: "招架",
     mayhem: "混乱",
     pierce: "穿透",
@@ -1502,17 +1581,7 @@
     weaken: "虚弱",
     fury: "狂怒",
     retaliation: "反击",
-    thorn: "荆棘",
-    thorns: "荆棘",
-    healing_amplification: "治疗增幅",
-    healing_done: "治疗增幅",
     healing_received: "受到治疗",
-    combat_experience: "战斗经验",
-    skilling_experience: "生活经验",
-    skilling_efficiency: "生活效率",
-    skilling_speed: "生活速度",
-    skilling_rare_find: "生活稀有发现",
-    skilling_essence_find: "生活精华发现",
     enhancing_success: "强化成功",
     alchemy_success: "炼金成功",
     coinify: "点金",
@@ -1521,9 +1590,41 @@
     transmute: "转化",
     torch: "火把",
     labyrinth_torch: "火把",
-    skilling_challenge_success: "生活挑战成功",
-    skilling_challenge_double_progress: "生活挑战双倍进度"
+    skilling_challenge_double_progress: "专业挑战双倍进度"
   };
+  var LEGACY_TALISMAN_ZH_TO_CANONICAL = {
+    "受到伤害": "承受伤害",
+    "hp恢复": "生命恢复",
+    "hp回复": "生命恢复",
+    "生命回复": "生命恢复",
+    "mp恢复": "法力恢复",
+    "mp回复": "法力恢复",
+    "魔法回复": "法力恢复",
+    "最大生命": "最大HP",
+    "最大魔法": "最大MP",
+    "普攻伤害": "自动攻击伤害",
+    "战斗掉率": "战斗掉落率",
+    "近战命中": "近战精准度",
+    "远程命中": "远程精准度",
+    "魔法命中": "魔法精准度",
+    "生活速度": "专业速度",
+    "生活效率": "专业效率",
+    "生活经验": "专业经验",
+    "生活稀有发现": "专业稀有发现",
+    "生活精华发现": "专业精华发现",
+    "生活挑战成功": "专业挑战成功率",
+    "专业挑战成功": "专业挑战成功率"
+  };
+  var CANONICAL_TO_LEGACY_ZH = (() => {
+    const map = /* @__PURE__ */ new Map();
+    for (const [legacy, canonical] of Object.entries(LEGACY_TALISMAN_ZH_TO_CANONICAL)) {
+      const key = canonical.toLowerCase();
+      const list = map.get(key) || [];
+      list.push(legacy.toLowerCase());
+      map.set(key, list);
+    }
+    return map;
+  })();
   var SKILL_PREFIX_KEYS = Object.keys(FALLBACK_TALISMAN_SKILL_PREFIX_ZH).sort((a, b) => b.length - a.length);
   var STAT_SUFFIX_KEYS = Object.keys(FALLBACK_TALISMAN_STAT_SUFFIX_ZH).sort((a, b) => b.length - a.length);
   var ZH_TO_SKILL_PREFIX = Object.entries(FALLBACK_TALISMAN_SKILL_PREFIX_ZH).map(([slug, zh]) => [zh, slug]).sort((a, b) => b[0].length - a[0].length);
@@ -1586,10 +1687,18 @@
     return null;
   }
   function resolveTalismanModifierBilingualAliases(keyword) {
-    const trimmed = String(keyword ?? "").trim();
+    const rawTrimmed = String(keyword ?? "").trim();
+    if (!rawTrimmed) return [];
+    const trimmed = rawTrimmed.replace(/^✦\s*/, "").trim();
     if (!trimmed) return [];
     const lower = trimmed.toLowerCase();
-    const terms = /* @__PURE__ */ new Set([lower]);
+    const terms = /* @__PURE__ */ new Set([rawTrimmed.toLowerCase(), lower]);
+    const canonicalZh = LEGACY_TALISMAN_ZH_TO_CANONICAL[lower];
+    const zhCandidates = [trimmed];
+    if (canonicalZh) {
+      terms.add(canonicalZh.toLowerCase());
+      zhCandidates.push(canonicalZh);
+    }
     const slug = normalizeSlug(trimmed);
     if (slug && /^[a-z0-9_]+$/.test(slug)) {
       const enLabel = slug.replace(/_/g, " ");
@@ -1603,19 +1712,27 @@
         if (zhSkill && zhStat) terms.add(`${zhSkill}${zhStat}`.toLowerCase());
       }
     }
-    for (const [modSlug, zh] of Object.entries(FALLBACK_TALISMAN_MODIFIER_NAMES_ZH)) {
-      if (zh.toLowerCase() === lower) {
-        terms.add(modSlug.replace(/_/g, " "));
+    for (const zhCand of zhCandidates) {
+      const zhLower = zhCand.toLowerCase();
+      for (const [modSlug, zh] of Object.entries(FALLBACK_TALISMAN_MODIFIER_NAMES_ZH)) {
+        if (zh.toLowerCase() === zhLower) {
+          terms.add(modSlug.replace(/_/g, " "));
+        }
+      }
+      for (const [zhSkill, skillSlug] of ZH_TO_SKILL_PREFIX) {
+        if (!zhCand.startsWith(zhSkill) || zhCand.length <= zhSkill.length) continue;
+        const restZh = zhCand.slice(zhSkill.length).trim();
+        for (const [zhStat, statSlug] of ZH_TO_STAT_SUFFIX) {
+          if (restZh === zhStat) {
+            terms.add(`${skillSlug} ${statSlug}`.replace(/_/g, " "));
+          }
+        }
       }
     }
-    for (const [zhSkill, skillSlug] of ZH_TO_SKILL_PREFIX) {
-      if (!trimmed.startsWith(zhSkill) || trimmed.length <= zhSkill.length) continue;
-      const restZh = trimmed.slice(zhSkill.length).trim();
-      for (const [zhStat, statSlug] of ZH_TO_STAT_SUFFIX) {
-        if (restZh === zhStat) {
-          terms.add(`${skillSlug} ${statSlug}`.replace(/_/g, " "));
-          break;
-        }
+    for (const term of Array.from(terms)) {
+      const legacyList = CANONICAL_TO_LEGACY_ZH.get(term);
+      if (legacyList) {
+        for (const legacy of legacyList) terms.add(legacy);
       }
     }
     return Array.from(terms);
@@ -1671,7 +1788,7 @@
       const isZh = this.isZh();
       const slug = normalizeSlug(hrid);
       const nameSlug = typeof resolvedDetail?.name === "string" ? normalizeSlug(resolvedDetail.name) : "";
-      const composite = splitCompositeModifierSlug(slug, resolvedDetail);
+      const composite = splitCompositeModifierSlug(slug, resolvedDetail) || (nameSlug && nameSlug !== slug ? splitCompositeModifierSlug(nameSlug, resolvedDetail) : null);
       const directMod = this.getName(hrid, "talismanModifierNames");
       if (directMod) return directMod;
       const buffHrid = typeof resolvedDetail?.buffTypeHrid === "string" ? resolvedDetail.buffTypeHrid : "";
@@ -2634,7 +2751,7 @@
   }
 
   // src/core/version.ts
-  var HUGUNN_VERSION = true ? "1.12.3" : "dev";
+  var HUGUNN_VERSION = true ? "1.12.4" : "dev";
 
   // src/core/settings-ui.ts
   var SETTINGS_BTN_ID = "mwi-lite-settings-btn";
@@ -11544,7 +11661,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
     ["伤害", "damage"],
     ["护甲", "armor"],
     ["闪避", "evasion"],
-    ["命中", "accuracy"],
+    ["精准度", "命中", "accuracy"],
     ["效率", "efficiency"],
     ["速度", "speed"],
     ["饮品浓度", "drink concentration"],
@@ -11582,7 +11699,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
     const n = Math.trunc(Number(raw));
     if (!Number.isFinite(n)) return fallback;
     if (allowZero && n <= 0) return 0;
-    return Math.max(allowZero ? 0 : 1, Math.min(5, n));
+    return Math.max(allowZero ? 0 : 1, Math.min(6, n));
   }
   function parseTalismanModifierRow(labelText, valueText = "") {
     const rawLabel = String(labelText ?? "").trim();
@@ -11591,7 +11708,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
     if (!match) return null;
     const grade = Number.parseInt(match[1], 10);
     if (!Number.isFinite(grade) || grade < 1 || grade > 9) return null;
-    const name = rawLabel.replace(GRADE_RE, "").replace(/\s+/g, " ").trim();
+    const name = rawLabel.replace(GRADE_RE, "").trim().replace(/^✦\s*/, "").replace(/\s+/g, " ").trim();
     if (!name) return null;
     return {
       rawLabel,
@@ -12323,7 +12440,8 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         [2, "G2+"],
         [3, "G3+"],
         [4, "G4+"],
-        [5, "G5"]
+        [5, "G5+"],
+        [6, "G6"]
       ];
       for (const [val, label] of gradeChoices) {
         const opt = createEl("option", { value: String(val), textContent: label });
@@ -12348,7 +12466,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         datalist.appendChild(createEl("option", { value: preset.keyword }));
       }
       const gradeSelect = createEl("select", { className: "mwi-px-input mwi-lite-tr-select" });
-      for (let g = 1; g <= 5; g++) {
+      for (let g = 1; g <= 6; g++) {
         const opt = createEl("option", { value: String(g), textContent: `>= G${g}` });
         if (g === 3) opt.selected = true;
         gradeSelect.appendChild(opt);

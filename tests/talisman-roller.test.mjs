@@ -388,7 +388,7 @@ describe("Talisman Roller (符石速刷助手)", () => {
       minGrade: 3,
     }));
     const normalized = roller.normalizeWishlistConfig({ globalMinGrade: 99, rules: hugeRules });
-    assert.equal(normalized.globalMinGrade, 5);
+    assert.equal(normalized.globalMinGrade, 6);
     assert.ok(normalized.rules.length <= roller.MAX_WISHLIST_RULES);
     assert.ok(JSON.stringify(normalized).length <= roller.MAX_WISHLIST_STORAGE_BYTES);
 
@@ -1069,7 +1069,7 @@ describe("Talisman Modifier i18n Coverage Audit & Locale-Aware Collation (v1.12.
       assert.equal(byHrid.get("/talisman_modifiers/crafting_efficiency"), "制作效率");
       assert.equal(byHrid.get("/talisman_modifiers/critical_damage"), "暴击伤害");
       assert.equal(byHrid.get("/talisman_modifiers/critical_rate"), "暴击率");
-      assert.equal(byHrid.get("/talisman_modifiers/damage_taken"), "受到伤害");
+      assert.equal(byHrid.get("/talisman_modifiers/damage_taken"), "承受伤害");
       assert.equal(byHrid.get("/talisman_modifiers/defense_experience"), "防御经验");
       assert.equal(byHrid.get("/talisman_modifiers/defensive_damage"), "防御伤害");
       assert.equal(byHrid.get("/talisman_modifiers/echo"), "回响");
@@ -1081,10 +1081,10 @@ describe("Talisman Modifier i18n Coverage Audit & Locale-Aware Collation (v1.12.
       assert.equal(byHrid.get("/talisman_modifiers/elemental_amplification"), "元素增幅");
       assert.equal(byHrid.get("/talisman_modifiers/elemental_penetration"), "元素穿透");
       assert.equal(byHrid.get("/talisman_modifiers/elemental_resistance"), "元素抗性");
-      assert.equal(byHrid.get("/talisman_modifiers/hp_regen"), "生命回复");
-      assert.equal(byHrid.get("/talisman_modifiers/mp_regen"), "魔法回复");
-      assert.equal(byHrid.get("/talisman_modifiers/max_hp"), "最大生命");
-      assert.equal(byHrid.get("/talisman_modifiers/max_mp"), "最大魔法");
+      assert.equal(byHrid.get("/talisman_modifiers/hp_regen"), "生命恢复");
+      assert.equal(byHrid.get("/talisman_modifiers/mp_regen"), "法力恢复");
+      assert.equal(byHrid.get("/talisman_modifiers/max_hp"), "最大HP");
+      assert.equal(byHrid.get("/talisman_modifiers/max_mp"), "最大MP");
       assert.equal(byHrid.get("/talisman_modifiers/drink_concentration"), "饮品浓度");
       assert.equal(byHrid.get("/talisman_modifiers/water_amplification"), "水系增幅");
     } finally {
@@ -1193,8 +1193,8 @@ describe("Talisman Modifier i18n Coverage Audit & Locale-Aware Collation (v1.12.
       const zhLabels = zhPresets.map((p) => p.label);
       const expectedZh = [...zhLabels].sort(new Intl.Collator("zh-CN", { numeric: true, sensitivity: "base" }).compare);
       assert.deepEqual(zhLabels, expectedZh);
-      // Verify Chinese labels are sorted by zh-CN collation (暴击率 before 顿悟 before 回响 before 烹饪速度 before 受到伤害 before 元素抗性)
-      assert.deepEqual(zhLabels, ["暴击率", "顿悟", "回响", "烹饪速度", "受到伤害", "元素抗性"]);
+      // Verify Chinese labels are sorted by zh-CN collation (暴击率 before 承受伤害 before 顿悟 before 回响 before 烹饪速度 before 元素抗性)
+      assert.deepEqual(zhLabels, ["暴击率", "承受伤害", "顿悟", "回响", "烹饪速度", "元素抗性"]);
     } finally {
       zhEnv.restore();
     }
@@ -1272,5 +1272,271 @@ describe("Talisman Modifier i18n Coverage Audit & Locale-Aware Collation (v1.12.
       roller.evaluateTalismanWishlist([roller.parseTalismanModifierRow("Damage Taken [G3]", "-2%")], zhRuleCfg).matched,
       true
     );
+  });
+
+  it("resolves all 88 official MWI Game Guide talisman modifiers verbatim (ZH/EN) with 0 leaks and bidirectional matching (v1.12.4)", async () => {
+    const OFFICIAL_88_MODIFIERS = [
+      // Combat Modifiers (48)
+      ["Auto Attack Damage", "自动攻击伤害"],
+      ["Ability Damage", "技能伤害"],
+      ["Attack Speed", "攻击速度"],
+      ["Cast Speed", "施法速度"],
+      ["Ability Haste", "技能急速"],
+      ["Critical Rate", "暴击率"],
+      ["Critical Damage", "暴击伤害"],
+      ["Melee Accuracy", "近战精准度"],
+      ["Ranged Accuracy", "远程精准度"],
+      ["Magic Accuracy", "魔法精准度"],
+      ["Melee Damage", "近战伤害"],
+      ["Ranged Damage", "远程伤害"],
+      ["Magic Damage", "魔法伤害"],
+      ["Defensive Damage", "防御伤害"],
+      ["Physical Amplify", "物理增幅"],
+      ["Elemental Amplify", "元素增幅"],
+      ["Healing Amplify", "治疗增幅"],
+      ["Armor Penetration", "护甲穿透"],
+      ["Elemental Penetration", "元素穿透"],
+      ["Thorns", "荆棘"],
+      ["Max Hitpoints", "最大HP"],
+      ["Max Manapoints", "最大MP"],
+      ["Melee Evasion", "近战闪避"],
+      ["Ranged Evasion", "远程闪避"],
+      ["Magic Evasion", "魔法闪避"],
+      ["Armor", "护甲"],
+      ["Elemental Resistance", "元素抗性"],
+      ["Damage Taken", "承受伤害"],
+      ["Tenacity", "韧性"],
+      ["Threat", "威胁"],
+      ["HP Regen", "生命恢复"],
+      ["MP Regen", "法力恢复"],
+      ["Combat Drop Rate", "战斗掉落率"],
+      ["Combat Rare Find", "战斗稀有发现"],
+      ["Combat Experience", "战斗经验"],
+      ["Stamina Experience", "耐力经验"],
+      ["Intelligence Experience", "智力经验"],
+      ["Attack Experience", "攻击经验"],
+      ["Defense Experience", "防御经验"],
+      ["Melee Experience", "近战经验"],
+      ["Ranged Experience", "远程经验"],
+      ["Magic Experience", "魔法经验"],
+      ["Smite", "制裁"],
+      ["Overkill", "过量伤害"],
+      ["Echo", "回响"],
+      ["Shatter", "破甲"],
+      ["Fortify", "坚守"],
+      ["Consistency", "稳定"],
+
+      // Skilling Modifiers (40)
+      ["Skilling Speed", "专业速度"],
+      ["Milking Speed", "挤奶速度"],
+      ["Foraging Speed", "采摘速度"],
+      ["Woodcutting Speed", "伐木速度"],
+      ["Cheesesmithing Speed", "奶酪锻造速度"],
+      ["Crafting Speed", "制作速度"],
+      ["Tailoring Speed", "缝纫速度"],
+      ["Cooking Speed", "烹饪速度"],
+      ["Brewing Speed", "冲泡速度"],
+      ["Alchemy Speed", "炼金速度"],
+      ["Enhancing Speed", "强化速度"],
+      ["Skilling Efficiency", "专业效率"],
+      ["Milking Efficiency", "挤奶效率"],
+      ["Foraging Efficiency", "采摘效率"],
+      ["Woodcutting Efficiency", "伐木效率"],
+      ["Cheesesmithing Efficiency", "奶酪锻造效率"],
+      ["Crafting Efficiency", "制作效率"],
+      ["Tailoring Efficiency", "缝纫效率"],
+      ["Cooking Efficiency", "烹饪效率"],
+      ["Brewing Efficiency", "冲泡效率"],
+      ["Alchemy Efficiency", "炼金效率"],
+      ["Skilling Experience", "专业经验"],
+      ["Milking Experience", "挤奶经验"],
+      ["Foraging Experience", "采摘经验"],
+      ["Woodcutting Experience", "伐木经验"],
+      ["Cheesesmithing Experience", "奶酪锻造经验"],
+      ["Crafting Experience", "制作经验"],
+      ["Tailoring Experience", "缝纫经验"],
+      ["Cooking Experience", "烹饪经验"],
+      ["Brewing Experience", "冲泡经验"],
+      ["Alchemy Experience", "炼金经验"],
+      ["Enhancing Experience", "强化经验"],
+      ["Skilling Rare Find", "专业稀有发现"],
+      ["Skilling Essence Find", "专业精华发现"],
+      ["Skilling Challenge Success", "专业挑战成功率"],
+      ["Abundance", "丰饶"],
+      ["Prosperity", "招财"],
+      ["Invigoration", "振奋"],
+      ["Conservation", "节用"],
+      ["Epiphany", "顿悟"],
+    ];
+
+    assert.equal(OFFICIAL_88_MODIFIERS.length, 88, "Official table must have exactly 88 modifiers");
+
+    const env = setupMockGameEnv({ lang: "zh-CN" });
+    try {
+      const { i18n } = await importTsModule("src/core/i18n.ts");
+
+      for (const [enName, expectedZh] of OFFICIAL_88_MODIFIERS) {
+        const slug = enName.toLowerCase().replace(/\s+/g, "_");
+        const hrid = `/talisman_modifiers/${slug}`;
+
+        // 1. Resolve via HRID slug (even without detail.name)
+        const bySlug = i18n.getTalismanModifierName(hrid, {});
+        assert.equal(bySlug, expectedZh, `Slug lookup mismatch for ${hrid}`);
+        assert.equal(/^[A-Za-z\s]+$/.test(bySlug), false, `English leak for ${hrid}: ${bySlug}`);
+
+        // 2. Resolve via detail.name lookup (even with opaque/non-standard HRID)
+        const byDetailName = i18n.getTalismanModifierName("/talisman_modifiers/custom_opaque_id", { name: enName });
+        assert.equal(byDetailName, expectedZh, `detail.name lookup mismatch for "${enName}"`);
+
+        // 3. Bidirectional EN -> ZH and ZH -> EN wishlist matching
+        const enRule = roller.normalizeWishlistConfig({
+          globalMinGrade: 0,
+          rules: [{ keyword: enName, minGrade: 3 }],
+        });
+        const zhRule = roller.normalizeWishlistConfig({
+          globalMinGrade: 0,
+          rules: [{ keyword: expectedZh, minGrade: 3 }],
+        });
+        assert.equal(
+          roller.evaluateTalismanWishlist([roller.parseTalismanModifierRow(`${expectedZh} [G3]`, "+5%")], enRule).matched,
+          true,
+          `EN rule "${enName}" must match ZH label "${expectedZh} [G3]"`
+        );
+        assert.equal(
+          roller.evaluateTalismanWishlist([roller.parseTalismanModifierRow(`${enName} [G3]`, "+5%")], zhRule).matched,
+          true,
+          `ZH rule "${expectedZh}" must match EN label "${enName} [G3]"`
+        );
+      }
+
+      // 4. Variant HRID slugs (e.g. life_regen vs hp_regen, max_hp vs max_hitpoints)
+      assert.equal(i18n.getTalismanModifierName("/talisman_modifiers/life_regen", { name: "HP Regen" }), "生命恢复");
+      assert.equal(i18n.getTalismanModifierName("/talisman_modifiers/max_hp", { name: "Max Hitpoints" }), "最大HP");
+      assert.equal(i18n.getTalismanModifierName("/talisman_modifiers/max_mp", { name: "Max Manapoints" }), "最大MP");
+      assert.equal(i18n.getTalismanModifierName("/talisman_modifiers/physical_amplification", {}), "物理增幅");
+
+      // 5. Legacy saved ZH user rules still match official ZH & EN labels
+      const legacyPairs = [
+        ["受到伤害", "承受伤害", "Damage Taken"],
+        ["HP恢复", "生命恢复", "HP Regen"],
+        ["生命回复", "生命恢复", "HP Regen"],
+        ["MP恢复", "法力恢复", "MP Regen"],
+        ["魔法回复", "法力恢复", "MP Regen"],
+        ["最大生命", "最大HP", "Max Hitpoints"],
+        ["最大魔法", "最大MP", "Max Manapoints"],
+        ["普攻伤害", "自动攻击伤害", "Auto Attack Damage"],
+        ["战斗掉率", "战斗掉落率", "Combat Drop Rate"],
+        ["生活速度", "专业速度", "Skilling Speed"],
+        ["近战命中", "近战精准度", "Melee Accuracy"],
+      ];
+      for (const [legacyZh, officialZh, officialEn] of legacyPairs) {
+        const legacyCfg = roller.normalizeWishlistConfig({
+          globalMinGrade: 0,
+          rules: [{ keyword: legacyZh, minGrade: 3 }],
+        });
+        assert.equal(
+          roller.evaluateTalismanWishlist([roller.parseTalismanModifierRow(`${officialZh} [G3]`, "+1%")], legacyCfg).matched,
+          true,
+          `Legacy rule "${legacyZh}" must match official ZH "${officialZh}"`
+        );
+        assert.equal(
+          roller.evaluateTalismanWishlist([roller.parseTalismanModifierRow(`${officialEn} [G3]`, "+1%")], legacyCfg).matched,
+          true,
+          `Legacy rule "${legacyZh}" must match official EN "${officialEn}"`
+        );
+      }
+    } finally {
+      env.restore();
+    }
+  });
+
+  it("supports G1-G6 grade clamping, UI selectors, and strips leading ✦ prefix for special modifiers (v1.12.4)", () => {
+    // 1. Parse G6 & special leading ✦ prefix
+    const parsedZh = roller.parseTalismanModifierRow("✦ 制裁 [G6]", "+12%");
+    assert.deepEqual(parsedZh, {
+      rawLabel: "✦ 制裁 [G6]",
+      name: "制裁",
+      grade: 6,
+      valueText: "+12%",
+    });
+    const parsedEn = roller.parseTalismanModifierRow("✦ Smite [G3]", "+6%");
+    assert.deepEqual(parsedEn, {
+      rawLabel: "✦ Smite [G3]",
+      name: "Smite",
+      grade: 3,
+      valueText: "+6%",
+    });
+
+    // 2. Clamp grade allows G1..G6 (and 0 for globalMinGrade Off)
+    const cfgG6 = roller.normalizeWishlistConfig({
+      globalMinGrade: 6,
+      rules: [
+        { keyword: "制裁", minGrade: 6 },
+        { keyword: "过量伤害", minGrade: 99 },
+      ],
+    });
+    assert.equal(cfgG6.globalMinGrade, 6);
+    assert.equal(cfgG6.rules[0].minGrade, 6);
+    assert.equal(cfgG6.rules[1].minGrade, 6);
+
+    // 3. Matching ✦ 制裁 [G6] against rule 制裁 >= G6 and ✦ 制裁 [G3] against rule 制裁 >= G3
+    const smiteG6Cfg = roller.normalizeWishlistConfig({
+      globalMinGrade: 0,
+      rules: [{ keyword: "制裁", minGrade: 6 }],
+    });
+    assert.equal(roller.evaluateTalismanWishlist([parsedZh], smiteG6Cfg).matched, true);
+    assert.equal(
+      roller.evaluateTalismanWishlist([roller.parseTalismanModifierRow("✦ 制裁 [G5]", "+10%")], smiteG6Cfg).matched,
+      false
+    );
+    const smiteG3Cfg = roller.normalizeWishlistConfig({
+      globalMinGrade: 0,
+      rules: [{ keyword: "制裁", minGrade: 3 }],
+    });
+    assert.equal(roller.evaluateTalismanWishlist([parsedEn], smiteG3Cfg).matched, true);
+
+    // 4. Verify Wishlist modal dropdowns expose G6 in both Global Min Grade and rule minGrade selects
+    const { mockDoc, createEl } = createMockDom();
+    const prevDoc = globalThis.document;
+    const prevWin = globalThis.window;
+    globalThis.document = mockDoc;
+    globalThis.window = mockDoc;
+
+    const mod = roller.createTalismanRollerModule();
+    const dispose = mod.init({
+      gameData: { getClientData: () => null },
+      i18n: { t: (zh) => zh, isZh: () => true, getLang: () => "zh", getName: () => "" },
+      storage: { get: (_k, fb) => fb, set: () => {}, del: () => {} },
+      addStyle: () => () => {},
+    });
+
+    try {
+      const panel = createEl("div", "TalismansPanel_talismansPanel__g6");
+      const bagHeader = createEl("div", "TalismansPanel_bagHeader__g6");
+      const nativeOpenCraftBtn = createEl("button", "Button_button__g6");
+      bagHeader.appendChild(nativeOpenCraftBtn);
+      panel.appendChild(bagHeader);
+      mockDoc.body.appendChild(panel);
+      mod.onDom(mockDoc);
+
+      const wlBtn = mockDoc.querySelector(".mwi-lite-talisman-bar .mwi-px-btn-gold");
+      assert.ok(wlBtn, "Expected wishlist button in panel bar");
+      wlBtn.click();
+
+      const selects = mockDoc.querySelectorAll("#mwi-lite-talisman-wishlist-modal select");
+      assert.equal(selects.length, 2, "Expected Global Min Grade select and rule grade select");
+      const globalOptionVals = selects[0].children.map((o) => o.getAttribute("value") ?? o.value);
+      const globalOptionLabels = selects[0].children.map((o) => o.textContent);
+      const ruleOptionVals = selects[1].children.map((o) => o.getAttribute("value") ?? o.value);
+      const ruleOptionLabels = selects[1].children.map((o) => o.textContent);
+      assert.deepEqual(globalOptionVals, ["0", "1", "2", "3", "4", "5", "6"]);
+      assert.deepEqual(globalOptionLabels, ["关闭", "G1+", "G2+", "G3+", "G4+", "G5+", "G6"]);
+      assert.deepEqual(ruleOptionVals, ["1", "2", "3", "4", "5", "6"]);
+      assert.deepEqual(ruleOptionLabels, [">= G1", ">= G2", ">= G3", ">= G4", ">= G5", ">= G6"]);
+    } finally {
+      dispose();
+      globalThis.document = prevDoc;
+      globalThis.window = prevWin;
+    }
   });
 });
