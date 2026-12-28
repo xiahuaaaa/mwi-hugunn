@@ -3,7 +3,7 @@ import type { GameDataAPI, MarketStore } from "../../core/types";
 import {
   createRealisticPriceResolvers,
   findCheapestProtection,
-  getEnhancementStatMultiplier,
+  getEquipmentNoncombatStat,
   solveEnhancementMarkov,
 } from "./enhancement-math";
 
@@ -323,9 +323,9 @@ export class ToolashaNetworthEvaluator {
     if (this.setupRef && this.setupRef.client === clientData) return this.setupRef.setup;
     const itemMap = clientData?.itemDetailMap || {};
     const enh = itemMap["/items/celestial_enhancer"];
-    const enhancerSuccess = enh ? (enh.equipmentDetail?.noncombatStats?.enhancingSuccess || 0) * 100 * getEnhancementStatMultiplier(enh, 13) : 14.4;
+    const enhancerSuccess = enh ? getEquipmentNoncombatStat(enh, 13, "enhancingSuccess", clientData) * 100 : 14.4;
     const guzz = itemMap["/items/guzzling_pouch"];
-    const guzzlingBonus = 1 + (guzz ? (guzz.equipmentDetail?.noncombatStats?.drinkConcentration || 0) * getEnhancementStatMultiplier(guzz, 10) : 0.129);
+    const guzzlingBonus = 1 + (guzz ? getEquipmentNoncombatStat(guzz, 10, "drinkConcentration", clientData) : 0.129);
     const setup = { enhancingLevel: 140 + 8 * guzzlingBonus, toolBonus: enhancerSuccess + 0.4, guzzlingBonus };
     this.setupRef = { client: clientData, setup };
     return setup;

@@ -2,6 +2,9 @@
 import type { GameDataAPI, MarketStore } from "../../core/types";
 
 export const BASE_SUCCESS_RATES = [50, 45, 45, 40, 40, 40, 35, 35, 35, 35, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30];
+export const FALLBACK_ENHANCEMENT_MULT_TABLE: readonly number[] = [
+  0, 1, 2.1, 3.3, 4.6, 6, 7.5, 9.1, 10.8, 12.6, 14.5, 16.7, 19.2, 22, 25.1, 28.5, 32.2, 36.2, 40.5, 45.1, 50,
+];
 export const ENHANCEMENT_BONUSES: Record<number, number> = {
   1: 0.02, 2: 0.042, 3: 0.066, 4: 0.092, 5: 0.12, 6: 0.15, 7: 0.182, 8: 0.216, 9: 0.252, 10: 0.29,
   11: 0.334, 12: 0.384, 13: 0.44, 14: 0.502, 15: 0.57, 16: 0.644, 17: 0.724, 18: 0.81, 19: 0.902, 20: 1.0,
@@ -18,9 +21,41 @@ const TEA_TIERS: Record<string, number> = {
   "/items/ultra_enhancing_tea": 3,
 };
 
+export type BasePriceSource = "market" | "craft" | "bid" | "none";
+
+export function getEnhancementBonusMultiplier(enhancementLevel: number, clientData?: any): number {
+  const lvl = Math.max(0, Math.trunc(Number(enhancementLevel) || 0));
+  if (lvl <= 0) return 0;
+  const table = clientData?.enhancementLevelTotalBonusMultiplierTable;
+  if (Array.isArray(table) && typeof table[lvl] === "number" && Number.isFinite(table[lvl])) {
+    return table[lvl];
+  }
+  return FALLBACK_ENHANCEMENT_MULT_TABLE[lvl] ?? 0;
+}
+
 export function getEnhancementStatMultiplier(itemDetails: any, enhancementLevel: number): number {
   if (!enhancementLevel || enhancementLevel <= 0) return 1;
   return 1 + (ENHANCEMENT_BONUSES[enhancementLevel] || 0) * (ENHANCEMENT_MULTIPLIERS[itemDetails?.equipmentDetail?.type] || 1);
+}
+
+export function getEquipmentNoncombatStat(
+  itemDetails: any,
+  enhancementLevel: number,
+  statKey: string,
+  clientData?: any
+): number {
+  const eq = itemDetails?.equipmentDetail;
+  if (!eq) return 0;
+  const stats = eq.noncombatStats;
+  const enhBonuses = eq.noncombatEnhancementBonuses;
+  const base = typeof stats?.[statKey] === "number" && Number.isFinite(stats[statKey]) ? stats[statKey] : 0;
+  const enhLv = Math.max(0, Math.trunc(Number(enhancementLevel) || 0));
+  if (enhLv <= 0) return base;
+  if (enhBonuses && typeof enhBonuses === "object") {
+    const perMult = typeof enhBonuses[statKey] === "number" && Number.isFinite(enhBonuses[statKey]) ? enhBonuses[statKey] : 0;
+    return base + perMult * getEnhancementBonusMultiplier(enhLv, clientData);
+  }
+  return base * getEnhancementStatMultiplier(itemDetails, enhLv);
 }
 
 export function buildRecipeIndex(clientData: any): Map<string, any> | null {
@@ -28,7 +63,14 @@ export function buildRecipeIndex(clientData: any): Map<string, any> | null {
   const index = new Map<string, any>();
   for (const act of Object.values<any>(clientData.actionDetailMap)) {
     const outHrid = act?.outputItems?.[0]?.itemHrid;
-    if (outHrid && !index.has(outHrid)) index.set(outHrid, act);
+    if (!outHrid) continue;
+    const isProd = act?.function === "/action_functions/production";
+    const hasInputs = Boolean(act?.inputItems?.length || act?.upgradeItemHrid);
+    if (!index.has(outHrid)) {
+      if (isProd || hasInputs) index.set(outHrid, act);
+    } else if (isProd && hasInputs && index.get(outHrid)?.function !== "/action_functions/production") {
+      index.set(outHrid, act);
+    }
   }
   return index;
 }
@@ -124,60 +166,176 @@ export interface CharacterEnhancingSetup {
   blessedTea: boolean; activeTeaHrids: string[]; equippedLabels: string[];
 }
 
+interface EnhancingBuffTotals {
+  speed: number;
+  success: number;
+  level: number;
+  drinkConc: number;
+  blessed: boolean;
+}
+
+function accumulateEnhancingBuffs(
+  list: readonly any[] | undefined,
+  baseLevel: number,
+  out: EnhancingBuffTotals,
+  scale = 1
+): void {
+  if (!Array.isArray(list)) return;
+  for (const b of list) {
+    if (!b?.typeHrid) continue;
+    const flat = (typeof b.flatBoost === "number" && Number.isFinite(b.flatBoost) ? b.flatBoost : 0) * scale;
+    const ratio = (typeof b.ratioBoost === "number" && Number.isFinite(b.ratioBoost) ? b.ratioBoost : 0) * scale;
+    const amt = flat + ratio;
+    if (b.typeHrid === "/buff_types/action_speed" || b.typeHrid === "/buff_types/enhancing_speed") {
+      out.speed += amt * 100;
+    } else if (b.typeHrid === "/buff_types/enhancing_success") {
+      out.success += amt * 100;
+    } else if (b.typeHrid === "/buff_types/enhancing_level" || b.typeHrid === "/buff_types/skilling_level") {
+      out.level += flat + baseLevel * ratio;
+    } else if (b.typeHrid === "/buff_types/drink_concentration") {
+      out.drinkConc += amt * 100;
+    } else if (b.typeHrid === "/buff_types/enhancing_blessed" || b.typeHrid === "/buff_types/blessed") {
+      if (amt > 0) out.blessed = true;
+    }
+  }
+}
+
 export function detectCharacterEnhancingSetup(gameData: GameDataAPI): CharacterEnhancingSetup {
-  const itemMap = gameData.getClientData()?.itemDetailMap || {};
+  const clientData = gameData.getClientData();
+  const itemMap = clientData?.itemDetailMap || {};
   const baseEnhancingLevel = gameData.getCharacterSkills().find((s) => s?.skillHrid === "/skills/enhancing")?.level || 1;
   const houseLevel = gameData.getHouseRooms().get("/house_rooms/observatory")?.level || 0;
   let equipSuccessBonus = 0;
   let equipSpeedBonus = 0;
+  let equipLevelBonus = 0;
   let drinkConcentration = 0;
   const equippedLabels: string[] = [];
+
   for (const eq of gameData.getCharacterItems()) {
-    if (!eq || eq.itemLocationHrid === "/item_locations/inventory") continue;
+    if (!eq || eq.itemLocationHrid === "/item_locations/inventory" || (eq.count !== undefined && eq.count <= 0)) continue;
     const details = itemMap[eq.itemHrid];
-    const stats = details?.equipmentDetail?.noncombatStats;
-    if (!stats) continue;
-    const enhLv = eq.enhancementLevel || 0;
-    const mult = getEnhancementStatMultiplier(details, enhLv);
-    const succ = (stats.enhancingSuccess || 0) * 100 * mult;
-    const spd = ((stats.enhancingSpeed || 0) + (stats.skillingSpeed || 0)) * 100 * mult;
-    const conc = (stats.drinkConcentration || 0) * 100 * mult;
-    if (succ > 0 || spd > 0 || conc > 0) {
+    const eqDetail = details?.equipmentDetail;
+    if (!eqDetail?.noncombatStats && !eqDetail?.noncombatEnhancementBonuses) continue;
+    const enhLv = Math.max(0, Math.trunc(Number(eq.enhancementLevel) || 0));
+    const succ = getEquipmentNoncombatStat(details, enhLv, "enhancingSuccess", clientData) * 100;
+    const spd =
+      (getEquipmentNoncombatStat(details, enhLv, "enhancingSpeed", clientData) +
+        getEquipmentNoncombatStat(details, enhLv, "skillingSpeed", clientData)) *
+      100;
+    const conc = getEquipmentNoncombatStat(details, enhLv, "drinkConcentration", clientData) * 100;
+    const lvBonus =
+      getEquipmentNoncombatStat(details, enhLv, "enhancingLevel", clientData) +
+      getEquipmentNoncombatStat(details, enhLv, "skillingLevel", clientData);
+    if (succ > 0 || spd > 0 || conc > 0 || lvBonus > 0) {
       equipSuccessBonus += succ;
       equipSpeedBonus += spd;
-      if (conc > drinkConcentration) drinkConcentration = conc;
+      drinkConcentration += conc;
+      equipLevelBonus += lvBonus;
       const baseName = details?.name || eq.itemHrid.replace("/items/", "");
       equippedLabels.push(enhLv > 0 ? `${baseName} +${enhLv}` : baseName);
     }
   }
-  const guzzlingBonus = 1 + drinkConcentration / 100;
+
+  let hasTalismanStats = false;
+  const talStats = gameData.getTalismanModifiers?.()?.stats;
+  if (talStats && typeof talStats === "object") {
+    const tSucc = (Number(talStats.enhancingSuccess) || 0) * 100;
+    const tSpd = ((Number(talStats.enhancingSpeed) || 0) + (Number(talStats.skillingSpeed) || 0)) * 100;
+    const tConc = (Number(talStats.drinkConcentration) || 0) * 100;
+    const tLv = (Number(talStats.enhancingLevel) || 0) + (Number(talStats.skillingLevel) || 0);
+    if (tSucc > 0 || tSpd > 0 || tConc > 0 || tLv > 0) {
+      hasTalismanStats = true;
+      equipSuccessBonus += tSucc;
+      equipSpeedBonus += tSpd;
+      drinkConcentration += tConc;
+      equipLevelBonus += tLv;
+    }
+  }
+
+  const buffTotals: EnhancingBuffTotals = { speed: 0, success: 0, level: 0, drinkConc: 0, blessed: false };
+  const buffSources = gameData.getActionTypeBuffSources?.();
+  const commTotals: EnhancingBuffTotals = { speed: 0, success: 0, level: 0, drinkConc: 0, blessed: false };
+  if (buffSources) {
+    accumulateEnhancingBuffs(buffSources.community?.["/action_types/enhancing"], baseEnhancingLevel, commTotals, 1);
+    for (const src of [buffSources.guild, buffSources.mooPass, buffSources.achievement, buffSources.personal]) {
+      accumulateEnhancingBuffs(src?.["/action_types/enhancing"], baseEnhancingLevel, buffTotals, 1);
+    }
+    if (!hasTalismanStats) {
+      accumulateEnhancingBuffs(buffSources.talisman?.["/action_types/enhancing"], baseEnhancingLevel, buffTotals, 1);
+    }
+    if (houseLevel <= 0) {
+      accumulateEnhancingBuffs(buffSources.house?.["/action_types/enhancing"], baseEnhancingLevel, buffTotals, 1);
+    }
+  }
+  let commSpeedBonus = commTotals.speed;
+  if (commSpeedBonus <= 0) {
+    const charData = gameData.getCharacterData();
+    const commLv =
+      charData?.communityBuffsMap?.["/community_buff_types/enhancing_speed"]?.level ??
+      charData?.communityBuffs?.find?.((b: any) => b.typeHrid === "/community_buff_types/enhancing_speed")?.level ??
+      0;
+    if (commLv > 0) commSpeedBonus = 20 + (commLv - 1) * 0.5;
+  }
+
+  drinkConcentration += buffTotals.drinkConc + commTotals.drinkConc;
+  const guzzlingBonus = 1 + Math.max(0, drinkConcentration) / 100;
+
   const activeTeaHrids: string[] = [];
   let teaTier = 0;
-  let blessedTea = false;
+  let blessedTea = buffTotals.blessed || commTotals.blessed;
+  let teaLevelFromBuffs = 0;
+  let teaSpeedFromBuffs = 0;
+  let teaSuccessFromBuffs = 0;
+  let hasEnhTeaBuffData = false;
+
   for (const slot of gameData.getActionTypeDrinkSlots().get("/action_types/enhancing") || []) {
     const hrid = slot?.itemHrid;
     if (!hrid) continue;
     activeTeaHrids.push(hrid);
-    if (TEA_TIERS[hrid]) teaTier = Math.max(teaTier, TEA_TIERS[hrid]);
-    else if (hrid === "/items/blessed_tea") blessedTea = true;
+    if (hrid === "/items/blessed_tea") blessedTea = true;
+    const buffs = itemMap[hrid]?.consumableDetail?.buffs;
+    if (Array.isArray(buffs) && buffs.length > 0) {
+      const oneTea: EnhancingBuffTotals = { speed: 0, success: 0, level: 0, drinkConc: 0, blessed: false };
+      accumulateEnhancingBuffs(buffs, baseEnhancingLevel, oneTea, guzzlingBonus);
+      if (oneTea.blessed) blessedTea = true;
+      if (TEA_TIERS[hrid]) {
+        hasEnhTeaBuffData = true;
+        if (TEA_TIERS[hrid] >= teaTier) {
+          teaTier = TEA_TIERS[hrid];
+          teaLevelFromBuffs = oneTea.level;
+          teaSpeedFromBuffs = oneTea.speed;
+          teaSuccessFromBuffs = oneTea.success;
+        }
+      } else {
+        teaLevelFromBuffs += oneTea.level;
+        teaSpeedFromBuffs += oneTea.speed;
+        teaSuccessFromBuffs += oneTea.success;
+      }
+    } else if (TEA_TIERS[hrid]) {
+      teaTier = Math.max(teaTier, TEA_TIERS[hrid]);
+    }
   }
-  const charData = gameData.getCharacterData();
-  const commLv =
-    charData?.communityBuffsMap?.["/community_buff_types/enhancing_speed"]?.level ??
-    charData?.communityBuffs?.find?.((b: any) => b.typeHrid === "/community_buff_types/enhancing_speed")?.level ??
-    0;
+
+  const teaLevelBonus = hasEnhTeaBuffData ? teaLevelFromBuffs : [0, 3, 6, 8][teaTier] * guzzlingBonus + teaLevelFromBuffs;
+  const teaSpeedBonus = hasEnhTeaBuffData ? teaSpeedFromBuffs : [0, 2, 4, 6][teaTier] * guzzlingBonus + teaSpeedFromBuffs;
+  const teaSuccessBonus = teaSuccessFromBuffs;
+
   return {
     baseEnhancingLevel,
-    effectiveEnhancingLevel: baseEnhancingLevel + [0, 3, 6, 8][teaTier] * guzzlingBonus,
+    effectiveEnhancingLevel: baseEnhancingLevel + equipLevelBonus + buffTotals.level + commTotals.level + teaLevelBonus,
     houseLevel,
-    toolBonus: equipSuccessBonus + houseLevel * 0.05,
-    speedBonus: equipSpeedBonus + houseLevel + [0, 2, 4, 6][teaTier] * guzzlingBonus + (commLv > 0 ? 20 + (commLv - 1) * 0.5 : 0),
-    drinkConcentration, guzzlingBonus, blessedTea, activeTeaHrids, equippedLabels,
+    toolBonus: equipSuccessBonus + houseLevel * 0.05 + buffTotals.success + commTotals.success + teaSuccessBonus,
+    speedBonus: equipSpeedBonus + houseLevel + buffTotals.speed + commSpeedBonus + teaSpeedBonus,
+    drinkConcentration,
+    guzzlingBonus,
+    blessedTea,
+    activeTeaHrids,
+    equippedLabels,
   };
 }
 
 export interface EnhancementCostPlan {
-  targetLevel: number; basePrice: number; baseCount: number; perActionMaterialCost: number;
+  targetLevel: number; basePrice: number; basePriceSource?: BasePriceSource; baseCount: number; perActionMaterialCost: number;
   attempts: number; perActionTimeSec: number; totalTimeHours: number; materialCost: number;
   protectionCount: number; protectionCost: number; protectFrom: number; protectItemHrid: string | null;
   mirrorCount: number; mirrorCost: number; mirrorStartLevel: number | null;
@@ -206,7 +364,8 @@ export function computeEnhancementPlan(
   clientData: any,
   marketStore: MarketStore,
   getBasePrice: (hrid: string) => number,
-  getMaterialAsk: (hrid: string) => number
+  getMaterialAsk: (hrid: string) => number,
+  basePriceSource?: BasePriceSource
 ): EnhancementCostPlan | null {
   const itemDetails = clientData?.itemDetailMap?.[itemHrid];
   if (!itemDetails?.enhancementCosts?.length || targetLevel < 1 || targetLevel > 20) return null;
@@ -223,7 +382,7 @@ export function computeEnhancementPlan(
   const teaCostPerHour = teaCostPerDrink * 12;
   const perActionTimeSec = calculateEnhancingActionTime(setup.effectiveEnhancingLevel, itemLevel, setup.speedBonus);
   const makePlan = (patch: Partial<EnhancementCostPlan> & { targetLevel: number; totalCost: number }): EnhancementCostPlan => ({
-    basePrice, baseCount: 1, perActionMaterialCost, attempts: 0, perActionTimeSec, totalTimeHours: 0,
+    basePrice, basePriceSource, baseCount: 1, perActionMaterialCost, attempts: 0, perActionTimeSec, totalTimeHours: 0,
     materialCost: 0, protectionCount: 0, protectionCost: 0, protectFrom: 0, protectItemHrid,
     mirrorCount: 0, mirrorCost: 0, mirrorStartLevel: null, teaCostPerHour, teaCost: 0, ...patch,
   });
@@ -272,7 +431,12 @@ export function computeEnhancementPlan(
   return dp[targetLevel] ?? null;
 }
 
-export function createRealisticPriceResolvers(clientData: any, marketStore: MarketStore, fallbackBidInProd = true) {
+export function createRealisticPriceResolvers(
+  clientData: any,
+  marketStore: MarketStore,
+  fallbackBidInProd = true,
+  mode: "networth" | "enhance" = "networth"
+) {
   const prodCostCache = new Map<string, number>();
   let recipeIndex: Map<string, any> | null = null;
   const readMarket = (hrid: string): [number, number] => {
@@ -280,10 +444,12 @@ export function createRealisticPriceResolvers(clientData: any, marketStore: Mark
     return [p?.ask && p.ask > 0 ? p.ask : 0, p?.bid && p.bid > 0 ? p.bid : 0];
   };
   const readInput = (hrid: string): number => {
+    if (hrid === "/items/coin") return 1;
     const [ask, bid] = readMarket(hrid);
     return ask || (fallbackBidInProd ? bid : 0);
   };
   const getProductionCost = (itemHrid: string, visiting = new Set<string>()): number => {
+    if (itemHrid === "/items/coin") return 1;
     if (prodCostCache.has(itemHrid)) return prodCostCache.get(itemHrid)!;
     if (visiting.has(itemHrid)) return 0;
     if (!recipeIndex) recipeIndex = buildRecipeIndex(clientData);
@@ -305,21 +471,56 @@ export function createRealisticPriceResolvers(clientData: any, marketStore: Mark
     prodCostCache.set(itemHrid, perUnit);
     return perUnit;
   };
-  const getBasePrice = (hrid: string): number => {
-    if (hrid === "/items/coin") return 1;
-    if (hrid.startsWith("/items/trainee_")) return 250_000;
+  const resolveBasePrice = (hrid: string): { price: number; source: BasePriceSource; marketAsk: number; craftCost: number } => {
+    if (hrid === "/items/coin") return { price: 1, source: "market", marketAsk: 1, craftCost: 0 };
+    if (hrid.startsWith("/items/trainee_")) return { price: 250_000, source: "market", marketAsk: 250_000, craftCost: 0 };
     const [ask, bid] = readMarket(hrid);
     const prod = getProductionCost(hrid);
-    if (ask > 0 && bid > 0) return ask / bid > 1.3 ? Math.max(bid, prod) : ask;
-    if (ask > 0) return prod > 0 && ask / prod > 1.3 ? prod : Math.max(ask, prod);
-    return bid > 0 ? Math.max(bid, prod) : prod;
+    if (mode === "enhance") {
+      if (ask > 0 && prod > 0) {
+        return prod < ask
+          ? { price: prod, source: "craft", marketAsk: ask, craftCost: prod }
+          : { price: ask, source: "market", marketAsk: ask, craftCost: prod };
+      }
+      if (ask > 0) return { price: ask, source: "market", marketAsk: ask, craftCost: prod };
+      if (prod > 0) return { price: prod, source: "craft", marketAsk: ask, craftCost: prod };
+      if (bid > 0) return { price: bid, source: "bid", marketAsk: ask, craftCost: prod };
+      return { price: 0, source: "none", marketAsk: 0, craftCost: 0 };
+    }
+    if (ask > 0 && bid > 0) {
+      if (ask / bid > 1.3) {
+        return prod >= bid
+          ? { price: prod, source: "craft", marketAsk: ask, craftCost: prod }
+          : { price: bid, source: "bid", marketAsk: ask, craftCost: prod };
+      }
+      return { price: ask, source: "market", marketAsk: ask, craftCost: prod };
+    }
+    if (ask > 0) {
+      if (prod > 0 && ask / prod > 1.3) return { price: prod, source: "craft", marketAsk: ask, craftCost: prod };
+      return prod > ask
+        ? { price: prod, source: "craft", marketAsk: ask, craftCost: prod }
+        : { price: ask, source: "market", marketAsk: ask, craftCost: prod };
+    }
+    if (bid > 0) {
+      return prod > bid
+        ? { price: prod, source: "craft", marketAsk: ask, craftCost: prod }
+        : { price: bid, source: "bid", marketAsk: ask, craftCost: prod };
+    }
+    return prod > 0
+      ? { price: prod, source: "craft", marketAsk: ask, craftCost: prod }
+      : { price: 0, source: "none", marketAsk: 0, craftCost: 0 };
   };
+  const getBasePrice = (hrid: string): number => resolveBasePrice(hrid).price;
   const getMaterialAsk = (hrid: string): number => {
     if (hrid === "/items/coin") return 1;
     if (hrid.startsWith("/items/trainee_")) return 250_000;
     const [ask, bid] = readMarket(hrid);
+    if (mode === "enhance") {
+      if (ask > 0) return ask;
+      return getProductionCost(hrid) || bid || clientData?.itemDetailMap?.[hrid]?.sellPrice || 0;
+    }
     if (ask > 0 && bid > 0) return ask / bid > 1.3 ? bid : ask;
     return ask || bid || getProductionCost(hrid) || clientData?.itemDetailMap?.[hrid]?.sellPrice || 0;
   };
-  return { getBasePrice, getMaterialAsk, getProductionCost, clearProdCache: () => prodCostCache.clear() };
+  return { getBasePrice, resolveBasePrice, getMaterialAsk, getProductionCost, clearProdCache: () => prodCostCache.clear() };
 }

@@ -20,8 +20,14 @@ const Q7_API_HOST = "https://q7.nainai.eu.org";
 const DB_NAME = "MWILiteMarketDB";
 const STORE_PRICES = "prices";
 const STORE_VOLUME = "volume";
-const PRICES_TTL_MS = 30 * 60 * 1000;
+const PRICES_TTL_MS = 10 * 60 * 1000;
 const VOLUME_TTL_MS = 5 * 60 * 1000;
+const MAX_LIVE_PRICE_PATCHES = 2000;
+
+function normalizeApiTimestampMs(raw: unknown): number {
+  if (typeof raw !== "number" || !Number.isFinite(raw) || raw <= 0) return 0;
+  return raw < 1e12 ? raw * 1000 : raw;
+}
 
 function getMarketApiUrls(): string[] {
   const urls: string[] = [];
@@ -84,10 +90,11 @@ function evictOldest<K, V>(map: Map<K, V>, max: number): void {
   }
 }
 
-class LiteMarketStore implements MarketStore {
+export class LiteMarketStore implements MarketStore {
   private initialized = false;
   private dbPromise: Promise<IDBDatabase | null> | null = null;
   private marketData: Record<string, Record<string, { a: number; b: number }>> | null = null;
+  private marketDataApiTs = 0;
   private lastFetchTs = 0;
   private loadingPrices: Promise<boolean> | null = null;
   private livePricePatches = new Map<string, { ask: number | null; bid: number | null; ts: number }>();
@@ -102,30 +109,50 @@ class LiteMarketStore implements MarketStore {
     this.initialized = true;
 
     wsBus.on("market_item_order_books_updated", (data) => {
-      const itemHrid = data?.marketItemOrderBooks?.itemHrid;
-      const orderBooks = data?.marketItemOrderBooks?.orderBooks;
-      if (!itemHrid || !orderBooks) return;
-      const entries: Array<[string, any]> = Array.isArray(orderBooks)
-        ? orderBooks.map((ob, idx) => [String(idx), ob])
-        : Object.entries(orderBooks);
-      const now = Date.now();
-      for (const [enhKey, ob] of entries) {
-        if (!ob) continue;
-        const asks = Array.isArray(ob.asks) ? ob.asks : [];
-        const bids = Array.isArray(ob.bids) ? ob.bids : [];
-        const key = `${itemHrid}:${enhKey}`;
-        this.orderBookCache.set(key, { asks, bids });
-        evictOldest(this.orderBookCache, 400);
-        this.livePricePatches.set(key, {
-          ask: typeof asks[0]?.price === "number" ? asks[0].price : null,
-          bid: typeof bids[0]?.price === "number" ? bids[0].price : null,
-          ts: now,
-        });
-      }
-      this.notify();
+      this.applyOrderBookUpdate(data);
     });
 
     void this.ensurePricesLoaded(false);
+  }
+
+  applyOrderBookUpdate(data: any, now = Date.now()): boolean {
+    const itemHrid = data?.marketItemOrderBooks?.itemHrid;
+    const orderBooks = data?.marketItemOrderBooks?.orderBooks;
+    if (!itemHrid || !orderBooks) return false;
+    const entries: Array<[string, any]> = Array.isArray(orderBooks)
+      ? orderBooks.map((ob, idx) => [String(idx), ob])
+      : Object.entries(orderBooks);
+    let updated = false;
+    for (const [enhKey, ob] of entries) {
+      if (!ob) continue;
+      const asks = Array.isArray(ob.asks) ? ob.asks : [];
+      const bids = Array.isArray(ob.bids) ? ob.bids : [];
+      const key = `${itemHrid}:${enhKey}`;
+      this.orderBookCache.set(key, { asks, bids });
+      evictOldest(this.orderBookCache, 400);
+      this.livePricePatches.set(key, {
+        ask: normalizePrice(asks[0]?.price),
+        bid: normalizePrice(bids[0]?.price),
+        ts: now,
+      });
+      evictOldest(this.livePricePatches, MAX_LIVE_PRICE_PATCHES);
+      updated = true;
+    }
+    if (updated) this.notify();
+    return updated;
+  }
+
+  applyMarketSnapshot(
+    marketData: Record<string, Record<string, { a: number; b: number }>>,
+    apiTimestamp?: number,
+    fetchedAt = Date.now()
+  ): boolean {
+    if (!isValidMarketData(marketData)) return false;
+    this.marketData = marketData;
+    this.marketDataApiTs = normalizeApiTimestampMs(apiTimestamp);
+    this.lastFetchTs = fetchedAt;
+    this.notify();
+    return true;
   }
 
   private openDB(): Promise<IDBDatabase | null> {
@@ -195,11 +222,9 @@ class LiteMarketStore implements MarketStore {
     this.loadingPrices = (async () => {
       try {
         if (!force) {
-          const cached = await this.idbGet<{ marketData: any; fetchedAt: number }>(STORE_PRICES, "snapshot");
+          const cached = await this.idbGet<{ marketData: any; apiTimestamp?: number; fetchedAt: number }>(STORE_PRICES, "snapshot");
           if (isValidMarketData(cached?.marketData) && Date.now() - cached.fetchedAt < PRICES_TTL_MS) {
-            this.marketData = cached.marketData;
-            this.lastFetchTs = cached.fetchedAt;
-            this.notify();
+            this.applyMarketSnapshot(cached.marketData, cached.apiTimestamp, cached.fetchedAt);
             return true;
           }
         }
@@ -207,26 +232,23 @@ class LiteMarketStore implements MarketStore {
           try {
             const data = await requestJson(url, 7000);
             if (isValidMarketData(data?.marketData)) {
-              this.marketData = data.marketData;
-              this.lastFetchTs = Date.now();
+              const fetchedAt = Date.now();
+              this.applyMarketSnapshot(data.marketData, data.timestamp, fetchedAt);
               void this.idbSet(STORE_PRICES, {
                 key: "snapshot",
                 marketData: data.marketData,
                 apiTimestamp: data.timestamp || 0,
-                fetchedAt: this.lastFetchTs,
+                fetchedAt,
               });
-              this.notify();
               return true;
             }
           } catch {}
         }
       } finally {
         if (!this.marketData) {
-          const stale = await this.idbGet<{ marketData: any; fetchedAt: number }>(STORE_PRICES, "snapshot");
+          const stale = await this.idbGet<{ marketData: any; apiTimestamp?: number; fetchedAt: number }>(STORE_PRICES, "snapshot");
           if (isValidMarketData(stale?.marketData)) {
-            this.marketData = stale.marketData;
-            this.lastFetchTs = stale.fetchedAt || 0;
-            this.notify();
+            this.applyMarketSnapshot(stale.marketData, stale.apiTimestamp, stale.fetchedAt || 0);
           }
         }
         this.loadingPrices = null;
@@ -237,13 +259,18 @@ class LiteMarketStore implements MarketStore {
   }
 
   isPricesLoaded(): boolean {
-    return this.marketData !== null;
+    return this.marketData !== null || this.livePricePatches.size > 0;
   }
 
   getPrice(itemHrid: string, enhancementLevel = 0): MarketPriceEntry | null {
     if (!itemHrid) return null;
+    if (this.initialized && this.marketData && !this.loadingPrices && Date.now() - this.lastFetchTs >= PRICES_TTL_MS) {
+      void this.ensurePricesLoaded(false);
+    }
     const patch = this.livePricePatches.get(`${itemHrid}:${enhancementLevel}`);
-    if (patch && patch.ts >= this.lastFetchTs) return { ask: patch.ask, bid: patch.bid };
+    if (patch && (this.marketDataApiTs === 0 || patch.ts >= this.marketDataApiTs)) {
+      return { ask: patch.ask, bid: patch.bid };
+    }
     const entry = this.marketData?.[itemHrid]?.[String(enhancementLevel)];
     return entry ? { ask: normalizePrice(entry.a), bid: normalizePrice(entry.b) } : null;
   }

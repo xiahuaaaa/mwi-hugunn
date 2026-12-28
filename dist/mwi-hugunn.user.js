@@ -2,7 +2,7 @@
 // @name         MWI · Hugunn
 // @name:zh-CN   MWI · Hugunn
 // @namespace    https://milkywayidle.com/mwi-hugunn
-// @version      1.11.2
+// @version      1.11.3
 // @description  Tired of reinstalling a pile of laggy, mismatched scripts on every device? Fast! Lightweight! One script is all you need—come fight me if it's not! 15-in-1 MWI suite, zero deps & 100% read-only.
 // @description:zh-CN 受够了换设备就重装一堆卡顿又杂乱的脚本？快速！轻量！一个就够！不好用你来打我！15合1 MWI 聚合插件（市场/规划/迷宫/战斗），零依赖纯只读。
 // @author       adudu
@@ -1458,8 +1458,13 @@
   var DB_NAME = "MWILiteMarketDB";
   var STORE_PRICES = "prices";
   var STORE_VOLUME = "volume";
-  var PRICES_TTL_MS = 30 * 60 * 1e3;
+  var PRICES_TTL_MS = 10 * 60 * 1e3;
   var VOLUME_TTL_MS = 5 * 60 * 1e3;
+  var MAX_LIVE_PRICE_PATCHES = 2e3;
+  function normalizeApiTimestampMs(raw) {
+    if (typeof raw !== "number" || !Number.isFinite(raw) || raw <= 0) return 0;
+    return raw < 1e12 ? raw * 1e3 : raw;
+  }
   function getMarketApiUrls() {
     const urls = [];
     try {
@@ -1521,6 +1526,7 @@
     initialized = false;
     dbPromise = null;
     marketData = null;
+    marketDataApiTs = 0;
     lastFetchTs = 0;
     loadingPrices = null;
     livePricePatches = /* @__PURE__ */ new Map();
@@ -1533,27 +1539,41 @@
       if (this.initialized) return;
       this.initialized = true;
       wsBus.on("market_item_order_books_updated", (data) => {
-        const itemHrid = data?.marketItemOrderBooks?.itemHrid;
-        const orderBooks = data?.marketItemOrderBooks?.orderBooks;
-        if (!itemHrid || !orderBooks) return;
-        const entries = Array.isArray(orderBooks) ? orderBooks.map((ob, idx) => [String(idx), ob]) : Object.entries(orderBooks);
-        const now = Date.now();
-        for (const [enhKey, ob] of entries) {
-          if (!ob) continue;
-          const asks = Array.isArray(ob.asks) ? ob.asks : [];
-          const bids = Array.isArray(ob.bids) ? ob.bids : [];
-          const key = `${itemHrid}:${enhKey}`;
-          this.orderBookCache.set(key, { asks, bids });
-          evictOldest(this.orderBookCache, 400);
-          this.livePricePatches.set(key, {
-            ask: typeof asks[0]?.price === "number" ? asks[0].price : null,
-            bid: typeof bids[0]?.price === "number" ? bids[0].price : null,
-            ts: now
-          });
-        }
-        this.notify();
+        this.applyOrderBookUpdate(data);
       });
       void this.ensurePricesLoaded(false);
+    }
+    applyOrderBookUpdate(data, now = Date.now()) {
+      const itemHrid = data?.marketItemOrderBooks?.itemHrid;
+      const orderBooks = data?.marketItemOrderBooks?.orderBooks;
+      if (!itemHrid || !orderBooks) return false;
+      const entries = Array.isArray(orderBooks) ? orderBooks.map((ob, idx) => [String(idx), ob]) : Object.entries(orderBooks);
+      let updated = false;
+      for (const [enhKey, ob] of entries) {
+        if (!ob) continue;
+        const asks = Array.isArray(ob.asks) ? ob.asks : [];
+        const bids = Array.isArray(ob.bids) ? ob.bids : [];
+        const key = `${itemHrid}:${enhKey}`;
+        this.orderBookCache.set(key, { asks, bids });
+        evictOldest(this.orderBookCache, 400);
+        this.livePricePatches.set(key, {
+          ask: normalizePrice(asks[0]?.price),
+          bid: normalizePrice(bids[0]?.price),
+          ts: now
+        });
+        evictOldest(this.livePricePatches, MAX_LIVE_PRICE_PATCHES);
+        updated = true;
+      }
+      if (updated) this.notify();
+      return updated;
+    }
+    applyMarketSnapshot(marketData, apiTimestamp, fetchedAt = Date.now()) {
+      if (!isValidMarketData(marketData)) return false;
+      this.marketData = marketData;
+      this.marketDataApiTs = normalizeApiTimestampMs(apiTimestamp);
+      this.lastFetchTs = fetchedAt;
+      this.notify();
+      return true;
     }
     openDB() {
       if (this.dbPromise) return this.dbPromise;
@@ -1622,9 +1642,7 @@
           if (!force) {
             const cached = await this.idbGet(STORE_PRICES, "snapshot");
             if (isValidMarketData(cached?.marketData) && Date.now() - cached.fetchedAt < PRICES_TTL_MS) {
-              this.marketData = cached.marketData;
-              this.lastFetchTs = cached.fetchedAt;
-              this.notify();
+              this.applyMarketSnapshot(cached.marketData, cached.apiTimestamp, cached.fetchedAt);
               return true;
             }
           }
@@ -1632,15 +1650,14 @@
             try {
               const data = await requestJson(url, 7e3);
               if (isValidMarketData(data?.marketData)) {
-                this.marketData = data.marketData;
-                this.lastFetchTs = Date.now();
+                const fetchedAt = Date.now();
+                this.applyMarketSnapshot(data.marketData, data.timestamp, fetchedAt);
                 void this.idbSet(STORE_PRICES, {
                   key: "snapshot",
                   marketData: data.marketData,
                   apiTimestamp: data.timestamp || 0,
-                  fetchedAt: this.lastFetchTs
+                  fetchedAt
                 });
-                this.notify();
                 return true;
               }
             } catch {
@@ -1650,9 +1667,7 @@
           if (!this.marketData) {
             const stale = await this.idbGet(STORE_PRICES, "snapshot");
             if (isValidMarketData(stale?.marketData)) {
-              this.marketData = stale.marketData;
-              this.lastFetchTs = stale.fetchedAt || 0;
-              this.notify();
+              this.applyMarketSnapshot(stale.marketData, stale.apiTimestamp, stale.fetchedAt || 0);
             }
           }
           this.loadingPrices = null;
@@ -1662,12 +1677,17 @@
       return this.loadingPrices;
     }
     isPricesLoaded() {
-      return this.marketData !== null;
+      return this.marketData !== null || this.livePricePatches.size > 0;
     }
     getPrice(itemHrid, enhancementLevel = 0) {
       if (!itemHrid) return null;
+      if (this.initialized && this.marketData && !this.loadingPrices && Date.now() - this.lastFetchTs >= PRICES_TTL_MS) {
+        void this.ensurePricesLoaded(false);
+      }
       const patch = this.livePricePatches.get(`${itemHrid}:${enhancementLevel}`);
-      if (patch && patch.ts >= this.lastFetchTs) return { ask: patch.ask, bid: patch.bid };
+      if (patch && (this.marketDataApiTs === 0 || patch.ts >= this.marketDataApiTs)) {
+        return { ask: patch.ask, bid: patch.bid };
+      }
       const entry = this.marketData?.[itemHrid]?.[String(enhancementLevel)];
       return entry ? { ask: normalizePrice(entry.a), bid: normalizePrice(entry.b) } : null;
     }
@@ -2301,7 +2321,7 @@
   }
 
   // src/core/version.ts
-  var HUGUNN_VERSION = true ? "1.11.2" : "dev";
+  var HUGUNN_VERSION = true ? "1.11.3" : "dev";
 
   // src/core/settings-ui.ts
   var SETTINGS_BTN_ID = "mwi-lite-settings-btn";
@@ -11226,6 +11246,29 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
 
   // src/features/market/enhancement-math.ts
   var BASE_SUCCESS_RATES = [50, 45, 45, 40, 40, 40, 35, 35, 35, 35, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30];
+  var FALLBACK_ENHANCEMENT_MULT_TABLE2 = [
+    0,
+    1,
+    2.1,
+    3.3,
+    4.6,
+    6,
+    7.5,
+    9.1,
+    10.8,
+    12.6,
+    14.5,
+    16.7,
+    19.2,
+    22,
+    25.1,
+    28.5,
+    32.2,
+    36.2,
+    40.5,
+    45.1,
+    50
+  ];
   var ENHANCEMENT_BONUSES = {
     1: 0.02,
     2: 0.042,
@@ -11263,16 +11306,46 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
     "/items/super_enhancing_tea": 2,
     "/items/ultra_enhancing_tea": 3
   };
+  function getEnhancementBonusMultiplier(enhancementLevel, clientData) {
+    const lvl = Math.max(0, Math.trunc(Number(enhancementLevel) || 0));
+    if (lvl <= 0) return 0;
+    const table = clientData?.enhancementLevelTotalBonusMultiplierTable;
+    if (Array.isArray(table) && typeof table[lvl] === "number" && Number.isFinite(table[lvl])) {
+      return table[lvl];
+    }
+    return FALLBACK_ENHANCEMENT_MULT_TABLE2[lvl] ?? 0;
+  }
   function getEnhancementStatMultiplier(itemDetails, enhancementLevel) {
     if (!enhancementLevel || enhancementLevel <= 0) return 1;
     return 1 + (ENHANCEMENT_BONUSES[enhancementLevel] || 0) * (ENHANCEMENT_MULTIPLIERS[itemDetails?.equipmentDetail?.type] || 1);
+  }
+  function getEquipmentNoncombatStat(itemDetails, enhancementLevel, statKey, clientData) {
+    const eq = itemDetails?.equipmentDetail;
+    if (!eq) return 0;
+    const stats = eq.noncombatStats;
+    const enhBonuses = eq.noncombatEnhancementBonuses;
+    const base = typeof stats?.[statKey] === "number" && Number.isFinite(stats[statKey]) ? stats[statKey] : 0;
+    const enhLv = Math.max(0, Math.trunc(Number(enhancementLevel) || 0));
+    if (enhLv <= 0) return base;
+    if (enhBonuses && typeof enhBonuses === "object") {
+      const perMult = typeof enhBonuses[statKey] === "number" && Number.isFinite(enhBonuses[statKey]) ? enhBonuses[statKey] : 0;
+      return base + perMult * getEnhancementBonusMultiplier(enhLv, clientData);
+    }
+    return base * getEnhancementStatMultiplier(itemDetails, enhLv);
   }
   function buildRecipeIndex(clientData) {
     if (!clientData?.actionDetailMap) return null;
     const index = /* @__PURE__ */ new Map();
     for (const act of Object.values(clientData.actionDetailMap)) {
       const outHrid = act?.outputItems?.[0]?.itemHrid;
-      if (outHrid && !index.has(outHrid)) index.set(outHrid, act);
+      if (!outHrid) continue;
+      const isProd = act?.function === "/action_functions/production";
+      const hasInputs = Boolean(act?.inputItems?.length || act?.upgradeItemHrid);
+      if (!index.has(outHrid)) {
+        if (isProd || hasInputs) index.set(outHrid, act);
+      } else if (isProd && hasInputs && index.get(outHrid)?.function !== "/action_functions/production") {
+        index.set(outHrid, act);
+      }
     }
     return index;
   }
@@ -11351,51 +11424,136 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
     const speedMult = enhancingLevel > itemLevel ? 1 + (enhancingLevel - itemLevel + speedBonus) / 100 : 1 + speedBonus / 100;
     return Math.max(MIN_ENHANCING_ACTION_TIME, BASE_ENHANCING_ACTION_TIME / Math.max(0.1, speedMult));
   }
+  function accumulateEnhancingBuffs(list, baseLevel, out, scale = 1) {
+    if (!Array.isArray(list)) return;
+    for (const b of list) {
+      if (!b?.typeHrid) continue;
+      const flat = (typeof b.flatBoost === "number" && Number.isFinite(b.flatBoost) ? b.flatBoost : 0) * scale;
+      const ratio = (typeof b.ratioBoost === "number" && Number.isFinite(b.ratioBoost) ? b.ratioBoost : 0) * scale;
+      const amt = flat + ratio;
+      if (b.typeHrid === "/buff_types/action_speed" || b.typeHrid === "/buff_types/enhancing_speed") {
+        out.speed += amt * 100;
+      } else if (b.typeHrid === "/buff_types/enhancing_success") {
+        out.success += amt * 100;
+      } else if (b.typeHrid === "/buff_types/enhancing_level" || b.typeHrid === "/buff_types/skilling_level") {
+        out.level += flat + baseLevel * ratio;
+      } else if (b.typeHrid === "/buff_types/drink_concentration") {
+        out.drinkConc += amt * 100;
+      } else if (b.typeHrid === "/buff_types/enhancing_blessed" || b.typeHrid === "/buff_types/blessed") {
+        if (amt > 0) out.blessed = true;
+      }
+    }
+  }
   function detectCharacterEnhancingSetup(gameData2) {
-    const itemMap = gameData2.getClientData()?.itemDetailMap || {};
+    const clientData = gameData2.getClientData();
+    const itemMap = clientData?.itemDetailMap || {};
     const baseEnhancingLevel = gameData2.getCharacterSkills().find((s) => s?.skillHrid === "/skills/enhancing")?.level || 1;
     const houseLevel = gameData2.getHouseRooms().get("/house_rooms/observatory")?.level || 0;
     let equipSuccessBonus = 0;
     let equipSpeedBonus = 0;
+    let equipLevelBonus = 0;
     let drinkConcentration = 0;
     const equippedLabels = [];
     for (const eq of gameData2.getCharacterItems()) {
-      if (!eq || eq.itemLocationHrid === "/item_locations/inventory") continue;
+      if (!eq || eq.itemLocationHrid === "/item_locations/inventory" || eq.count !== void 0 && eq.count <= 0) continue;
       const details = itemMap[eq.itemHrid];
-      const stats = details?.equipmentDetail?.noncombatStats;
-      if (!stats) continue;
-      const enhLv = eq.enhancementLevel || 0;
-      const mult = getEnhancementStatMultiplier(details, enhLv);
-      const succ = (stats.enhancingSuccess || 0) * 100 * mult;
-      const spd = ((stats.enhancingSpeed || 0) + (stats.skillingSpeed || 0)) * 100 * mult;
-      const conc = (stats.drinkConcentration || 0) * 100 * mult;
-      if (succ > 0 || spd > 0 || conc > 0) {
+      const eqDetail = details?.equipmentDetail;
+      if (!eqDetail?.noncombatStats && !eqDetail?.noncombatEnhancementBonuses) continue;
+      const enhLv = Math.max(0, Math.trunc(Number(eq.enhancementLevel) || 0));
+      const succ = getEquipmentNoncombatStat(details, enhLv, "enhancingSuccess", clientData) * 100;
+      const spd = (getEquipmentNoncombatStat(details, enhLv, "enhancingSpeed", clientData) + getEquipmentNoncombatStat(details, enhLv, "skillingSpeed", clientData)) * 100;
+      const conc = getEquipmentNoncombatStat(details, enhLv, "drinkConcentration", clientData) * 100;
+      const lvBonus = getEquipmentNoncombatStat(details, enhLv, "enhancingLevel", clientData) + getEquipmentNoncombatStat(details, enhLv, "skillingLevel", clientData);
+      if (succ > 0 || spd > 0 || conc > 0 || lvBonus > 0) {
         equipSuccessBonus += succ;
         equipSpeedBonus += spd;
-        if (conc > drinkConcentration) drinkConcentration = conc;
+        drinkConcentration += conc;
+        equipLevelBonus += lvBonus;
         const baseName = details?.name || eq.itemHrid.replace("/items/", "");
         equippedLabels.push(enhLv > 0 ? `${baseName} +${enhLv}` : baseName);
       }
     }
-    const guzzlingBonus = 1 + drinkConcentration / 100;
+    let hasTalismanStats = false;
+    const talStats = gameData2.getTalismanModifiers?.()?.stats;
+    if (talStats && typeof talStats === "object") {
+      const tSucc = (Number(talStats.enhancingSuccess) || 0) * 100;
+      const tSpd = ((Number(talStats.enhancingSpeed) || 0) + (Number(talStats.skillingSpeed) || 0)) * 100;
+      const tConc = (Number(talStats.drinkConcentration) || 0) * 100;
+      const tLv = (Number(talStats.enhancingLevel) || 0) + (Number(talStats.skillingLevel) || 0);
+      if (tSucc > 0 || tSpd > 0 || tConc > 0 || tLv > 0) {
+        hasTalismanStats = true;
+        equipSuccessBonus += tSucc;
+        equipSpeedBonus += tSpd;
+        drinkConcentration += tConc;
+        equipLevelBonus += tLv;
+      }
+    }
+    const buffTotals = { speed: 0, success: 0, level: 0, drinkConc: 0, blessed: false };
+    const buffSources = gameData2.getActionTypeBuffSources?.();
+    const commTotals = { speed: 0, success: 0, level: 0, drinkConc: 0, blessed: false };
+    if (buffSources) {
+      accumulateEnhancingBuffs(buffSources.community?.["/action_types/enhancing"], baseEnhancingLevel, commTotals, 1);
+      for (const src of [buffSources.guild, buffSources.mooPass, buffSources.achievement, buffSources.personal]) {
+        accumulateEnhancingBuffs(src?.["/action_types/enhancing"], baseEnhancingLevel, buffTotals, 1);
+      }
+      if (!hasTalismanStats) {
+        accumulateEnhancingBuffs(buffSources.talisman?.["/action_types/enhancing"], baseEnhancingLevel, buffTotals, 1);
+      }
+      if (houseLevel <= 0) {
+        accumulateEnhancingBuffs(buffSources.house?.["/action_types/enhancing"], baseEnhancingLevel, buffTotals, 1);
+      }
+    }
+    let commSpeedBonus = commTotals.speed;
+    if (commSpeedBonus <= 0) {
+      const charData = gameData2.getCharacterData();
+      const commLv = charData?.communityBuffsMap?.["/community_buff_types/enhancing_speed"]?.level ?? charData?.communityBuffs?.find?.((b) => b.typeHrid === "/community_buff_types/enhancing_speed")?.level ?? 0;
+      if (commLv > 0) commSpeedBonus = 20 + (commLv - 1) * 0.5;
+    }
+    drinkConcentration += buffTotals.drinkConc + commTotals.drinkConc;
+    const guzzlingBonus = 1 + Math.max(0, drinkConcentration) / 100;
     const activeTeaHrids = [];
     let teaTier = 0;
-    let blessedTea = false;
+    let blessedTea = buffTotals.blessed || commTotals.blessed;
+    let teaLevelFromBuffs = 0;
+    let teaSpeedFromBuffs = 0;
+    let teaSuccessFromBuffs = 0;
+    let hasEnhTeaBuffData = false;
     for (const slot of gameData2.getActionTypeDrinkSlots().get("/action_types/enhancing") || []) {
       const hrid = slot?.itemHrid;
       if (!hrid) continue;
       activeTeaHrids.push(hrid);
-      if (TEA_TIERS[hrid]) teaTier = Math.max(teaTier, TEA_TIERS[hrid]);
-      else if (hrid === "/items/blessed_tea") blessedTea = true;
+      if (hrid === "/items/blessed_tea") blessedTea = true;
+      const buffs = itemMap[hrid]?.consumableDetail?.buffs;
+      if (Array.isArray(buffs) && buffs.length > 0) {
+        const oneTea = { speed: 0, success: 0, level: 0, drinkConc: 0, blessed: false };
+        accumulateEnhancingBuffs(buffs, baseEnhancingLevel, oneTea, guzzlingBonus);
+        if (oneTea.blessed) blessedTea = true;
+        if (TEA_TIERS[hrid]) {
+          hasEnhTeaBuffData = true;
+          if (TEA_TIERS[hrid] >= teaTier) {
+            teaTier = TEA_TIERS[hrid];
+            teaLevelFromBuffs = oneTea.level;
+            teaSpeedFromBuffs = oneTea.speed;
+            teaSuccessFromBuffs = oneTea.success;
+          }
+        } else {
+          teaLevelFromBuffs += oneTea.level;
+          teaSpeedFromBuffs += oneTea.speed;
+          teaSuccessFromBuffs += oneTea.success;
+        }
+      } else if (TEA_TIERS[hrid]) {
+        teaTier = Math.max(teaTier, TEA_TIERS[hrid]);
+      }
     }
-    const charData = gameData2.getCharacterData();
-    const commLv = charData?.communityBuffsMap?.["/community_buff_types/enhancing_speed"]?.level ?? charData?.communityBuffs?.find?.((b) => b.typeHrid === "/community_buff_types/enhancing_speed")?.level ?? 0;
+    const teaLevelBonus = hasEnhTeaBuffData ? teaLevelFromBuffs : [0, 3, 6, 8][teaTier] * guzzlingBonus + teaLevelFromBuffs;
+    const teaSpeedBonus = hasEnhTeaBuffData ? teaSpeedFromBuffs : [0, 2, 4, 6][teaTier] * guzzlingBonus + teaSpeedFromBuffs;
+    const teaSuccessBonus = teaSuccessFromBuffs;
     return {
       baseEnhancingLevel,
-      effectiveEnhancingLevel: baseEnhancingLevel + [0, 3, 6, 8][teaTier] * guzzlingBonus,
+      effectiveEnhancingLevel: baseEnhancingLevel + equipLevelBonus + buffTotals.level + commTotals.level + teaLevelBonus,
       houseLevel,
-      toolBonus: equipSuccessBonus + houseLevel * 0.05,
-      speedBonus: equipSpeedBonus + houseLevel + [0, 2, 4, 6][teaTier] * guzzlingBonus + (commLv > 0 ? 20 + (commLv - 1) * 0.5 : 0),
+      toolBonus: equipSuccessBonus + houseLevel * 0.05 + buffTotals.success + commTotals.success + teaSuccessBonus,
+      speedBonus: equipSpeedBonus + houseLevel + buffTotals.speed + commSpeedBonus + teaSpeedBonus,
       drinkConcentration,
       guzzlingBonus,
       blessedTea,
@@ -11415,7 +11573,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
     }
     return { price: price === Infinity ? 0 : price, hrid };
   }
-  function computeEnhancementPlan(itemHrid, targetLevel, setup, clientData, marketStore2, getBasePrice, getMaterialAsk) {
+  function computeEnhancementPlan(itemHrid, targetLevel, setup, clientData, marketStore2, getBasePrice, getMaterialAsk, basePriceSource) {
     const itemDetails = clientData?.itemDetailMap?.[itemHrid];
     if (!itemDetails?.enhancementCosts?.length || targetLevel < 1 || targetLevel > 20) return null;
     const itemLevel = itemDetails.itemLevel || 1;
@@ -11432,6 +11590,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
     const perActionTimeSec = calculateEnhancingActionTime(setup.effectiveEnhancingLevel, itemLevel, setup.speedBonus);
     const makePlan = (patch) => ({
       basePrice,
+      basePriceSource,
       baseCount: 1,
       perActionMaterialCost,
       attempts: 0,
@@ -11507,7 +11666,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
     }
     return dp[targetLevel] ?? null;
   }
-  function createRealisticPriceResolvers(clientData, marketStore2, fallbackBidInProd = true) {
+  function createRealisticPriceResolvers(clientData, marketStore2, fallbackBidInProd = true, mode = "networth") {
     const prodCostCache = /* @__PURE__ */ new Map();
     let recipeIndex = null;
     const readMarket = (hrid) => {
@@ -11515,10 +11674,12 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
       return [p?.ask && p.ask > 0 ? p.ask : 0, p?.bid && p.bid > 0 ? p.bid : 0];
     };
     const readInput = (hrid) => {
+      if (hrid === "/items/coin") return 1;
       const [ask, bid] = readMarket(hrid);
       return ask || (fallbackBidInProd ? bid : 0);
     };
     const getProductionCost = (itemHrid, visiting = /* @__PURE__ */ new Set()) => {
+      if (itemHrid === "/items/coin") return 1;
       if (prodCostCache.has(itemHrid)) return prodCostCache.get(itemHrid);
       if (visiting.has(itemHrid)) return 0;
       if (!recipeIndex) recipeIndex = buildRecipeIndex(clientData);
@@ -11540,23 +11701,48 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
       prodCostCache.set(itemHrid, perUnit);
       return perUnit;
     };
-    const getBasePrice = (hrid) => {
-      if (hrid === "/items/coin") return 1;
-      if (hrid.startsWith("/items/trainee_")) return 25e4;
+    const resolveBasePrice = (hrid) => {
+      if (hrid === "/items/coin") return { price: 1, source: "market", marketAsk: 1, craftCost: 0 };
+      if (hrid.startsWith("/items/trainee_")) return { price: 25e4, source: "market", marketAsk: 25e4, craftCost: 0 };
       const [ask, bid] = readMarket(hrid);
       const prod = getProductionCost(hrid);
-      if (ask > 0 && bid > 0) return ask / bid > 1.3 ? Math.max(bid, prod) : ask;
-      if (ask > 0) return prod > 0 && ask / prod > 1.3 ? prod : Math.max(ask, prod);
-      return bid > 0 ? Math.max(bid, prod) : prod;
+      if (mode === "enhance") {
+        if (ask > 0 && prod > 0) {
+          return prod < ask ? { price: prod, source: "craft", marketAsk: ask, craftCost: prod } : { price: ask, source: "market", marketAsk: ask, craftCost: prod };
+        }
+        if (ask > 0) return { price: ask, source: "market", marketAsk: ask, craftCost: prod };
+        if (prod > 0) return { price: prod, source: "craft", marketAsk: ask, craftCost: prod };
+        if (bid > 0) return { price: bid, source: "bid", marketAsk: ask, craftCost: prod };
+        return { price: 0, source: "none", marketAsk: 0, craftCost: 0 };
+      }
+      if (ask > 0 && bid > 0) {
+        if (ask / bid > 1.3) {
+          return prod >= bid ? { price: prod, source: "craft", marketAsk: ask, craftCost: prod } : { price: bid, source: "bid", marketAsk: ask, craftCost: prod };
+        }
+        return { price: ask, source: "market", marketAsk: ask, craftCost: prod };
+      }
+      if (ask > 0) {
+        if (prod > 0 && ask / prod > 1.3) return { price: prod, source: "craft", marketAsk: ask, craftCost: prod };
+        return prod > ask ? { price: prod, source: "craft", marketAsk: ask, craftCost: prod } : { price: ask, source: "market", marketAsk: ask, craftCost: prod };
+      }
+      if (bid > 0) {
+        return prod > bid ? { price: prod, source: "craft", marketAsk: ask, craftCost: prod } : { price: bid, source: "bid", marketAsk: ask, craftCost: prod };
+      }
+      return prod > 0 ? { price: prod, source: "craft", marketAsk: ask, craftCost: prod } : { price: 0, source: "none", marketAsk: 0, craftCost: 0 };
     };
+    const getBasePrice = (hrid) => resolveBasePrice(hrid).price;
     const getMaterialAsk = (hrid) => {
       if (hrid === "/items/coin") return 1;
       if (hrid.startsWith("/items/trainee_")) return 25e4;
       const [ask, bid] = readMarket(hrid);
+      if (mode === "enhance") {
+        if (ask > 0) return ask;
+        return getProductionCost(hrid) || bid || clientData?.itemDetailMap?.[hrid]?.sellPrice || 0;
+      }
       if (ask > 0 && bid > 0) return ask / bid > 1.3 ? bid : ask;
       return ask || bid || getProductionCost(hrid) || clientData?.itemDetailMap?.[hrid]?.sellPrice || 0;
     };
-    return { getBasePrice, getMaterialAsk, getProductionCost, clearProdCache: () => prodCostCache.clear() };
+    return { getBasePrice, resolveBasePrice, getMaterialAsk, getProductionCost, clearProdCache: () => prodCostCache.clear() };
   }
 
   // src/features/market/networth-valuation.ts
@@ -11810,9 +11996,9 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
       if (this.setupRef && this.setupRef.client === clientData) return this.setupRef.setup;
       const itemMap = clientData?.itemDetailMap || {};
       const enh = itemMap["/items/celestial_enhancer"];
-      const enhancerSuccess = enh ? (enh.equipmentDetail?.noncombatStats?.enhancingSuccess || 0) * 100 * getEnhancementStatMultiplier(enh, 13) : 14.4;
+      const enhancerSuccess = enh ? getEquipmentNoncombatStat(enh, 13, "enhancingSuccess", clientData) * 100 : 14.4;
       const guzz = itemMap["/items/guzzling_pouch"];
-      const guzzlingBonus = 1 + (guzz ? (guzz.equipmentDetail?.noncombatStats?.drinkConcentration || 0) * getEnhancementStatMultiplier(guzz, 10) : 0.129);
+      const guzzlingBonus = 1 + (guzz ? getEquipmentNoncombatStat(guzz, 10, "drinkConcentration", clientData) : 0.129);
       const setup = { enhancingLevel: 140 + 8 * guzzlingBonus, toolBonus: enhancerSuccess + 0.4, guzzlingBonus };
       this.setupRef = { client: clientData, setup };
       return setup;
@@ -13383,9 +13569,13 @@ ${PANEL_SEL} [class*="MarketplacePanel_listingCount__"]{margin-right:auto!import
       const key = `${itemHrid}:${enhancementLevel}`;
       if (planCacheKey === key && planCache) return planCache;
       const setup = detectCharacterEnhancingSetup(ctx.gameData);
-      const { getBasePrice, getMaterialAsk } = createRealisticPriceResolvers(clientData, ctx.marketStore);
+      const { getBasePrice, resolveBasePrice, getMaterialAsk } = createRealisticPriceResolvers(clientData, ctx.marketStore, true, "enhance");
+      const baseInfo = resolveBasePrice(itemHrid);
       planCacheKey = key;
-      planCache = { setup, plan: computeEnhancementPlan(itemHrid, enhancementLevel, setup, clientData, ctx.marketStore, getBasePrice, getMaterialAsk) };
+      planCache = {
+        setup,
+        plan: computeEnhancementPlan(itemHrid, enhancementLevel, setup, clientData, ctx.marketStore, getBasePrice, getMaterialAsk, baseInfo.source)
+      };
       return planCache;
     };
     const openEnhDetailsPopup = (anchor, itemHrid, enhancementLevel, askPrice, setup, plan) => {
@@ -13400,6 +13590,7 @@ ${PANEL_SEL} [class*="MarketplacePanel_listingCount__"]{margin-right:auto!import
       const equipNames = setup.equippedLabels.length ? setup.equippedLabels.join(", ") : t("未检测到强化装备", "No enhancing gear equipped");
       const protLabel = plan.protectFrom > 0 ? t(`+${plan.protectFrom} 起保护 (${plan.protectItemHrid ? ctx.i18n.getItemName(plan.protectItemHrid) : ""})`, `Protect >= +${plan.protectFrom}`) : t("全程不保护", "No protection");
       const mirrorStr = plan.mirrorStartLevel ? ` + ${t(`贤镜(+${plan.mirrorStartLevel})`, `Mirror(+${plan.mirrorStartLevel})`)}` : "";
+      const baseSrcTag = plan.basePriceSource === "craft" ? t(" [制作]", " [Craft]") : plan.basePriceSource === "market" ? t(" [市场]", " [Ask]") : plan.basePriceSource === "bid" ? t(" [买一]", " [Bid]") : "";
       const lines = (pairs) => pairs.map(([k, v]) => `<div class="mwi-lite-enh-pop-line"><span>${escapeHtml(k)}</span><b>${v}</b></div>`).join("");
       const popup = createEl("div", {
         id: ENH_POPUP_ID,
@@ -13413,8 +13604,8 @@ ${PANEL_SEL} [class*="MarketplacePanel_listingCount__"]{margin-right:auto!import
           [t("喝茶 / 浓度", "Teas / Conc."), `${escapeHtml(teaNames)} (+${setup.drinkConcentration.toFixed(1)}%)`]
         ])}<div class="mwi-lite-enh-pop-gear" title="${escapeHtml(equipNames)}">${t("配装", "Gear")}: ${escapeHtml(equipNames)}</div><div class="mwi-lite-enh-pop-sec">${t("强化数学期望", "Markov Expectation")}</div>${lines([
           [t("最优策略", "Strategy"), escapeHtml(protLabel + mirrorStr)],
-          [t("期望次数 / 单件耗时", "Attempts / Time"), `${plan.attempts.toFixed(1)} · ${plan.totalTimeHours.toFixed(2)}h`],
-          [t(`坯子底价 (×${plan.baseCount})`, `Base (×${plan.baseCount})`), formatCompactCoins(plan.basePrice * plan.baseCount)],
+          [t("期望次数 / 单次 / 耗时", "Attempts / Sec / Time"), `${plan.attempts.toFixed(1)} · ${plan.perActionTimeSec.toFixed(2)}s · ${plan.totalTimeHours.toFixed(2)}h`],
+          [t(`坯子底价 (×${plan.baseCount})${baseSrcTag}`, `Base (×${plan.baseCount})${baseSrcTag}`), formatCompactCoins(plan.basePrice * plan.baseCount)],
           [t("材料 + 保护 + 贤镜 + 茶", "Mats + Prot + Mirror + Tea"), [plan.materialCost, plan.protectionCost, plan.mirrorCost, plan.teaCost].map((v) => formatCompactCoins(v)).join(" + ")],
           [t("总期望成本", "Total Cost"), formatCompactCoins(plan.totalCost)],
           [t("挂单价 (税后)", "Ask (After 2%)"), formatCompactCoins(netSale)]
@@ -13674,7 +13865,7 @@ ${PANEL_SEL} [class*="MarketplacePanel_listingCount__"]{margin-right:auto!import
             const hasEquip = Array.isArray(data?.endCharacterItems) ? data.endCharacterItems.some((it) => it?.itemLocationHrid && it.itemLocationHrid !== "/item_locations/inventory") : true;
             scheduleObRefresh(hasEquip);
           }),
-          ...["skills_updated", "house_rooms_updated", "consumables_updated"].map((ev) => ctx.gameData.on(ev, () => scheduleObRefresh(true))),
+          ...["skills_updated", "house_rooms_updated", "consumables_updated", "buffs_updated", "talismans_updated"].map((ev) => ctx.gameData.on(ev, () => scheduleObRefresh(true))),
           ctx.marketStore.onPriceUpdate(() => scheduleObRefresh(true)),
           ctx.wsBus.on("market_listings_updated", (data) => {
             recordAnchors(data?.endMarketListings || []);

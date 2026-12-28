@@ -88,9 +88,13 @@ export function createMarketQuickOpsModule(): FeatureModule {
     const key = `${itemHrid}:${enhancementLevel}`;
     if (planCacheKey === key && planCache) return planCache;
     const setup = detectCharacterEnhancingSetup(ctx.gameData);
-    const { getBasePrice, getMaterialAsk } = createRealisticPriceResolvers(clientData, ctx.marketStore);
+    const { getBasePrice, resolveBasePrice, getMaterialAsk } = createRealisticPriceResolvers(clientData, ctx.marketStore, true, "enhance");
+    const baseInfo = resolveBasePrice(itemHrid);
     planCacheKey = key;
-    planCache = { setup, plan: computeEnhancementPlan(itemHrid, enhancementLevel, setup, clientData, ctx.marketStore, getBasePrice, getMaterialAsk) };
+    planCache = {
+      setup,
+      plan: computeEnhancementPlan(itemHrid, enhancementLevel, setup, clientData, ctx.marketStore, getBasePrice, getMaterialAsk, baseInfo.source),
+    };
     return planCache;
   };
 
@@ -112,6 +116,14 @@ export function createMarketQuickOpsModule(): FeatureModule {
         ? t(`+${plan.protectFrom} 起保护 (${plan.protectItemHrid ? ctx.i18n.getItemName(plan.protectItemHrid) : ""})`, `Protect >= +${plan.protectFrom}`)
         : t("全程不保护", "No protection");
     const mirrorStr = plan.mirrorStartLevel ? ` + ${t(`贤镜(+${plan.mirrorStartLevel})`, `Mirror(+${plan.mirrorStartLevel})`)}` : "";
+    const baseSrcTag =
+      plan.basePriceSource === "craft"
+        ? t(" [制作]", " [Craft]")
+        : plan.basePriceSource === "market"
+          ? t(" [市场]", " [Ask]")
+          : plan.basePriceSource === "bid"
+            ? t(" [买一]", " [Bid]")
+            : "";
     const lines = (pairs: Array<[string, string]>) =>
       pairs.map(([k, v]) => `<div class="mwi-lite-enh-pop-line"><span>${escapeHtml(k)}</span><b>${v}</b></div>`).join("");
     const popup = createEl("div", {
@@ -126,8 +138,8 @@ export function createMarketQuickOpsModule(): FeatureModule {
         [t("喝茶 / 浓度", "Teas / Conc."), `${escapeHtml(teaNames)} (+${setup.drinkConcentration.toFixed(1)}%)`],
       ])}<div class="mwi-lite-enh-pop-gear" title="${escapeHtml(equipNames)}">${t("配装", "Gear")}: ${escapeHtml(equipNames)}</div><div class="mwi-lite-enh-pop-sec">${t("强化数学期望", "Markov Expectation")}</div>${lines([
         [t("最优策略", "Strategy"), escapeHtml(protLabel + mirrorStr)],
-        [t("期望次数 / 单件耗时", "Attempts / Time"), `${plan.attempts.toFixed(1)} · ${plan.totalTimeHours.toFixed(2)}h`],
-        [t(`坯子底价 (×${plan.baseCount})`, `Base (×${plan.baseCount})`), formatCompactCoins(plan.basePrice * plan.baseCount)],
+        [t("期望次数 / 单次 / 耗时", "Attempts / Sec / Time"), `${plan.attempts.toFixed(1)} · ${plan.perActionTimeSec.toFixed(2)}s · ${plan.totalTimeHours.toFixed(2)}h`],
+        [t(`坯子底价 (×${plan.baseCount})${baseSrcTag}`, `Base (×${plan.baseCount})${baseSrcTag}`), formatCompactCoins(plan.basePrice * plan.baseCount)],
         [t("材料 + 保护 + 贤镜 + 茶", "Mats + Prot + Mirror + Tea"), [plan.materialCost, plan.protectionCost, plan.mirrorCost, plan.teaCost].map((v) => formatCompactCoins(v)).join(" + ")],
         [t("总期望成本", "Total Cost"), formatCompactCoins(plan.totalCost)],
         [t("挂单价 (税后)", "Ask (After 2%)"), formatCompactCoins(netSale)],
@@ -403,7 +415,7 @@ export function createMarketQuickOpsModule(): FeatureModule {
             : true;
           scheduleObRefresh(hasEquip);
         }),
-        ...["skills_updated", "house_rooms_updated", "consumables_updated"].map((ev) => ctx!.gameData.on(ev, () => scheduleObRefresh(true))),
+        ...["skills_updated", "house_rooms_updated", "consumables_updated", "buffs_updated", "talismans_updated"].map((ev) => ctx!.gameData.on(ev, () => scheduleObRefresh(true))),
         ctx.marketStore.onPriceUpdate(() => scheduleObRefresh(true)),
         ctx.wsBus.on("market_listings_updated", (data) => {
           recordAnchors(data?.endMarketListings || []);
