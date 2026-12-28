@@ -2,7 +2,7 @@
 // @name         MWI · Hugunn
 // @name:zh-CN   MWI · Hugunn
 // @namespace    https://milkywayidle.com/mwi-hugunn
-// @version      1.12.1
+// @version      1.12.2
 // @description  Tired of reinstalling a pile of laggy, mismatched scripts on every device? Fast! Lightweight! One script is all you need—come fight me if it's not! 15-in-1 MWI suite, zero deps & 100% read-only.
 // @description:zh-CN 受够了换设备就重装一堆卡顿又杂乱的脚本？快速！轻量！一个就够！不好用你来打我！15合1 MWI 聚合插件（市场/规划/迷宫/战斗），零依赖纯只读。
 // @author       adudu
@@ -2321,7 +2321,7 @@
   }
 
   // src/core/version.ts
-  var HUGUNN_VERSION = true ? "1.12.1" : "dev";
+  var HUGUNN_VERSION = true ? "1.12.2" : "dev";
 
   // src/core/settings-ui.ts
   var SETTINGS_BTN_ID = "mwi-lite-settings-btn";
@@ -11201,8 +11201,11 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
   };
   var PANEL_BAR_CLASS = "mwi-lite-talisman-bar";
   var MODAL_BANNER_CLASS = "mwi-lite-talisman-banner";
+  var FOCUS_TARGET_CLASS = "mwi-lite-tr-focus-target";
+  var KEEP_BTN_CLASS = "mwi-lite-tr-keep-btn";
   var WISHLIST_MODAL_ID = "mwi-lite-talisman-wishlist-modal";
   var STYLE_ID2 = "combat-talisman-roller";
+  var PICKER_OR_DROPDOWN_SELECTOR = '[class*="TalismansPanel_createType"], [role="combobox"], [role="listbox"], [role="option"], [class*="Dropdown_"]';
   var DEFAULT_WISHLIST_CONFIG = {
     globalMinGrade: 4,
     rules: [
@@ -11408,6 +11411,56 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
     }
     return false;
   }
+  function isPickerOrDropdownElement(el) {
+    if (!el || typeof el.closest !== "function") return false;
+    return Boolean(el.closest(PICKER_OR_DROPDOWN_SELECTOR));
+  }
+  function addClassCompat(el, cls) {
+    if (!el) return;
+    if (el.classList && typeof el.classList.add === "function") {
+      el.classList.add(cls);
+      return;
+    }
+    const h = el;
+    const cur = typeof h.className === "string" ? h.className : "";
+    const parts = cur.split(/\s+/).filter(Boolean);
+    if (!parts.includes(cls)) {
+      parts.push(cls);
+      h.className = parts.join(" ");
+    }
+  }
+  function removeClassCompat(el, cls) {
+    if (!el) return;
+    if (el.classList && typeof el.classList.remove === "function") {
+      el.classList.remove(cls);
+      return;
+    }
+    const h = el;
+    const cur = typeof h.className === "string" ? h.className : "";
+    const parts = cur.split(/\s+/).filter((p) => p && p !== cls);
+    h.className = parts.join(" ");
+  }
+  function safeFocus(el) {
+    if (!el || typeof el.focus !== "function") return false;
+    try {
+      el.focus({ preventScroll: true });
+      return true;
+    } catch {
+      try {
+        el.focus();
+        return true;
+      } catch {
+        return false;
+      }
+    }
+  }
+  function safeBlur(el) {
+    if (!el || typeof el.blur !== "function") return;
+    try {
+      el.blur();
+    } catch {
+    }
+  }
   function isNativeButtonDisabled(btn) {
     if (!btn) return true;
     const b = btn;
@@ -11595,20 +11648,62 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
     let unregStyle = null;
     let config = cloneWishlistConfig(DEFAULT_WISHLIST_CONFIG);
     let wishlistOpen = false;
-    let pendingCraftTimer = null;
+    let pendingFocusHandle = null;
+    let pendingFocusIsRaf = false;
     let actionLockUntil = 0;
     let craftedCreateEl = null;
     let lastCraftedEl = null;
     let destroyedDetailEl = null;
     let lastDestroyedEl = null;
+    let lastTrackedModalRef = null;
+    let lastTrackedModalEl = null;
+    let highlightedBtnRef = null;
+    let highlightedBtnEl = null;
     let mountedPanelBar = false;
     let mountedModalBanner = false;
     let activeKeydownTarget = null;
     const nowMs = () => typeof performance !== "undefined" ? performance.now() : Date.now();
-    const clearPendingCraft = () => {
-      if (pendingCraftTimer !== null) {
-        clearTimeout(pendingCraftTimer);
-        pendingCraftTimer = null;
+    const cancelPendingFocusCheck = () => {
+      if (pendingFocusHandle === null) return;
+      if (pendingFocusIsRaf && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(pendingFocusHandle);
+      } else {
+        clearTimeout(pendingFocusHandle);
+      }
+      pendingFocusHandle = null;
+      pendingFocusIsRaf = false;
+    };
+    const getHighlightedBtn = () => highlightedBtnRef ? highlightedBtnRef.deref() ?? null : highlightedBtnEl;
+    const setFocusHighlight = (btn) => {
+      const prev = getHighlightedBtn();
+      if (prev && prev !== btn) {
+        removeClassCompat(prev, FOCUS_TARGET_CLASS);
+      }
+      if (btn) {
+        addClassCompat(btn, FOCUS_TARGET_CLASS);
+        if (typeof WeakRef === "function") {
+          highlightedBtnRef = new WeakRef(btn);
+          highlightedBtnEl = null;
+        } else {
+          highlightedBtnEl = btn;
+        }
+      } else {
+        highlightedBtnRef = null;
+        highlightedBtnEl = null;
+      }
+    };
+    const getLastTrackedModal = () => lastTrackedModalRef ? lastTrackedModalRef.deref() ?? null : lastTrackedModalEl;
+    const setLastTrackedModal = (el) => {
+      if (!el) {
+        lastTrackedModalRef = null;
+        lastTrackedModalEl = null;
+        return;
+      }
+      if (typeof WeakRef === "function") {
+        lastTrackedModalRef = new WeakRef(el);
+        lastTrackedModalEl = null;
+      } else {
+        lastTrackedModalEl = el;
       }
     };
     const hasCraftedModal = (el) => {
@@ -11622,9 +11717,32 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         lastCraftedEl = el;
       }
     };
-    const isActionLocked = () => pendingCraftTimer !== null || nowMs() < actionLockUntil;
+    const hasDestroyedModal = (el) => {
+      const prev = destroyedDetailEl ? destroyedDetailEl.deref() : lastDestroyedEl;
+      return Boolean(prev && prev === el);
+    };
+    const markDestroyedModal = (el) => {
+      if (typeof WeakRef === "function") {
+        destroyedDetailEl = new WeakRef(el);
+      } else {
+        lastDestroyedEl = el;
+      }
+    };
+    const isActionLocked = () => nowMs() < actionLockUntil;
     const lockAction = (ms = 260) => {
       actionLockUntil = nowMs() + ms;
+    };
+    const isInWishlistOrHugunnModal = (el) => {
+      if (!el || typeof el.closest !== "function") return false;
+      return Boolean(el.closest(`#${WISHLIST_MODAL_ID}, ${SELECTORS.hugunnModalOpen}`));
+    };
+    const isInModalBanner = (el) => {
+      if (!el || typeof el.closest !== "function") return false;
+      return Boolean(el.closest(`.${MODAL_BANNER_CLASS}`));
+    };
+    const isInMwiLite = (el) => {
+      if (!el || typeof el.closest !== "function") return false;
+      return Boolean(el.closest("[data-mwi-lite]"));
     };
     const saveConfig = (next) => {
       config = normalizeWishlistConfig(next);
@@ -11633,60 +11751,99 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         syncDom(document);
       }
     };
-    const triggerCraftFromPanel = (doc, state) => {
-      if (isActionLocked()) return false;
-      if (!state.openCraftBtn || isNativeButtonDisabled(state.openCraftBtn)) return false;
-      state.openCraftBtn.click();
-      let attempts = 0;
-      const maxAttempts = 16;
-      const pollConfirm = () => {
-        pendingCraftTimer = null;
-        if (!ctx || wishlistOpen) return;
-        const modal = findVisibleElement(doc, SELECTORS.createModal);
-        if (modal) {
-          const confirmBtn = findVisibleElement(modal, SELECTORS.createConfirmBtn);
-          if (confirmBtn) {
-            if (isNativeButtonDisabled(confirmBtn)) return;
-            if (hasCraftedModal(modal)) return;
-            lockAction(300);
-            markCraftedModal(modal);
-            confirmBtn.click();
-            return;
-          }
-        }
-        attempts += 1;
-        if (attempts < maxAttempts) {
-          pendingCraftTimer = setTimeout(pollConfirm, 20);
-        }
-      };
-      pendingCraftTimer = setTimeout(pollConfirm, 20);
-      return true;
-    };
-    const triggerConfirmCraft = (state) => {
-      if (isActionLocked()) return false;
-      if (!state.createModalEl || !state.confirmCraftBtn || isNativeButtonDisabled(state.confirmCraftBtn)) {
+    const focusNativeTarget = (btn) => {
+      if (!btn || isNativeButtonDisabled(btn)) {
+        setFocusHighlight(null);
         return false;
       }
-      if (hasCraftedModal(state.createModalEl)) return false;
-      lockAction(300);
-      markCraftedModal(state.createModalEl);
-      state.confirmCraftBtn.click();
+      setFocusHighlight(btn);
+      safeFocus(btn);
       return true;
     };
-    const triggerDestroy = (state) => {
-      if (state.phase !== "detail_junk") return false;
-      if (isActionLocked()) return false;
-      if (!state.detailModalEl || !state.destroyBtn || isNativeButtonDisabled(state.destroyBtn)) return false;
-      const prevDestroyed = destroyedDetailEl ? destroyedDetailEl.deref() : lastDestroyedEl;
-      if (prevDestroyed && prevDestroyed === state.detailModalEl) return false;
-      lockAction(350);
-      if (typeof WeakRef === "function") {
-        destroyedDetailEl = new WeakRef(state.detailModalEl);
-      } else {
-        lastDestroyedEl = state.detailModalEl;
+    const syncFocusTarget = (doc, state) => {
+      if (!ctx) return;
+      if (wishlistOpen || findVisibleElement(doc, SELECTORS.hugunnModalOpen)) {
+        setFocusHighlight(null);
+        return;
       }
-      state.destroyBtn.click();
-      return true;
+      const activeEl = doc.activeElement;
+      if (state.phase === "detail_match" || state.phase === "detail_unparsed" || state.phase === "detail_loading") {
+        setFocusHighlight(null);
+        if (state.destroyBtn) {
+          removeClassCompat(state.destroyBtn, FOCUS_TARGET_CLASS);
+          if (activeEl === state.destroyBtn) {
+            safeBlur(state.destroyBtn);
+          }
+        }
+        if (!isEditableElement(activeEl) && !isInWishlistOrHugunnModal(activeEl)) {
+          const keepBtn = state.detailModalEl?.querySelector(`.${KEEP_BTN_CLASS}`);
+          const safeTarget = keepBtn && !isNativeButtonDisabled(keepBtn) ? keepBtn : state.closeBtn && !isNativeButtonDisabled(state.closeBtn) ? state.closeBtn : null;
+          if (safeTarget && doc.activeElement !== safeTarget) {
+            safeFocus(safeTarget);
+          }
+        }
+        return;
+      }
+      if (state.phase === "detail_junk") {
+        if (!state.detailModalEl || !state.destroyBtn || isNativeButtonDisabled(state.destroyBtn) || hasDestroyedModal(state.detailModalEl)) {
+          setFocusHighlight(null);
+          return;
+        }
+        setFocusHighlight(state.destroyBtn);
+        if (isEditableElement(activeEl) || isInWishlistOrHugunnModal(activeEl) || isInModalBanner(activeEl) || isPickerOrDropdownElement(activeEl)) {
+          return;
+        }
+        if (activeEl !== state.destroyBtn) {
+          safeFocus(state.destroyBtn);
+        }
+        return;
+      }
+      if (state.phase === "create_modal") {
+        if (!state.createModalEl || !state.confirmCraftBtn || isNativeButtonDisabled(state.confirmCraftBtn) || hasCraftedModal(state.createModalEl)) {
+          setFocusHighlight(null);
+          return;
+        }
+        setFocusHighlight(state.confirmCraftBtn);
+        if (isEditableElement(activeEl) || isInWishlistOrHugunnModal(activeEl) || isInModalBanner(activeEl) || isPickerOrDropdownElement(activeEl)) {
+          return;
+        }
+        if (activeEl !== state.confirmCraftBtn) {
+          safeFocus(state.confirmCraftBtn);
+        }
+        return;
+      }
+      if (state.phase === "panel") {
+        if (!state.openCraftBtn || isNativeButtonDisabled(state.openCraftBtn)) {
+          setFocusHighlight(null);
+          return;
+        }
+        setFocusHighlight(state.openCraftBtn);
+        if (isEditableElement(activeEl) || isInMwiLite(activeEl)) {
+          return;
+        }
+        if (activeEl !== state.openCraftBtn) {
+          safeFocus(state.openCraftBtn);
+        }
+        return;
+      }
+      setFocusHighlight(null);
+    };
+    const schedulePostMountFocusCheck = (doc) => {
+      cancelPendingFocusCheck();
+      const run = () => {
+        pendingFocusHandle = null;
+        pendingFocusIsRaf = false;
+        if (!ctx || wishlistOpen) return;
+        const nextState = resolveTalismanRollerState(doc, config);
+        syncFocusTarget(doc, nextState);
+      };
+      if (typeof requestAnimationFrame === "function") {
+        pendingFocusIsRaf = true;
+        pendingFocusHandle = requestAnimationFrame(run);
+      } else {
+        pendingFocusIsRaf = false;
+        pendingFocusHandle = setTimeout(run, 0);
+      }
     };
     const triggerKeepClose = (state) => {
       if (state.phase !== "detail_match" && state.phase !== "detail_junk" && state.phase !== "detail_loading" && state.phase !== "detail_unparsed") {
@@ -11696,30 +11853,65 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
       state.closeBtn.click();
       return true;
     };
-    const triggerOpenTypePicker = (state) => {
-      clearPendingCraft();
+    const triggerOpenCraftModal = (state) => {
       if (!state.openCraftBtn || isNativeButtonDisabled(state.openCraftBtn)) return false;
       state.openCraftBtn.click();
       return true;
     };
-    const handlePrimarySpace = (doc) => {
+    const handlePrimaryActivateKey = (doc, ke, isSpace) => {
       if (!ctx || wishlistOpen) return false;
       if (findVisibleElement(doc, SELECTORS.hugunnModalOpen)) return false;
       const state = resolveTalismanRollerState(doc, config);
       if (state.phase === "idle") return false;
+      const activeEl = doc.activeElement;
+      const targetEl = ke.target;
+      if (state.phase === "detail_match" || state.phase === "detail_loading" || state.phase === "detail_unparsed") {
+        if (state.destroyBtn && (activeEl === state.destroyBtn || targetEl === state.destroyBtn)) {
+          safeBlur(state.destroyBtn);
+        }
+        return true;
+      }
+      if (ke.repeat) {
+        return true;
+      }
       if (state.phase === "panel") {
-        triggerCraftFromPanel(doc, state);
+        if (isInMwiLite(activeEl) || isInMwiLite(targetEl)) return false;
+        if (!state.openCraftBtn || isNativeButtonDisabled(state.openCraftBtn)) return false;
+        if (activeEl === state.openCraftBtn) {
+          return false;
+        }
+        focusNativeTarget(state.openCraftBtn);
+        triggerOpenCraftModal(state);
         return true;
       }
       if (state.phase === "create_modal") {
-        triggerConfirmCraft(state);
-        return true;
-      }
-      if (state.phase === "detail_match" || state.phase === "detail_loading" || state.phase === "detail_unparsed") {
-        return true;
+        if (isPickerOrDropdownElement(activeEl) || isPickerOrDropdownElement(targetEl) || isInModalBanner(activeEl) || isInModalBanner(targetEl)) {
+          return false;
+        }
+        if (!state.createModalEl || !state.confirmCraftBtn || isNativeButtonDisabled(state.confirmCraftBtn) || isActionLocked() || hasCraftedModal(state.createModalEl)) {
+          return true;
+        }
+        if (activeEl === state.confirmCraftBtn) {
+          lockAction(300);
+          markCraftedModal(state.createModalEl);
+          return false;
+        }
+        focusNativeTarget(state.confirmCraftBtn);
+        return isSpace || Boolean(targetEl && targetEl !== doc.body && targetEl !== doc.documentElement);
       }
       if (state.phase === "detail_junk") {
-        triggerDestroy(state);
+        if (isPickerOrDropdownElement(activeEl) || isPickerOrDropdownElement(targetEl) || isInModalBanner(activeEl) || isInModalBanner(targetEl)) {
+          return false;
+        }
+        if (!state.detailModalEl || !state.destroyBtn || isNativeButtonDisabled(state.destroyBtn) || isActionLocked() || hasDestroyedModal(state.detailModalEl)) {
+          return true;
+        }
+        if (activeEl === state.destroyBtn) {
+          lockAction(350);
+          markDestroyedModal(state.detailModalEl);
+          return false;
+        }
+        focusNativeTarget(state.destroyBtn);
         return true;
       }
       return false;
@@ -11737,17 +11929,18 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
     const onKeyDown = (e) => {
       const ke = e;
       if (!ctx || wishlistOpen) return;
-      if (ke.repeat) return;
       if (ke.isComposing) return;
       if (ke.ctrlKey || ke.altKey || ke.metaKey) return;
       const doc = typeof document !== "undefined" ? document : null;
       if (!doc) return;
       if (isEditableElement(doc.activeElement) || isEditableElement(ke.target)) return;
       const isSpace = ke.code === "Space" || ke.key === " ";
-      const isKeep = !isSpace && (ke.key === "k" || ke.key === "K" || ke.code === "KeyK");
-      if (!isSpace && !isKeep) return;
-      const handled = isSpace ? handlePrimarySpace(doc) : handleKeepKey(doc);
-      if (handled) {
+      const isEnter = !isSpace && (ke.code === "Enter" || ke.key === "Enter");
+      const isKeep = !isSpace && !isEnter && (ke.key === "k" || ke.key === "K" || ke.code === "KeyK");
+      if (!isSpace && !isEnter && !isKeep) return;
+      if (isKeep && ke.repeat) return;
+      const shouldBlock = isKeep ? handleKeepKey(doc) : handlePrimaryActivateKey(doc, ke, isSpace);
+      if (shouldBlock) {
         ke.preventDefault();
         ke.stopPropagation();
       }
@@ -11755,10 +11948,12 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
     const closeWishlistModal = (doc) => {
       wishlistOpen = false;
       doc.getElementById(WISHLIST_MODAL_ID)?.remove();
+      syncDom(doc);
     };
     const openWishlistModal = (doc) => {
       if (!ctx) return;
-      clearPendingCraft();
+      cancelPendingFocusCheck();
+      setFocusHighlight(null);
       wishlistOpen = true;
       renderWishlistModal(doc);
     };
@@ -11953,22 +12148,26 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         type: "button",
         className: "mwi-px-btn mwi-px-btn-green mwi-lite-tr-primary",
         disabled: craftDisabled,
-        textContent: t("🎲 制作符石 (Space)", "🎲 Craft (Space)"),
+        textContent: t("🎲 制作符石 (Space / Enter)", "🎲 Craft (Space / Enter)"),
         onClick: () => {
           const cur = resolveTalismanRollerState(doc, config);
-          if (cur.phase === "panel") triggerCraftFromPanel(doc, cur);
-          else if (cur.phase === "create_modal") triggerConfirmCraft(cur);
+          if (cur.phase === "panel") {
+            triggerOpenCraftModal(cur);
+            schedulePostMountFocusCheck(doc);
+          } else if (cur.phase === "create_modal") {
+            focusNativeTarget(cur.confirmCraftBtn);
+          }
         }
       });
       const typeBtn = createEl("button", {
         type: "button",
         className: "mwi-px-btn",
         disabled: craftDisabled,
-        title: t("仅打开制作弹窗以切换符石类型（不自动制作）", "Open Craft Modal only to pick talisman type"),
+        title: t("打开制作弹窗以切换符石类型", "Open Craft Modal to pick talisman type"),
         textContent: t("选类型", "Type"),
         onClick: () => {
           const cur = resolveTalismanRollerState(doc, config);
-          triggerOpenTypePicker(cur);
+          triggerOpenCraftModal(cur);
         }
       });
       const wlLabel = config.globalMinGrade > 0 ? t(`⚙ 愿望单 (G${config.globalMinGrade}+/${config.rules.length})`, `⚙ Wishlist (G${config.globalMinGrade}+/${config.rules.length})`) : t(`⚙ 愿望单 (${config.rules.length})`, `⚙ Wishlist (${config.rules.length})`);
@@ -12017,10 +12216,10 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
           type: "button",
           className: "mwi-px-btn mwi-px-btn-green mwi-lite-tr-primary",
           disabled: confirmDisabled,
-          textContent: t("🎲 确认制作 (Space)", "🎲 Craft Now (Space)"),
+          textContent: t("🎲 确认制作 (Space / Enter)", "🎲 Confirm Craft (Space / Enter)"),
           onClick: () => {
             const cur = resolveTalismanRollerState(doc, config);
-            triggerConfirmCraft(cur);
+            focusNativeTarget(cur.confirmCraftBtn);
           }
         });
         const wlBtn = createEl("button", {
@@ -12036,7 +12235,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         banner.className = `${MODAL_BANNER_CLASS} is-match`;
         const keepBtn2 = createEl("button", {
           type: "button",
-          className: "mwi-px-btn mwi-px-btn-green mwi-lite-tr-primary",
+          className: `mwi-px-btn mwi-px-btn-green mwi-lite-tr-primary ${KEEP_BTN_CLASS}`,
           disabled: closeDisabled,
           textContent: t("★ 命中愿望单！按 K 保留", "★ Wishlist Match! Press K to Keep"),
           onClick: () => {
@@ -12046,7 +12245,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         });
         const tag = createEl("span", {
           className: "mwi-lite-tr-match-tag",
-          textContent: matchSummary || t("已锁定 Space 防误删", "Space Locked")
+          textContent: matchSummary || t("已锁定 Space / Enter 防误删", "Space / Enter Locked")
         });
         banner.append(keepBtn2, tag);
         return;
@@ -12056,13 +12255,13 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         banner.appendChild(
           createEl("span", {
             className: "mwi-lite-tr-hint",
-            textContent: state.phase === "detail_unparsed" ? t("⚠ 部分词条无法识别 · Space 已锁定", "⚠ Unparsed modifier · Space Locked") : t("⏳ 读取符石词条中… (Space 已保护)", "⏳ Reading modifiers… (Space guarded)")
+            textContent: state.phase === "detail_unparsed" ? t("⚠ 部分词条无法识别 · Space / Enter 已锁定", "⚠ Unparsed modifier · Space / Enter Locked") : t("⏳ 读取符石词条中… (Space / Enter 已保护)", "⏳ Reading modifiers… (Space / Enter guarded)")
           })
         );
         if (state.phase === "detail_unparsed") {
           const keepBtn2 = createEl("button", {
             type: "button",
-            className: "mwi-px-btn",
+            className: `mwi-px-btn ${KEEP_BTN_CLASS}`,
             disabled: closeDisabled,
             textContent: t("保留 (K)", "Keep (K)"),
             onClick: () => {
@@ -12079,10 +12278,10 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         type: "button",
         className: "mwi-px-btn mwi-px-btn-red mwi-lite-tr-primary",
         disabled: destroyDisabled,
-        textContent: t("🗑 未命中 · 销毁 (Space)", "🗑 Junk · Destroy (Space)"),
+        textContent: t("🗑 未命中 · 销毁 (Space / Enter)", "🗑 Junk · Destroy (Space / Enter)"),
         onClick: () => {
           const cur = resolveTalismanRollerState(doc, config);
-          triggerDestroy(cur);
+          focusNativeTarget(cur.destroyBtn);
         }
       });
       const keepBtn = createEl("button", {
@@ -12110,6 +12309,16 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
       }
       syncPanelBar(doc, state);
       syncModalBanner(doc, state);
+      syncFocusTarget(doc, state);
+      const activeModal = state.detailModalEl || state.createModalEl;
+      if (activeModal !== getLastTrackedModal()) {
+        setLastTrackedModal(activeModal);
+        if (activeModal) {
+          schedulePostMountFocusCheck(doc);
+        } else {
+          cancelPendingFocusCheck();
+        }
+      }
     };
     return {
       id: "combat-talisman-roller",
@@ -12124,12 +12333,14 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         ctx = context;
         config = normalizeWishlistConfig(ctx.storage.get(TALISMAN_ROLLER_STORAGE_KEY, DEFAULT_WISHLIST_CONFIG));
         wishlistOpen = false;
-        clearPendingCraft();
+        cancelPendingFocusCheck();
         actionLockUntil = 0;
         craftedCreateEl = null;
         lastCraftedEl = null;
         destroyedDetailEl = null;
         lastDestroyedEl = null;
+        setLastTrackedModal(null);
+        setFocusHighlight(null);
         mountedPanelBar = false;
         mountedModalBanner = false;
         unregStyle = ctx.addStyle(
@@ -12169,11 +12380,12 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
           align-items: center;
           justify-content: space-between;
           flex: 0 0 auto;
-          width: 100%;
+          width: calc(100% - 30px);
           min-height: 32px;
           height: auto;
           gap: 6px;
           padding: 5px 8px;
+          margin-right: 30px;
           margin-bottom: 8px;
           box-sizing: border-box;
           border-radius: 0;
@@ -12182,6 +12394,13 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
           box-shadow: 0 0 0 1px #070b16;
           font-family: var(--mwi-px-mono);
           font-variant-numeric: tabular-nums;
+        }
+        .${FOCUS_TARGET_CLASS},
+        .${FOCUS_TARGET_CLASS}:focus,
+        .${FOCUS_TARGET_CLASS}:focus-visible {
+          outline: 2px solid var(--mwi-px-gold, #fde047) !important;
+          outline-offset: 2px !important;
+          box-shadow: 0 0 0 4px rgba(253, 224, 71, 0.28) !important;
         }
         .${MODAL_BANNER_CLASS}.is-match {
           border-color: var(--mwi-px-green, #4ade80);
@@ -12294,7 +12513,9 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
           target.addEventListener("keydown", onKeyDown, true);
         }
         return () => {
-          clearPendingCraft();
+          cancelPendingFocusCheck();
+          setFocusHighlight(null);
+          setLastTrackedModal(null);
           if (activeKeydownTarget && typeof activeKeydownTarget.removeEventListener === "function") {
             activeKeydownTarget.removeEventListener("keydown", onKeyDown, true);
           }
@@ -12309,6 +12530,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
           mountedPanelBar = false;
           mountedModalBanner = false;
           if (typeof document !== "undefined") {
+            document.querySelectorAll(`.${FOCUS_TARGET_CLASS}`).forEach((el) => removeClassCompat(el, FOCUS_TARGET_CLASS));
             document.querySelectorAll(`.${PANEL_BAR_CLASS}, .${MODAL_BANNER_CLASS}, #${WISHLIST_MODAL_ID}`).forEach((el) => el.remove());
           }
           ctx = null;
