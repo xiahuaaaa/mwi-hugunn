@@ -11,7 +11,8 @@ import {
 
 export const SIM_IMPORT_STORAGE_KEY = "mwi_hugunn_sim_import_v1";
 export const SIM_IMPORT_MAX_AGE_MS = 60_000;
-export const SIM_TEST_URL = "https://shykai.github.io/MWICombatSimulatorTest/Test/";
+export const SIM_DIST_URL = "https://shykai.github.io/MWICombatSimulatorTest/dist/";
+export const SIM_TEST_URL = SIM_DIST_URL;
 export const SIM_IMPORT_HASH = "#mwiHugunnImport=1";
 
 const SIM_EXPORT_BAR_CLASS = "mwi-lite-sim-export-bar";
@@ -643,7 +644,7 @@ export function createCombatSimExportModule(): FeatureModule {
     };
     ctx.storage.set(SIM_IMPORT_STORAGE_KEY, pending);
     void copyTextToClipboard(built.json);
-    window.open(`${SIM_TEST_URL}${SIM_IMPORT_HASH}`, "_blank", "noopener");
+    window.open(`${SIM_DIST_URL}${SIM_IMPORT_HASH}`, "_blank", "noopener");
     if (btn) {
       const orig = btn.textContent || "";
       btn.textContent = ctx.i18n.t("已发送 ✓", "Sent ✓");

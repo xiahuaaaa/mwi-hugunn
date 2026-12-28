@@ -20,7 +20,7 @@ export const COMBAT_MODEL_SIGNATURE: string;
 export function resolveCombatSimUrls(
   initClientData?: any | null,
   hostname?: string | null
-): { channel: "Test" | "dist"; baseUrl: string; vendorUrl: string; workerUrl: string };
+): { channel: "dist"; baseUrl: string; vendorUrl: string; workerUrl: string };
 export function computeSkillingSuccessChance(
   effLevel: number,
   roomLevel: number,

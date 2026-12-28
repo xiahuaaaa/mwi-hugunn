@@ -9,24 +9,11 @@ export const SIMULATOR_SUPPORTED_EQUIPMENT_TYPES = new Set([
 ].map((s) => `/equipment_types/${s}`));
 export const COMBAT_SIM_CHUNK_CACHE_BUST = "20261224-1.8.3";
 export const COMBAT_MODEL_SIGNATURE = "official-simulator-core-v3-1224";
-const SIMULATOR_BASE_URL_TEST = "https://shykai.github.io/MWICombatSimulatorTest/Test/";
 const SIMULATOR_BASE_URL_DIST = "https://shykai.github.io/MWICombatSimulatorTest/dist/";
 
-export function resolveCombatSimUrls(initClientData = null, hostname = null) {
-  const host = String(hostname ?? (typeof location !== "undefined" ? location.hostname : "")).toLowerCase();
-  const isTestHost = /(?:^|\.)test\.milkywayidle(?:cn)?\.com$/.test(host);
-  const has1224ClientData = Boolean(
-    initClientData && typeof initClientData === "object" && (
-      initClientData.talismanInfo ||
-      initClientData.talismanDetailMap ||
-      initClientData.equipmentTypeDetailMap?.["/equipment_types/belt"] ||
-      initClientData.itemDetailMap?.["/items/constellation_chest"] ||
-      initClientData.actionDetailMap?.["/actions/combat/constellation_temple"]
-    )
-  );
-  const useTestChannel = isTestHost || !initClientData || has1224ClientData;
-  const channel = useTestChannel ? "Test" : "dist";
-  const baseUrl = useTestChannel ? SIMULATOR_BASE_URL_TEST : SIMULATOR_BASE_URL_DIST;
+export function resolveCombatSimUrls(_initClientData = null, _hostname = null) {
+  const channel = "dist";
+  const baseUrl = SIMULATOR_BASE_URL_DIST;
   return {
     channel,
     baseUrl,
