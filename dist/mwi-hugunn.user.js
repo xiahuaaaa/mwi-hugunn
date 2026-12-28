@@ -2,7 +2,7 @@
 // @name         MWI · Hugunn
 // @name:zh-CN   MWI · Hugunn
 // @namespace    https://milkywayidle.com/mwi-hugunn
-// @version      1.12.4
+// @version      1.12.5
 // @description  Tired of reinstalling a pile of laggy, mismatched scripts on every device? Fast! Lightweight! One script is all you need—come fight me if it's not! 15-in-1 MWI suite, zero deps & 100% read-only.
 // @description:zh-CN 受够了换设备就重装一堆卡顿又杂乱的脚本？快速！轻量！一个就够！不好用你来打我！15合1 MWI 聚合插件（市场/规划/迷宫/战斗），零依赖纯只读。
 // @author       adudu
@@ -2751,7 +2751,7 @@
   }
 
   // src/core/version.ts
-  var HUGUNN_VERSION = true ? "1.12.4" : "dev";
+  var HUGUNN_VERSION = true ? "1.12.5" : "dev";
 
   // src/core/settings-ui.ts
   var SETTINGS_BTN_ID = "mwi-lite-settings-btn";
@@ -18596,6 +18596,18 @@ ${PANEL_SEL} [class*="MarketplacePanel_listingCount__"]{margin-right:auto!import
   var QUEUE_FEEDBACK_TTL_MS = 1200;
   var MONSTER_SPRITE_HOST_ID = "mwi-lite-monster-sprite-host";
   var MONSTER_SPRITE_ID_PREFIX = "mwi-lite-ms-";
+  var INLINEABLE_DEF_SHAPE_RE = /<(path|circle|rect|ellipse|polygon|polyline|line)\b([^>]*?)\/>/gi;
+  var XML_ATTR_RE = /\b([a-zA-Z_:][\w:.-]*)\s*=\s*(["'])([^"']*)\2/g;
+  var USE_GEOM_ATTRS = /* @__PURE__ */ new Set(["x", "y", "width", "height", "transform"]);
+  function parseXmlAttrs(attrStr) {
+    const out = [];
+    XML_ATTR_RE.lastIndex = 0;
+    let m;
+    while (m = XML_ATTR_RE.exec(attrStr)) {
+      out.push({ name: m[1], quote: m[2], value: m[3] });
+    }
+    return out;
+  }
   function namespaceMonsterSpriteSvg(svgText, prefix = MONSTER_SPRITE_ID_PREFIX) {
     if (typeof svgText !== "string") return null;
     const start = svgText.search(/<svg\b/i);
@@ -18634,6 +18646,72 @@ ${PANEL_SEL} [class*="MarketplacePanel_listingCount__"]{margin-right:auto!import
       /url\(\s*(["']?)#([^)"'\s]+)\1\s*\)/g,
       (all, q, id) => definedIds.has(id) ? `url(${q}#${prefix}${id}${q})` : all
     );
+    const hoistedDefsChunks = [];
+    rewritten = rewritten.replace(/(<symbol\b[^>]*>)([\s\S]*?)(<\/symbol>)/gi, (_full, openTag, body, closeTag) => {
+      if (!/<defs\b/i.test(body)) return `${openTag}${body}${closeTag}`;
+      const extractedDefs = [];
+      let cleanBody = body.replace(/<defs\b[^>]*>([\s\S]*?)<\/defs>/gi, (_dAll, defsInner) => {
+        if (defsInner.trim()) extractedDefs.push(defsInner);
+        return "";
+      });
+      if (!extractedDefs.length) return `${openTag}${cleanBody}${closeTag}`;
+      const localShapes = /* @__PURE__ */ new Map();
+      for (const chunk of extractedDefs) {
+        INLINEABLE_DEF_SHAPE_RE.lastIndex = 0;
+        let sm;
+        while (sm = INLINEABLE_DEF_SHAPE_RE.exec(chunk)) {
+          const shapeTag = sm[1];
+          const parsedAttrs = parseXmlAttrs(sm[2]);
+          const idAttr = parsedAttrs.find((a) => a.name === "id");
+          if (!idAttr?.value) continue;
+          const withoutId = parsedAttrs.filter((a) => a.name !== "id");
+          localShapes.set(idAttr.value, {
+            tag: shapeTag,
+            attrs: withoutId,
+            attrNames: new Set(withoutId.map((a) => a.name))
+          });
+        }
+      }
+      const inlinedShapeIds = /* @__PURE__ */ new Set();
+      if (localShapes.size > 0 && /<use\b/i.test(cleanBody)) {
+        cleanBody = cleanBody.replace(/<use\b([^>]*?)(?:\/>|>\s*<\/use>)/gi, (useTag, attrStr) => {
+          const useAttrs = parseXmlAttrs(attrStr);
+          const hrefAttr = useAttrs.find((a) => a.name === "href" || a.name === "xlink:href");
+          if (!hrefAttr || !hrefAttr.value.startsWith("#")) return useTag;
+          const targetId = hrefAttr.value.slice(1);
+          const shape = localShapes.get(targetId);
+          if (!shape) return useTag;
+          if (useAttrs.some((a) => USE_GEOM_ATTRS.has(a.name))) return useTag;
+          const merged = [];
+          for (const a of shape.attrs) merged.push(`${a.name}=${a.quote}${a.value}${a.quote}`);
+          for (const a of useAttrs) {
+            if (a.name === "href" || a.name === "xlink:href" || a.name === "id" || shape.attrNames.has(a.name)) continue;
+            merged.push(`${a.name}=${a.quote}${a.value}${a.quote}`);
+          }
+          inlinedShapeIds.add(targetId);
+          return `<${shape.tag}${merged.length ? " " + merged.join(" ") : ""}/>`;
+        });
+      }
+      for (let chunk of extractedDefs) {
+        if (inlinedShapeIds.size > 0) {
+          chunk = chunk.replace(INLINEABLE_DEF_SHAPE_RE, (shapeFull, _tag, attrStr) => {
+            const idMatch = attrStr.match(/\bid\s*=\s*(["'])([^"']+)\1/);
+            const id = idMatch?.[2];
+            if (id && inlinedShapeIds.has(id) && !cleanBody.includes(`#${id}`)) return "";
+            return shapeFull;
+          });
+        }
+        if (chunk.trim()) hoistedDefsChunks.push(chunk);
+      }
+      return `${openTag}${cleanBody}${closeTag}`;
+    });
+    if (hoistedDefsChunks.length > 0) {
+      rewritten = rewritten.replace(/^<svg\b[^>]*>/i, (openSvg) => `${openSvg}<defs>${hoistedDefsChunks.join("")}</defs>`);
+    }
+    rewritten = rewritten.replace(/<use\b[^>]*>/gi, (useTag) => {
+      if (/(?:^|\s)href\s*=/.test(useTag)) return useTag;
+      return useTag.replace(/\bxlink:href\s*=\s*(["'])(#[^"']+)\1/, (all, q, val) => `${all} href=${q}${val}${q}`);
+    });
     if (/\bxlink:/.test(rewritten) && !/\bxmlns:xlink\s*=/.test(rewritten)) {
       rewritten = rewritten.replace(/^<svg\b/i, '<svg xmlns:xlink="http://www.w3.org/1999/xlink"');
     }
@@ -19250,9 +19328,9 @@ ${PANEL_SEL} [class*="MarketplacePanel_listingCount__"]{margin-right:auto!import
       imported.setAttribute("data-mwi-lite", "1");
       imported.setAttribute("data-mwi-sprite-url", url);
       imported.setAttribute("aria-hidden", "true");
+      imported.setAttribute("width", "0");
+      imported.setAttribute("height", "0");
       imported.setAttribute("style", "position:absolute;width:0;height:0;overflow:hidden;pointer-events:none");
-      imported.removeAttribute("width");
-      imported.removeAttribute("height");
       document.body.appendChild(imported);
       return true;
     };

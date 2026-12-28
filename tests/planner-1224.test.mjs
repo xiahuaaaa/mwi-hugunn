@@ -1402,4 +1402,94 @@ test("createTaskBoardModule refreshes task icon 1:1 on DOM card reuse, reroll, s
   }
 });
 
+test("namespaceMonsterSpriteSvg hoists <symbol><defs> to top-level <defs> and resolves nested <use xlink:href> for all 4 dragons and constellation monsters", async () => {
+  const board = await loadTsModule("src/features/planner/task-board.ts");
+  const rawSprite = `<?xml version="1.0" encoding="utf-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+  <symbol fill="none" viewBox="0 0 100 100" id="frostfire_dragon" xmlns="http://www.w3.org/2000/svg">
+    <g clip-path="url(#bja)">
+      <use xlink:href="#bjb" fill="#CE4317"/>
+      <use xlink:href="#bjb" fill="#000" fill-opacity=".15"/>
+      <use xlink:href="#bjc" transform="translate(2 2)" fill="#546DDB"/>
+    </g>
+    <defs>
+      <path id="bjb" d="M10 10 L90 10 L50 90 Z"/>
+      <path id="bjc" d="M20 20 H80 V80 H20 Z"/>
+      <clipPath id="bja"><path fill="#fff" d="M0 0h100v100H0z"/></clipPath>
+    </defs>
+  </symbol>
+  <symbol fill="none" viewBox="0 0 100 100" id="evergreen_dragon" xmlns="http://www.w3.org/2000/svg">
+    <g clip-path="url(#bca)">
+      <use xlink:href="#bcb" fill="#2FC4A7"/>
+      <use xlink:href="#bcb" fill="#000" fill-opacity=".6"/>
+    </g>
+    <defs>
+      <path id="bcb" d="M12 12 L88 50 L12 88 Z"/>
+      <clipPath id="bca"><path fill="#fff" transform="matrix(-1 0 0 1 100 0)" d="M0 0h100v100H0z"/></clipPath>
+    </defs>
+  </symbol>
+  <symbol fill="none" viewBox="0 0 100 100" id="sky_dragon" xmlns="http://www.w3.org/2000/svg">
+    <g clip-path="url(#dba)">
+      <use xlink:href="#dbb" fill="#1D8CE0"/>
+      <use xlink:href="#dbb" fill="#fff" fill-opacity=".4"/>
+    </g>
+    <defs>
+      <path id="dbb" d="M50 5 L95 95 H5 Z"/>
+      <clipPath id="dba"><path fill="#fff" d="M0 0h100v100H0z"/></clipPath>
+    </defs>
+  </symbol>
+  <symbol fill="none" viewBox="0 0 100 100" id="elder_dragon" xmlns="http://www.w3.org/2000/svg">
+    <g clip-path="url(#aua)">
+      <use xlink:href="#aub" fill="#7445B8"/>
+      <use xlink:href="#aue" stroke="#FAA21E"/>
+    </g>
+    <defs>
+      <path id="aub" d="M15 15 H85 V85 H15 Z"/>
+      <path id="aue" d="M13 48.5 L80 48.5" stroke-width=".7"/>
+      <clipPath id="aua"><path fill="#fff" d="M0 0h100v100H0z"/></clipPath>
+    </defs>
+  </symbol>
+</svg>`;
+
+  const parsed = board.namespaceMonsterSpriteSvg(rawSprite);
+  assert.ok(parsed);
+  for (const id of ["frostfire_dragon", "evergreen_dragon", "sky_dragon", "elder_dragon"]) {
+    assert.equal(parsed.symbolIds.has(id), true, `missing symbol ${id}`);
+  }
+
+  // 1) Top-level <defs> exists directly after <svg ...> and holds hoisted clipPaths
+  const topDefsMatch = parsed.svgMarkup.match(/^<svg\b[^>]*><defs>([\s\S]*?)<\/defs>/i);
+  assert.ok(topDefsMatch, "expected hoisted top-level <defs> directly under <svg>");
+  for (const clipId of ["bja", "bca", "dba", "aua"]) {
+    assert.ok(topDefsMatch[1].includes(`id="mwi-lite-ms-${clipId}"`), `expected hoisted clipPath ${clipId}`);
+  }
+  // Fully-inlined paths are pruned from hoisted <defs>, while non-inlined transform-use target stays
+  assert.equal(topDefsMatch[1].includes('id="mwi-lite-ms-bjb"'), false);
+  assert.ok(topDefsMatch[1].includes('id="mwi-lite-ms-bjc"'));
+
+  // 2) Zero <defs> remain nested inside any <symbol>
+  const symbolBlocks = [...parsed.svgMarkup.matchAll(/<symbol\b[^>]*id="mwi-lite-ms-([^"]+)"[^>]*>([\s\S]*?)<\/symbol>/gi)];
+  assert.equal(symbolBlocks.length, 4);
+  for (const [, symId, body] of symbolBlocks) {
+    assert.equal(/<defs\b/i.test(body), false, `symbol ${symId} still contains nested <defs>`);
+  }
+
+  // 3) Nested <use> referencing <symbol><defs><path> are inlined with merged attributes and no duplicate id
+  const byId = Object.fromEntries(symbolBlocks.map(([, id, body]) => [id, body]));
+  assert.ok(byId.frostfire_dragon.includes('<path d="M10 10 L90 10 L50 90 Z" fill="#CE4317"/>'));
+  assert.ok(byId.frostfire_dragon.includes('<path d="M10 10 L90 10 L50 90 Z" fill="#000" fill-opacity=".15"/>'));
+  // Non-inlined <use> with transform gets modern href alongside xlink:href
+  assert.ok(byId.frostfire_dragon.includes('xlink:href="#mwi-lite-ms-bjc" href="#mwi-lite-ms-bjc"'));
+
+  assert.equal(/<use\b/i.test(byId.evergreen_dragon), false);
+  assert.ok(byId.evergreen_dragon.includes('<path d="M12 12 L88 50 L12 88 Z" fill="#2FC4A7"/>'));
+
+  assert.equal(/<use\b/i.test(byId.sky_dragon), false);
+  assert.ok(byId.sky_dragon.includes('<path d="M50 5 L95 95 H5 Z" fill="#1D8CE0"/>'));
+
+  assert.equal(/<use\b/i.test(byId.elder_dragon), false);
+  assert.ok(byId.elder_dragon.includes('<path d="M13 48.5 L80 48.5" stroke-width=".7" stroke="#FAA21E"/>'));
+});
+
+
 
