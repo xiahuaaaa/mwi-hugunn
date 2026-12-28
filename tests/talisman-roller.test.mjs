@@ -790,3 +790,365 @@ describe("Talisman Roller (符石速刷助手)", () => {
     assert.ok(normalized.rules.length < cjkRules.length, "Expected CJK rules to be trimmed by UTF-8 byte cap");
   });
 });
+
+describe("Talisman Modifier i18n Coverage Audit & Locale-Aware Collation (v1.12.3)", () => {
+  function setupMockGameEnv({ lang = "zh-CN", storeData = null, optionsResources = null } = {}) {
+    const prevDoc = globalThis.document;
+    const prevLs = globalThis.localStorage;
+    const prevLoc = globalThis.location;
+
+    const i18nObj = {
+      language: lang,
+      store: storeData ? { data: storeData } : undefined,
+      options: optionsResources ? { resources: optionsResources } : undefined,
+    };
+    const coreNode = {
+      language: lang,
+      state: { initClientData: {} },
+      props: { i18n: i18nObj },
+    };
+    const gamePageEl = {
+      isConnected: true,
+      __reactFiber$audit: { stateNode: coreNode, return: null },
+    };
+
+    globalThis.localStorage = { getItem: (k) => (k === "i18nextLng" ? lang : null) };
+    globalThis.location = { hostname: "www.milkywayidle.com" };
+    globalThis.document = {
+      documentElement: { lang },
+      querySelector: (sel) => (sel.includes("GamePage") ? gamePageEl : null),
+    };
+
+    return {
+      i18nObj,
+      coreNode,
+      restore() {
+        gamePageEl.isConnected = false;
+        globalThis.document = prevDoc;
+        globalThis.localStorage = prevLs;
+        globalThis.location = prevLoc;
+      },
+    };
+  }
+
+  it("achieves 100% Chinese translation coverage with 0 leaked English strings across full MWI talismanModifierDetailMap", async () => {
+    const env = setupMockGameEnv({ lang: "zh-CN" });
+    try {
+      const { i18n } = await importTsModule("src/core/i18n.ts");
+
+      // Representative full talismanModifierDetailMap including all 19 screenshot items,
+      // all skill x stat combinations, elemental/physical variants, and standalone modifiers.
+      const talismanModifierDetailMap = {
+        // 19 items directly observed in user screenshot
+        "/talisman_modifiers/cooking_efficiency": { name: "Cooking Efficiency" },
+        "/talisman_modifiers/cooking_experience": { name: "Cooking Experience" },
+        "/talisman_modifiers/cooking_speed": { name: "Cooking Speed" },
+        "/talisman_modifiers/crafting_efficiency": { name: "Crafting Efficiency" },
+        "/talisman_modifiers/crafting_experience": { name: "Crafting Experience" },
+        "/talisman_modifiers/crafting_speed": { name: "Crafting Speed" },
+        "/talisman_modifiers/critical_damage": { name: "Critical Damage" },
+        "/talisman_modifiers/critical_rate": { name: "Critical Rate" },
+        "/talisman_modifiers/damage_taken": { name: "Damage Taken" },
+        "/talisman_modifiers/defense_experience": { name: "Defense Experience" },
+        "/talisman_modifiers/defensive_damage": { name: "Defensive Damage" },
+        "/talisman_modifiers/echo": { name: "Echo" },
+        "/talisman_modifiers/elemental_amplification": { name: "Elemental Amplification" },
+        "/talisman_modifiers/elemental_penetration": { name: "Elemental Penetration" },
+        "/talisman_modifiers/elemental_resistance": { name: "Elemental Resistance" },
+        "/talisman_modifiers/enhancing_experience": { name: "Enhancing Experience" },
+        "/talisman_modifiers/enhancing_speed": { name: "Enhancing Speed" },
+        "/talisman_modifiers/epiphany": { name: "Epiphany" },
+        "/talisman_modifiers/essence_find": { name: "Essence Find" },
+
+        // Standalone combat & utility modifiers
+        "/talisman_modifiers/rare_find": { name: "Rare Find" },
+        "/talisman_modifiers/combat_rare_find": { name: "Combat Rare Find" },
+        "/talisman_modifiers/attack_speed": { name: "Attack Speed" },
+        "/talisman_modifiers/cast_speed": { name: "Cast Speed" },
+        "/talisman_modifiers/life_steal": { name: "Life Steal" },
+        "/talisman_modifiers/hp_regen": { name: "HP Regen" },
+        "/talisman_modifiers/mp_regen": { name: "MP Regen" },
+        "/talisman_modifiers/max_hp": { name: "Max HP" },
+        "/talisman_modifiers/max_mp": { name: "Max MP" },
+        "/talisman_modifiers/armor": { name: "Armor" },
+        "/talisman_modifiers/evasion": { name: "Evasion" },
+        "/talisman_modifiers/drink_concentration": { name: "Drink Concentration" },
+        "/talisman_modifiers/task_speed": { name: "Task Speed" },
+        "/talisman_modifiers/task_damage": { name: "Task Damage" },
+        "/talisman_modifiers/wisdom": { name: "Wisdom" },
+        "/talisman_modifiers/drop_quantity": { name: "Drop Quantity" },
+        "/talisman_modifiers/combat_drop_quantity": { name: "Combat Drop Quantity" },
+        "/talisman_modifiers/combat_drop_rate": { name: "Combat Drop Rate" },
+        "/talisman_modifiers/enhancing_success": { name: "Enhancing Success" },
+        "/talisman_modifiers/gourmet": { name: "Gourmet" },
+        "/talisman_modifiers/artisan": { name: "Artisan" },
+        "/talisman_modifiers/blessed": { name: "Blessed" },
+        "/talisman_modifiers/processing": { name: "Processing" },
+        "/talisman_modifiers/gathering_quantity": { name: "Gathering Quantity" },
+
+        // Combat skill experience & style/elemental variants
+        "/talisman_modifiers/stamina_experience": { name: "Stamina Experience" },
+        "/talisman_modifiers/intelligence_experience": { name: "Intelligence Experience" },
+        "/talisman_modifiers/attack_experience": { name: "Attack Experience" },
+        "/talisman_modifiers/melee_experience": { name: "Melee Experience" },
+        "/talisman_modifiers/ranged_experience": { name: "Ranged Experience" },
+        "/talisman_modifiers/magic_experience": { name: "Magic Experience" },
+        "/talisman_modifiers/physical_amplification": { name: "Physical Amplification" },
+        "/talisman_modifiers/water_amplification": { name: "Water Amplification" },
+        "/talisman_modifiers/nature_amplification": { name: "Nature Amplification" },
+        "/talisman_modifiers/fire_amplification": { name: "Fire Amplification" },
+        "/talisman_modifiers/physical_penetration": { name: "Physical Penetration" },
+        "/talisman_modifiers/water_resistance": { name: "Water Resistance" },
+        "/talisman_modifiers/nature_resistance": { name: "Nature Resistance" },
+        "/talisman_modifiers/fire_resistance": { name: "Fire Resistance" },
+      };
+
+      // Add full Skill x Stat matrix for all non-combat/skilling/combat domains
+      const skills = [
+        "milking",
+        "foraging",
+        "woodcutting",
+        "cheesesmithing",
+        "crafting",
+        "tailoring",
+        "cooking",
+        "brewing",
+        "alchemy",
+        "enhancing",
+        "combat",
+        "skilling",
+      ];
+      const stats = ["efficiency", "experience", "speed", "rare_find", "essence_find", "gathering_quantity", "level"];
+      for (const sk of skills) {
+        for (const st of stats) {
+          const hrid = `/talisman_modifiers/${sk}_${st}`;
+          if (!talismanModifierDetailMap[hrid]) {
+            const title = `${sk}_${st}`
+              .split("_")
+              .map((w) => w[0].toUpperCase() + w.slice(1))
+              .join(" ");
+            talismanModifierDetailMap[hrid] = { name: title };
+          }
+        }
+      }
+
+      const presets = roller.getWishlistPresetOptions({ talismanModifierDetailMap }, i18n);
+      assert.equal(presets.length, Object.keys(talismanModifierDetailMap).length);
+
+      // Assert ZERO leaked English strings in Chinese mode
+      const leakedEnglish = presets.filter((p) => /^[A-Za-z\s]+$/.test(p.label));
+      assert.deepEqual(leakedEnglish, [], `Expected 0 leaked English strings, found: ${JSON.stringify(leakedEnglish)}`);
+
+      // Spot-check key translations from the screenshot
+      const byHrid = new Map(presets.map((p) => [p.hrid, p.label]));
+      assert.equal(byHrid.get("/talisman_modifiers/cooking_efficiency"), "烹饪效率");
+      assert.equal(byHrid.get("/talisman_modifiers/cooking_experience"), "烹饪经验");
+      assert.equal(byHrid.get("/talisman_modifiers/cooking_speed"), "烹饪速度");
+      assert.equal(byHrid.get("/talisman_modifiers/crafting_efficiency"), "制作效率");
+      assert.equal(byHrid.get("/talisman_modifiers/critical_damage"), "暴击伤害");
+      assert.equal(byHrid.get("/talisman_modifiers/critical_rate"), "暴击率");
+      assert.equal(byHrid.get("/talisman_modifiers/damage_taken"), "受到伤害");
+      assert.equal(byHrid.get("/talisman_modifiers/defense_experience"), "防御经验");
+      assert.equal(byHrid.get("/talisman_modifiers/defensive_damage"), "防御伤害");
+      assert.equal(byHrid.get("/talisman_modifiers/echo"), "回响");
+      assert.equal(byHrid.get("/talisman_modifiers/enhancing_experience"), "强化经验");
+      assert.equal(byHrid.get("/talisman_modifiers/enhancing_speed"), "强化速度");
+      assert.equal(byHrid.get("/talisman_modifiers/epiphany"), "顿悟");
+      assert.equal(byHrid.get("/talisman_modifiers/essence_find"), "精华发现");
+      assert.equal(byHrid.get("/talisman_modifiers/combat_rare_find"), "战斗稀有发现");
+      assert.equal(byHrid.get("/talisman_modifiers/elemental_amplification"), "元素增幅");
+      assert.equal(byHrid.get("/talisman_modifiers/elemental_penetration"), "元素穿透");
+      assert.equal(byHrid.get("/talisman_modifiers/elemental_resistance"), "元素抗性");
+      assert.equal(byHrid.get("/talisman_modifiers/hp_regen"), "生命回复");
+      assert.equal(byHrid.get("/talisman_modifiers/mp_regen"), "魔法回复");
+      assert.equal(byHrid.get("/talisman_modifiers/max_hp"), "最大生命");
+      assert.equal(byHrid.get("/talisman_modifiers/max_mp"), "最大魔法");
+      assert.equal(byHrid.get("/talisman_modifiers/drink_concentration"), "饮品浓度");
+      assert.equal(byHrid.get("/talisman_modifiers/water_amplification"), "水系增幅");
+    } finally {
+      env.restore();
+    }
+  });
+
+  it("respects BCP 47 locale negotiation and host i18next namespace fallback precedence", async () => {
+    const env = setupMockGameEnv({
+      lang: "zh-Hans-CN",
+      storeData: {
+        "zh-Hans": {
+          translation: {
+            talismanModifierNames: {
+              "/talisman_modifiers/echo": "宿主回响",
+            },
+            buffTypeNames: {
+              "/buff_types/epiphany": "宿主顿悟",
+              "/buff_types/efficiency": "宿主效率",
+            },
+            combatStatNames: {
+              criticalRate: "宿主暴击率",
+            },
+            skillNames: {
+              "/skills/cooking": "宿主烹饪",
+            },
+          },
+        },
+      },
+      optionsResources: {
+        zh: {
+          translation: {
+            noncombatStatNames: {
+              drinkConcentration: "宿主饮品浓度",
+            },
+          },
+        },
+      },
+    });
+    try {
+      const { i18n } = await importTsModule("src/core/i18n.ts");
+
+      // 1. talismanModifierNames has highest precedence (via BCP 47 zh-Hans-CN -> zh-Hans)
+      assert.equal(
+        i18n.getTalismanModifierName("/talisman_modifiers/echo", {
+          name: "Echo",
+          buffTypeHrid: "/buff_types/epiphany",
+        }),
+        "宿主回响"
+      );
+
+      // 2. buffTypeNames takes precedence over static fallback
+      assert.equal(
+        i18n.getTalismanModifierName("/talisman_modifiers/epiphany", {
+          name: "Epiphany",
+          buffTypeHrid: "/buff_types/epiphany",
+        }),
+        "宿主顿悟"
+      );
+
+      // 3. combatStatNames / noncombatStatNames fallback (including options.resources under "zh")
+      assert.equal(
+        i18n.getTalismanModifierName("/talisman_modifiers/critical_rate", { name: "Critical Rate" }),
+        "宿主暴击率"
+      );
+      assert.equal(
+        i18n.getTalismanModifierName("/talisman_modifiers/drink_concentration", { name: "Drink Concentration" }),
+        "宿主饮品浓度"
+      );
+
+      // 4. Composite interpolation uses host skillNames + host buffTypeNames and does NOT drop skill prefix
+      //    when detail.buffTypeHrid is the generic suffix "/buff_types/efficiency"
+      assert.equal(
+        i18n.getTalismanModifierName("/talisman_modifiers/cooking_efficiency", {
+          name: "Cooking Efficiency",
+          actionTypeHrid: "/action_types/cooking",
+          buffTypeHrid: "/buff_types/efficiency",
+        }),
+        "宿主烹饪宿主效率"
+      );
+
+      // 5. Static ZH fallback when host omits the namespace completely
+      assert.equal(
+        i18n.getTalismanModifierName("/talisman_modifiers/life_steal", { name: "Life Steal" }),
+        "生命偷取"
+      );
+    } finally {
+      env.restore();
+    }
+  });
+
+  it("sorts getWishlistPresetOptions using locale-aware Intl.Collator (zh-CN and en)", async () => {
+    const detailMap = {
+      "/talisman_modifiers/elemental_resistance": { name: "Elemental Resistance" },
+      "/talisman_modifiers/cooking_speed": { name: "Cooking Speed" },
+      "/talisman_modifiers/critical_rate": { name: "Critical Rate" },
+      "/talisman_modifiers/echo": { name: "Echo" },
+      "/talisman_modifiers/epiphany": { name: "Epiphany" },
+      "/talisman_modifiers/damage_taken": { name: "Damage Taken" },
+    };
+
+    const zhEnv = setupMockGameEnv({ lang: "zh-CN" });
+    try {
+      const { i18n } = await importTsModule("src/core/i18n.ts");
+      const zhPresets = roller.getWishlistPresetOptions({ talismanModifierDetailMap: detailMap }, i18n);
+      const zhLabels = zhPresets.map((p) => p.label);
+      const expectedZh = [...zhLabels].sort(new Intl.Collator("zh-CN", { numeric: true, sensitivity: "base" }).compare);
+      assert.deepEqual(zhLabels, expectedZh);
+      // Verify Chinese labels are sorted by zh-CN collation (暴击率 before 顿悟 before 回响 before 烹饪速度 before 受到伤害 before 元素抗性)
+      assert.deepEqual(zhLabels, ["暴击率", "顿悟", "回响", "烹饪速度", "受到伤害", "元素抗性"]);
+    } finally {
+      zhEnv.restore();
+    }
+
+    const enEnv = setupMockGameEnv({ lang: "en-US" });
+    try {
+      const { i18n } = await importTsModule("src/core/i18n.ts");
+      const enPresets = roller.getWishlistPresetOptions({ talismanModifierDetailMap: detailMap }, i18n);
+      const enLabels = enPresets.map((p) => p.label);
+      const expectedEn = [...enLabels].sort(new Intl.Collator("en", { numeric: true, sensitivity: "base" }).compare);
+      assert.deepEqual(enLabels, expectedEn);
+      assert.deepEqual(enLabels, [
+        "Cooking Speed",
+        "Critical Rate",
+        "Damage Taken",
+        "Echo",
+        "Elemental Resistance",
+        "Epiphany",
+      ]);
+    } finally {
+      enEnv.restore();
+    }
+  });
+
+  it("matches rules bidirectionally across Chinese and English for both composite and standalone modifiers", () => {
+    const enRuleCfg = roller.normalizeWishlistConfig({
+      globalMinGrade: 0,
+      rules: [
+        { keyword: "Cooking Speed", minGrade: 3 },
+        { keyword: "Epiphany", minGrade: 2 },
+        { keyword: "Damage Taken", minGrade: 3 },
+      ],
+    });
+    const zhRuleCfg = roller.normalizeWishlistConfig({
+      globalMinGrade: 0,
+      rules: [
+        { keyword: "烹饪速度", minGrade: 3 },
+        { keyword: "顿悟", minGrade: 2 },
+        { keyword: "受到伤害", minGrade: 3 },
+      ],
+    });
+
+    // English saved rule matches Chinese DOM label and English DOM label
+    assert.equal(
+      roller.evaluateTalismanWishlist([roller.parseTalismanModifierRow("烹饪速度 [G3]", "+4%")], enRuleCfg).matched,
+      true
+    );
+    assert.equal(
+      roller.evaluateTalismanWishlist([roller.parseTalismanModifierRow("Cooking Speed [G3]", "+4%")], enRuleCfg).matched,
+      true
+    );
+    assert.equal(
+      roller.evaluateTalismanWishlist([roller.parseTalismanModifierRow("顿悟 [G2]", "+1%")], enRuleCfg).matched,
+      true
+    );
+    assert.equal(
+      roller.evaluateTalismanWishlist([roller.parseTalismanModifierRow("受到伤害 [G3]", "-2%")], enRuleCfg).matched,
+      true
+    );
+
+    // Chinese saved rule matches English DOM label and Chinese DOM label
+    assert.equal(
+      roller.evaluateTalismanWishlist([roller.parseTalismanModifierRow("Cooking Speed [G3]", "+4%")], zhRuleCfg).matched,
+      true
+    );
+    assert.equal(
+      roller.evaluateTalismanWishlist([roller.parseTalismanModifierRow("烹饪速度 [G3]", "+4%")], zhRuleCfg).matched,
+      true
+    );
+    assert.equal(
+      roller.evaluateTalismanWishlist([roller.parseTalismanModifierRow("Epiphany [G2]", "+1%")], zhRuleCfg).matched,
+      true
+    );
+    assert.equal(
+      roller.evaluateTalismanWishlist([roller.parseTalismanModifierRow("Damage Taken [G3]", "-2%")], zhRuleCfg).matched,
+      true
+    );
+  });
+});
