@@ -468,30 +468,33 @@ describe("MWI 2026/12/24 Wave 3 — Labyrinth Floor Exit Rewards (Floor 6+)", ()
   });
 });
 
-describe("MWI 2026/12/24 Wave 3 — Combat Simulator Belt & Test/ Channel Routing", () => {
+describe("MWI 2026/12/24 Wave 3 — Combat Simulator Belt & dist/ Channel Routing", () => {
   it("includes /equipment_types/belt and bumped cache/model signatures", () => {
     assert.equal(SIMULATOR_SUPPORTED_EQUIPMENT_TYPES.has("/equipment_types/belt"), true);
     assert.notEqual(COMBAT_SIM_CHUNK_CACHE_BUST, "20260309-1.5.7");
     assert.notEqual(COMBAT_MODEL_SIGNATURE, "official-simulator-core-v2");
   });
 
-  it("routes to Test/ chunks on test.milkywayidle.com or v1.20261223+ clientData", () => {
-    const testHost = resolveCombatSimUrls({ itemDetailMap: {} }, "test.milkywayidle.com");
-    assert.equal(testHost.channel, "Test");
-    assert.ok(testHost.vendorUrl.includes("/Test/vendors-node_modules_heap-js_dist_heap-js_es5_js.bundle.js"));
-    assert.ok(testHost.workerUrl.includes("/Test/src_worker_js.bundle.js"));
+  it("routes to live dist/ chunks by default across test and live hosts (no retired /Test/ 404)", () => {
+    const expectedBase = "https://shykai.github.io/MWICombatSimulatorTest/dist/";
+    const cases = [
+      resolveCombatSimUrls({ itemDetailMap: {} }, "test.milkywayidle.com"),
+      resolveCombatSimUrls({ talismanInfo: { enabled: true } }, "www.milkywayidle.com"),
+      resolveCombatSimUrls(
+        { equipmentTypeDetailMap: { "/equipment_types/belt": { hrid: "/equipment_types/belt" } } },
+        "www.milkywayidle.com"
+      ),
+      resolveCombatSimUrls({ itemDetailMap: { "/items/coin": {} } }, "www.milkywayidle.com"),
+      resolveCombatSimUrls(null, "www.milkywayidle.com"),
+    ];
 
-    const postUpdateLive = resolveCombatSimUrls({ talismanInfo: { enabled: true } }, "www.milkywayidle.com");
-    assert.equal(postUpdateLive.channel, "Test");
-
-    const beltClientData = resolveCombatSimUrls(
-      { equipmentTypeDetailMap: { "/equipment_types/belt": { hrid: "/equipment_types/belt" } } },
-      "www.milkywayidle.com"
-    );
-    assert.equal(beltClientData.channel, "Test");
-
-    const preUpdateLive = resolveCombatSimUrls({ itemDetailMap: { "/items/coin": {} } }, "www.milkywayidle.com");
-    assert.equal(preUpdateLive.channel, "dist");
+    for (const res of cases) {
+      assert.equal(res.channel, "dist");
+      assert.equal(res.baseUrl, expectedBase);
+      assert.ok(res.vendorUrl.startsWith(`${expectedBase}vendors-node_modules_heap-js_dist_heap-js_es5_js.bundle.js`));
+      assert.ok(res.workerUrl.startsWith(`${expectedBase}src_worker_js.bundle.js`));
+      assert.equal(res.baseUrl.includes("/Test/"), false);
+    }
   });
 });
 

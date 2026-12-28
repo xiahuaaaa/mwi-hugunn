@@ -2,7 +2,7 @@
 // @name         MWI · Hugunn
 // @name:zh-CN   MWI · Hugunn
 // @namespace    https://milkywayidle.com/mwi-hugunn
-// @version      1.11.3
+// @version      1.11.4
 // @description  Tired of reinstalling a pile of laggy, mismatched scripts on every device? Fast! Lightweight! One script is all you need—come fight me if it's not! 15-in-1 MWI suite, zero deps & 100% read-only.
 // @description:zh-CN 受够了换设备就重装一堆卡顿又杂乱的脚本？快速！轻量！一个就够！不好用你来打我！15合1 MWI 聚合插件（市场/规划/迷宫/战斗），零依赖纯只读。
 // @author       adudu
@@ -2321,7 +2321,7 @@
   }
 
   // src/core/version.ts
-  var HUGUNN_VERSION = true ? "1.11.3" : "dev";
+  var HUGUNN_VERSION = true ? "1.11.4" : "dev";
 
   // src/core/settings-ui.ts
   var SETTINGS_BTN_ID = "mwi-lite-settings-btn";
@@ -5500,17 +5500,10 @@
   ].map((s) => `/equipment_types/${s}`));
   var COMBAT_SIM_CHUNK_CACHE_BUST = "20261224-1.8.3";
   var COMBAT_MODEL_SIGNATURE = "official-simulator-core-v3-1224";
-  var SIMULATOR_BASE_URL_TEST = "https://shykai.github.io/MWICombatSimulatorTest/Test/";
   var SIMULATOR_BASE_URL_DIST = "https://shykai.github.io/MWICombatSimulatorTest/dist/";
-  function resolveCombatSimUrls(initClientData = null, hostname = null) {
-    const host = String(hostname ?? (typeof location !== "undefined" ? location.hostname : "")).toLowerCase();
-    const isTestHost = /(?:^|\.)test\.milkywayidle(?:cn)?\.com$/.test(host);
-    const has1224ClientData = Boolean(
-      initClientData && typeof initClientData === "object" && (initClientData.talismanInfo || initClientData.talismanDetailMap || initClientData.equipmentTypeDetailMap?.["/equipment_types/belt"] || initClientData.itemDetailMap?.["/items/constellation_chest"] || initClientData.actionDetailMap?.["/actions/combat/constellation_temple"])
-    );
-    const useTestChannel = isTestHost || !initClientData || has1224ClientData;
-    const channel = useTestChannel ? "Test" : "dist";
-    const baseUrl = useTestChannel ? SIMULATOR_BASE_URL_TEST : SIMULATOR_BASE_URL_DIST;
+  function resolveCombatSimUrls(_initClientData = null, _hostname = null) {
+    const channel = "dist";
+    const baseUrl = SIMULATOR_BASE_URL_DIST;
     return {
       channel,
       baseUrl,
@@ -10336,7 +10329,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
   // src/features/combat/sim-export.ts
   var SIM_IMPORT_STORAGE_KEY = "mwi_hugunn_sim_import_v1";
   var SIM_IMPORT_MAX_AGE_MS = 6e4;
-  var SIM_TEST_URL = "https://shykai.github.io/MWICombatSimulatorTest/Test/";
+  var SIM_DIST_URL = "https://shykai.github.io/MWICombatSimulatorTest/dist/";
   var SIM_IMPORT_HASH = "#mwiHugunnImport=1";
   var SIM_EXPORT_BAR_CLASS = "mwi-lite-sim-export-bar";
   var SIM_EXPORT_SETTINGS_ROW_ID = "mwi-lite-sim-export-settings-row";
@@ -10813,7 +10806,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
       };
       ctx.storage.set(SIM_IMPORT_STORAGE_KEY, pending);
       void copyTextToClipboard(built.json);
-      window.open(`${SIM_TEST_URL}${SIM_IMPORT_HASH}`, "_blank", "noopener");
+      window.open(`${SIM_DIST_URL}${SIM_IMPORT_HASH}`, "_blank", "noopener");
       if (btn) {
         const orig = btn.textContent || "";
         btn.textContent = ctx.i18n.t("已发送 ✓", "Sent ✓");

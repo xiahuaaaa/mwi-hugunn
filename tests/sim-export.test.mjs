@@ -65,6 +65,12 @@ const SAMPLE_CLIENT_DATA = {
 };
 
 describe("shykai Combat Simulator 1-Click Export & Auto-Import", () => {
+  it("targets live /MWICombatSimulatorTest/dist/ by default and preserves SIM_TEST_URL compatibility alias", () => {
+    assert.equal(simExport.SIM_DIST_URL, "https://shykai.github.io/MWICombatSimulatorTest/dist/");
+    assert.equal(simExport.SIM_TEST_URL, "https://shykai.github.io/MWICombatSimulatorTest/dist/");
+    assert.equal(simExport.SIM_DIST_URL.includes("/Test/"), false);
+  });
+
   it("builds valid shykai Solo Import JSON with /item_locations/belt, slottedTalismans, abilities/triggers, food/drinks, houseRooms, labyrinth, guildBuffs, and achievements", () => {
     const out = simExport.buildShykaiSimulatorImportJson({
       clientData: SAMPLE_CLIENT_DATA,
@@ -325,7 +331,7 @@ describe("shykai Combat Simulator 1-Click Export & Auto-Import", () => {
     };
 
     const mockWin = {
-      location: { pathname: "/MWICombatSimulatorTest/Test/", search: "", hash: "#mwiHugunnImport=1" },
+      location: { pathname: "/MWICombatSimulatorTest/dist/", search: "", hash: "#mwiHugunnImport=1" },
       history: {
         replaceState(_s, _t, url) {
           replacedUrl = url;
@@ -351,7 +357,7 @@ describe("shykai Combat Simulator 1-Click Export & Auto-Import", () => {
 
     assert.equal(importedClicked, true);
     assert.equal(deletedKey, simExport.SIM_IMPORT_STORAGE_KEY);
-    assert.equal(replacedUrl, "/MWICombatSimulatorTest/Test/");
+    assert.equal(replacedUrl, "/MWICombatSimulatorTest/dist/");
     const importedObj = JSON.parse(inputSetSolo.value);
     assert.deepEqual(importedObj.houseRooms, { "/house_rooms/library": 8 });
     assert.equal(appendedToasts.length, 1);
