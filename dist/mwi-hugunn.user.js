@@ -2,7 +2,7 @@
 // @name         MWI · Hugunn
 // @name:zh-CN   MWI · Hugunn
 // @namespace    https://milkywayidle.com/mwi-hugunn
-// @version      1.12.0
+// @version      1.12.1
 // @description  Tired of reinstalling a pile of laggy, mismatched scripts on every device? Fast! Lightweight! One script is all you need—come fight me if it's not! 15-in-1 MWI suite, zero deps & 100% read-only.
 // @description:zh-CN 受够了换设备就重装一堆卡顿又杂乱的脚本？快速！轻量！一个就够！不好用你来打我！15合1 MWI 聚合插件（市场/规划/迷宫/战斗），零依赖纯只读。
 // @author       adudu
@@ -2321,7 +2321,7 @@
   }
 
   // src/core/version.ts
-  var HUGUNN_VERSION = true ? "1.12.0" : "dev";
+  var HUGUNN_VERSION = true ? "1.12.1" : "dev";
 
   // src/core/settings-ui.ts
   var SETTINGS_BTN_ID = "mwi-lite-settings-btn";
@@ -11195,7 +11195,9 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
     modifierLabel: '[class*="TalismanModal_modifierLabel"]',
     modifierValue: '[class*="TalismanModal_value"]',
     destroyBtn: '[class*="TalismanModal_talismanModal"] button[class*="Button_warning"]',
-    modalCloseBtn: '[class*="Modal_closeButton"]'
+    modalCloseBtn: '[class*="Modal_closeButton"]',
+    modalOverlay: '.MuiModal-root, [class*="Modal_modal"], .mwi-px-modal-bg.open',
+    hugunnModalOpen: ".mwi-px-modal-bg.open"
   };
   var PANEL_BAR_CLASS = "mwi-lite-talisman-bar";
   var MODAL_BANNER_CLASS = "mwi-lite-talisman-banner";
@@ -11236,6 +11238,30 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
     ["美食", "gourmet"]
   ];
   var GRADE_RE = /\[\s*G(\d+)\s*\]/i;
+  var utf8Encoder = typeof TextEncoder !== "undefined" ? new TextEncoder() : null;
+  function getUtf8ByteLength(str) {
+    if (utf8Encoder) return utf8Encoder.encode(str).length;
+    let bytes = 0;
+    for (let i = 0; i < str.length; i++) {
+      const code = str.charCodeAt(i);
+      if (code < 128) {
+        bytes += 1;
+      } else if (code < 2048) {
+        bytes += 2;
+      } else if (code >= 55296 && code <= 56319 && i + 1 < str.length) {
+        const next = str.charCodeAt(i + 1);
+        if (next >= 56320 && next <= 57343) {
+          bytes += 4;
+          i += 1;
+          continue;
+        }
+        bytes += 3;
+      } else {
+        bytes += 3;
+      }
+    }
+    return bytes;
+  }
   function clampGrade(raw, allowZero, fallback) {
     const n = Math.trunc(Number(raw));
     if (!Number.isFinite(n)) return fallback;
@@ -11286,7 +11312,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
       rules.push({ keyword, minGrade });
     }
     const cfg = { globalMinGrade, rules };
-    while (cfg.rules.length > 0 && JSON.stringify(cfg).length > MAX_WISHLIST_STORAGE_BYTES) {
+    while (cfg.rules.length > 0 && getUtf8ByteLength(JSON.stringify(cfg)) > MAX_WISHLIST_STORAGE_BYTES) {
       cfg.rules.pop();
     }
     return cfg;
@@ -11402,6 +11428,14 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
     }
     return null;
   }
+  function findLastVisibleElement(root, selector) {
+    const els = root.querySelectorAll(selector);
+    for (let i = els.length - 1; i >= 0; i--) {
+      const el = els[i];
+      if (isFastVisible(el)) return el;
+    }
+    return null;
+  }
   function findNativeOpenCraftButton(bagHeader) {
     if (!bagHeader) return null;
     const btns = bagHeader.querySelectorAll("button");
@@ -11414,31 +11448,42 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
   }
   function findModalCloseButton(doc, modalEl) {
     if (modalEl) {
-      const inModal = findVisibleElement(modalEl, SELECTORS.modalCloseBtn);
+      const inModal = findLastVisibleElement(modalEl, SELECTORS.modalCloseBtn);
       if (inModal) return inModal;
       const container = modalEl.closest('[class*="Modal_modalContainer"], [class*="Modal_modal"], .MuiModal-root');
       if (container) {
-        const inContainer = findVisibleElement(container, SELECTORS.modalCloseBtn);
+        const inContainer = findLastVisibleElement(container, SELECTORS.modalCloseBtn);
         if (inContainer) return inContainer;
       }
     }
-    const anyClose = findVisibleElement(doc, SELECTORS.modalCloseBtn);
+    const anyClose = findLastVisibleElement(doc, SELECTORS.modalCloseBtn);
     return anyClose;
   }
-  function parseDetailModalModifiers(detailModalEl) {
-    if (!detailModalEl) return [];
+  function parseDetailModalModifiersDetailed(detailModalEl) {
+    if (!detailModalEl) {
+      return { modifiers: [], nonEmptyRowCount: 0, parsedCount: 0, hasUnparsedRows: false };
+    }
     const rows = detailModalEl.querySelectorAll(SELECTORS.modifierRow);
-    const out = [];
+    const modifiers = [];
+    let nonEmptyRowCount = 0;
     for (let i = 0; i < rows.length; i++) {
       const row = rows[i];
       const labelEl = row.querySelector(SELECTORS.modifierLabel);
       const valEl = row.querySelector(SELECTORS.modifierValue);
-      const labelText = labelEl?.textContent || row.textContent || "";
-      const valueText = valEl?.textContent || "";
+      const labelText = (labelEl?.textContent || row.textContent || "").trim();
+      const valueText = (valEl?.textContent || "").trim();
+      if (!labelText && !valueText) continue;
+      nonEmptyRowCount += 1;
       const parsed = parseTalismanModifierRow(labelText, valueText);
-      if (parsed) out.push(parsed);
+      if (parsed) modifiers.push(parsed);
     }
-    return out;
+    const parsedCount = modifiers.length;
+    return {
+      modifiers,
+      nonEmptyRowCount,
+      parsedCount,
+      hasUnparsedRows: parsedCount < nonEmptyRowCount
+    };
   }
   function resolveTalismanRollerState(doc, config) {
     const panelEl = findVisibleElement(doc, SELECTORS.panel);
@@ -11448,12 +11493,13 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
     const openCraftBtn = findNativeOpenCraftButton(bagHeaderEl);
     const confirmCraftBtn = createModalEl ? findVisibleElement(createModalEl, SELECTORS.createConfirmBtn) : null;
     const destroyBtn = detailModalEl ? findVisibleElement(detailModalEl, 'button[class*="Button_warning"]') : null;
-    const closeBtn = findModalCloseButton(doc, detailModalEl || createModalEl);
+    const closeBtn = detailModalEl || createModalEl ? findModalCloseButton(doc, detailModalEl || createModalEl) : null;
     if (detailModalEl) {
-      const modifiers = parseDetailModalModifiers(detailModalEl);
-      if (modifiers.length === 0) {
+      const { modifiers, hasUnparsedRows } = parseDetailModalModifiersDetailed(detailModalEl);
+      if (modifiers.length === 0 || hasUnparsedRows) {
+        const evaluation2 = modifiers.length > 0 ? evaluateTalismanWishlist(modifiers, config) : { matched: false, reasons: [] };
         return {
-          phase: "detail_loading",
+          phase: hasUnparsedRows ? "detail_unparsed" : "detail_loading",
           panelEl,
           bagHeaderEl,
           createModalEl,
@@ -11463,7 +11509,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
           destroyBtn,
           closeBtn,
           modifiers,
-          evaluation: { matched: false, reasons: [] }
+          evaluation: evaluation2
         };
       }
       const evaluation = evaluateTalismanWishlist(modifiers, config);
@@ -11497,6 +11543,21 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
       };
     }
     if (panelEl || bagHeaderEl) {
+      if (findVisibleElement(doc, SELECTORS.modalOverlay)) {
+        return {
+          phase: "idle",
+          panelEl,
+          bagHeaderEl,
+          createModalEl: null,
+          detailModalEl: null,
+          openCraftBtn,
+          confirmCraftBtn: null,
+          destroyBtn: null,
+          closeBtn: null,
+          modifiers: [],
+          evaluation: { matched: false, reasons: [] }
+        };
+      }
       return {
         phase: "panel",
         panelEl,
@@ -11536,14 +11597,29 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
     let wishlistOpen = false;
     let pendingCraftTimer = null;
     let actionLockUntil = 0;
+    let craftedCreateEl = null;
+    let lastCraftedEl = null;
     let destroyedDetailEl = null;
     let lastDestroyedEl = null;
+    let mountedPanelBar = false;
+    let mountedModalBanner = false;
     let activeKeydownTarget = null;
     const nowMs = () => typeof performance !== "undefined" ? performance.now() : Date.now();
     const clearPendingCraft = () => {
       if (pendingCraftTimer !== null) {
         clearTimeout(pendingCraftTimer);
         pendingCraftTimer = null;
+      }
+    };
+    const hasCraftedModal = (el) => {
+      const prev = craftedCreateEl ? craftedCreateEl.deref() : lastCraftedEl;
+      return Boolean(prev && prev === el);
+    };
+    const markCraftedModal = (el) => {
+      if (typeof WeakRef === "function") {
+        craftedCreateEl = new WeakRef(el);
+      } else {
+        lastCraftedEl = el;
       }
     };
     const isActionLocked = () => pendingCraftTimer !== null || nowMs() < actionLockUntil;
@@ -11565,13 +11641,18 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
       const maxAttempts = 16;
       const pollConfirm = () => {
         pendingCraftTimer = null;
-        if (!ctx) return;
+        if (!ctx || wishlistOpen) return;
         const modal = findVisibleElement(doc, SELECTORS.createModal);
-        const confirmBtn = modal ? findVisibleElement(modal, SELECTORS.createConfirmBtn) : null;
-        if (confirmBtn && !isNativeButtonDisabled(confirmBtn)) {
-          lockAction(300);
-          confirmBtn.click();
-          return;
+        if (modal) {
+          const confirmBtn = findVisibleElement(modal, SELECTORS.createConfirmBtn);
+          if (confirmBtn) {
+            if (isNativeButtonDisabled(confirmBtn)) return;
+            if (hasCraftedModal(modal)) return;
+            lockAction(300);
+            markCraftedModal(modal);
+            confirmBtn.click();
+            return;
+          }
         }
         attempts += 1;
         if (attempts < maxAttempts) {
@@ -11583,8 +11664,12 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
     };
     const triggerConfirmCraft = (state) => {
       if (isActionLocked()) return false;
-      if (!state.confirmCraftBtn || isNativeButtonDisabled(state.confirmCraftBtn)) return false;
+      if (!state.createModalEl || !state.confirmCraftBtn || isNativeButtonDisabled(state.confirmCraftBtn)) {
+        return false;
+      }
+      if (hasCraftedModal(state.createModalEl)) return false;
       lockAction(300);
+      markCraftedModal(state.createModalEl);
       state.confirmCraftBtn.click();
       return true;
     };
@@ -11604,7 +11689,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
       return true;
     };
     const triggerKeepClose = (state) => {
-      if (state.phase !== "detail_match" && state.phase !== "detail_junk" && state.phase !== "detail_loading") {
+      if (state.phase !== "detail_match" && state.phase !== "detail_junk" && state.phase !== "detail_loading" && state.phase !== "detail_unparsed") {
         return false;
       }
       if (!state.closeBtn || isNativeButtonDisabled(state.closeBtn)) return false;
@@ -11612,12 +11697,14 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
       return true;
     };
     const triggerOpenTypePicker = (state) => {
+      clearPendingCraft();
       if (!state.openCraftBtn || isNativeButtonDisabled(state.openCraftBtn)) return false;
       state.openCraftBtn.click();
       return true;
     };
     const handlePrimarySpace = (doc) => {
       if (!ctx || wishlistOpen) return false;
+      if (findVisibleElement(doc, SELECTORS.hugunnModalOpen)) return false;
       const state = resolveTalismanRollerState(doc, config);
       if (state.phase === "idle") return false;
       if (state.phase === "panel") {
@@ -11628,7 +11715,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         triggerConfirmCraft(state);
         return true;
       }
-      if (state.phase === "detail_match" || state.phase === "detail_loading") {
+      if (state.phase === "detail_match" || state.phase === "detail_loading" || state.phase === "detail_unparsed") {
         return true;
       }
       if (state.phase === "detail_junk") {
@@ -11639,8 +11726,9 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
     };
     const handleKeepKey = (doc) => {
       if (!ctx || wishlistOpen) return false;
+      if (findVisibleElement(doc, SELECTORS.hugunnModalOpen)) return false;
       const state = resolveTalismanRollerState(doc, config);
-      if (state.phase === "detail_match" || state.phase === "detail_junk" || state.phase === "detail_loading") {
+      if (state.phase === "detail_match" || state.phase === "detail_junk" || state.phase === "detail_loading" || state.phase === "detail_unparsed") {
         triggerKeepClose(state);
         return true;
       }
@@ -11650,6 +11738,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
       const ke = e;
       if (!ctx || wishlistOpen) return;
       if (ke.repeat) return;
+      if (ke.isComposing) return;
       if (ke.ctrlKey || ke.altKey || ke.metaKey) return;
       const doc = typeof document !== "undefined" ? document : null;
       if (!doc) return;
@@ -11669,6 +11758,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
     };
     const openWishlistModal = (doc) => {
       if (!ctx) return;
+      clearPendingCraft();
       wishlistOpen = true;
       renderWishlistModal(doc);
     };
@@ -11834,10 +11924,12 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
     };
     const syncPanelBar = (doc, state) => {
       if (!ctx) return;
+      if (state.phase === "idle" && !mountedPanelBar) return;
       const { t } = ctx.i18n;
       const existingBars = Array.from(doc.querySelectorAll(`.${PANEL_BAR_CLASS}`));
       if (!state.bagHeaderEl) {
         for (const bar2 of existingBars) bar2.remove();
+        mountedPanelBar = false;
         return;
       }
       const craftDisabled = !state.openCraftBtn || isNativeButtonDisabled(state.openCraftBtn);
@@ -11853,6 +11945,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         });
         state.bagHeaderEl.appendChild(bar);
       }
+      mountedPanelBar = true;
       if (bar.dataset.mwiSig === sig) return;
       bar.dataset.mwiSig = sig;
       bar.textContent = "";
@@ -11889,11 +11982,13 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
     };
     const syncModalBanner = (doc, state) => {
       if (!ctx) return;
+      if (state.phase === "idle" && !mountedModalBanner) return;
       const { t } = ctx.i18n;
       const existingBanners = Array.from(doc.querySelectorAll(`.${MODAL_BANNER_CLASS}`));
       const targetModal = state.detailModalEl || state.createModalEl;
       if (!targetModal) {
         for (const b of existingBanners) b.remove();
+        mountedModalBanner = false;
         return;
       }
       let banner = existingBanners.find((el) => el.parentElement === targetModal) || null;
@@ -11907,6 +12002,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         });
         targetModal.insertBefore(banner, targetModal.firstChild);
       }
+      mountedModalBanner = true;
       const matchSummary = formatMatchSummary(state.evaluation);
       const confirmDisabled = !state.confirmCraftBtn || isNativeButtonDisabled(state.confirmCraftBtn);
       const destroyDisabled = !state.destroyBtn || isNativeButtonDisabled(state.destroyBtn);
@@ -11955,14 +12051,27 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         banner.append(keepBtn2, tag);
         return;
       }
-      if (state.phase === "detail_loading") {
+      if (state.phase === "detail_loading" || state.phase === "detail_unparsed") {
         banner.className = `${MODAL_BANNER_CLASS} is-craft`;
         banner.appendChild(
           createEl("span", {
             className: "mwi-lite-tr-hint",
-            textContent: t("⏳ 读取符石词条中… (Space 已保护)", "⏳ Reading modifiers… (Space guarded)")
+            textContent: state.phase === "detail_unparsed" ? t("⚠ 部分词条无法识别 · Space 已锁定", "⚠ Unparsed modifier · Space Locked") : t("⏳ 读取符石词条中… (Space 已保护)", "⏳ Reading modifiers… (Space guarded)")
           })
         );
+        if (state.phase === "detail_unparsed") {
+          const keepBtn2 = createEl("button", {
+            type: "button",
+            className: "mwi-px-btn",
+            disabled: closeDisabled,
+            textContent: t("保留 (K)", "Keep (K)"),
+            onClick: () => {
+              const cur = resolveTalismanRollerState(doc, config);
+              triggerKeepClose(cur);
+            }
+          });
+          banner.appendChild(keepBtn2);
+        }
         return;
       }
       banner.className = `${MODAL_BANNER_CLASS} is-junk`;
@@ -11991,6 +12100,10 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
     const syncDom = (doc) => {
       if (!ctx) return;
       const state = resolveTalismanRollerState(doc, config);
+      if (!state.createModalEl) {
+        craftedCreateEl = null;
+        lastCraftedEl = null;
+      }
       if (!state.detailModalEl) {
         destroyedDetailEl = null;
         lastDestroyedEl = null;
@@ -12013,8 +12126,12 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         wishlistOpen = false;
         clearPendingCraft();
         actionLockUntil = 0;
+        craftedCreateEl = null;
+        lastCraftedEl = null;
         destroyedDetailEl = null;
         lastDestroyedEl = null;
+        mountedPanelBar = false;
+        mountedModalBanner = false;
         unregStyle = ctx.addStyle(
           STYLE_ID2,
           `
@@ -12185,8 +12302,12 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
           unregStyle?.();
           unregStyle = null;
           wishlistOpen = false;
+          craftedCreateEl = null;
+          lastCraftedEl = null;
           destroyedDetailEl = null;
           lastDestroyedEl = null;
+          mountedPanelBar = false;
+          mountedModalBanner = false;
           if (typeof document !== "undefined") {
             document.querySelectorAll(`.${PANEL_BAR_CLASS}, .${MODAL_BANNER_CLASS}, #${WISHLIST_MODAL_ID}`).forEach((el) => el.remove());
           }

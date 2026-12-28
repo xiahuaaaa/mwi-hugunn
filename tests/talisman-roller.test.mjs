@@ -245,6 +245,7 @@ function makeKeyEvent(opts) {
     code: opts.code || "",
     key: opts.key || "",
     repeat: Boolean(opts.repeat),
+    isComposing: Boolean(opts.isComposing),
     ctrlKey: Boolean(opts.ctrlKey),
     altKey: Boolean(opts.altKey),
     metaKey: Boolean(opts.metaKey),
@@ -556,5 +557,236 @@ describe("Talisman Roller (符石速刷助手)", () => {
       globalThis.document = prevDoc;
       globalThis.window = prevWin;
     }
+  });
+
+  it("blocks Space bleed-through when an unrelated game or Hugunn modal is open", () => {
+    const { mockDoc, createEl } = createMockDom();
+    const prevDoc = globalThis.document;
+    const prevWin = globalThis.window;
+    globalThis.document = mockDoc;
+    globalThis.window = mockDoc;
+
+    const mod = roller.createTalismanRollerModule();
+    const dispose = mod.init({
+      gameData: { getClientData: () => null },
+      i18n: { t: (zh) => zh, isZh: () => true, getLang: () => "zh", getName: () => "" },
+      storage: { get: (_k, fb) => fb, set: () => {}, del: () => {} },
+      addStyle: () => () => {},
+    });
+
+    try {
+      const panel = createEl("div", "TalismansPanel_talismansPanel__p1");
+      const bagHeader = createEl("div", "TalismansPanel_bagHeader__h1");
+      const nativeOpenCraftBtn = createEl("button", "Button_button__b1");
+      bagHeader.appendChild(nativeOpenCraftBtn);
+      panel.appendChild(bagHeader);
+      mockDoc.body.appendChild(panel);
+      mod.onDom(mockDoc);
+
+      // Baseline: panel is active when no unrelated modal is open
+      assert.equal(roller.resolveTalismanRollerState(mockDoc, roller.DEFAULT_WISHLIST_CONFIG).phase, "panel");
+
+      // Case A: Hugunn Settings modal (.mwi-px-modal-bg.open)
+      const hugunnSettings = createEl("div", "mwi-px-modal-bg open");
+      mockDoc.body.appendChild(hugunnSettings);
+      assert.equal(roller.resolveTalismanRollerState(mockDoc, roller.DEFAULT_WISHLIST_CONFIG).phase, "idle");
+      const ev1 = makeKeyEvent({ code: "Space", key: " " });
+      mockDoc.dispatchEvent(ev1);
+      assert.equal(ev1.defaultPrevented, false);
+      assert.equal(nativeOpenCraftBtn.clickCount, 0);
+      hugunnSettings.remove();
+
+      // Case B: Unrelated MUI modal (.MuiModal-root)
+      const muiModal = createEl("div", "MuiModal-root");
+      mockDoc.body.appendChild(muiModal);
+      assert.equal(roller.resolveTalismanRollerState(mockDoc, roller.DEFAULT_WISHLIST_CONFIG).phase, "idle");
+      const ev2 = makeKeyEvent({ code: "Space", key: " " });
+      mockDoc.dispatchEvent(ev2);
+      assert.equal(ev2.defaultPrevented, false);
+      assert.equal(nativeOpenCraftBtn.clickCount, 0);
+      muiModal.remove();
+
+      // Case C: Unrelated game modal ([class*="Modal_modal"])
+      const gameModal = createEl("div", "Modal_modal__xyz");
+      mockDoc.body.appendChild(gameModal);
+      assert.equal(roller.resolveTalismanRollerState(mockDoc, roller.DEFAULT_WISHLIST_CONFIG).phase, "idle");
+      const ev3 = makeKeyEvent({ code: "Space", key: " " });
+      mockDoc.dispatchEvent(ev3);
+      assert.equal(ev3.defaultPrevented, false);
+      assert.equal(nativeOpenCraftBtn.clickCount, 0);
+      gameModal.remove();
+
+      // IME composing guard
+      const imeEv = makeKeyEvent({ code: "Space", key: " ", isComposing: true });
+      mockDoc.dispatchEvent(imeEv);
+      assert.equal(imeEv.defaultPrevented, false);
+      assert.equal(nativeOpenCraftBtn.clickCount, 0);
+    } finally {
+      dispose();
+      globalThis.document = prevDoc;
+      globalThis.window = prevWin;
+    }
+  });
+
+  it("triggers fail-safe brake on partial modifier parse failure and prefers last visible close button", () => {
+    const { mockDoc, createEl } = createMockDom();
+    const prevDoc = globalThis.document;
+    const prevWin = globalThis.window;
+    globalThis.document = mockDoc;
+    globalThis.window = mockDoc;
+
+    const mod = roller.createTalismanRollerModule();
+    const dispose = mod.init({
+      gameData: { getClientData: () => null },
+      i18n: { t: (zh) => zh, isZh: () => true, getLang: () => "zh", getName: () => "" },
+      storage: { get: (_k, fb) => fb, set: () => {}, del: () => {} },
+      addStyle: () => () => {},
+    });
+
+    try {
+      // Stacked modals: background modal close button + foreground detail modal close button
+      const bgCloseBtn = createEl("button", "Modal_closeButton__bg");
+      mockDoc.body.appendChild(bgCloseBtn);
+
+      const detailModal = createEl("div", "TalismanModal_talismanModal__partial");
+      const row1 = createEl("div", "TalismanModal_modifierRow__r1");
+      const lbl1 = createEl("span", "TalismanModal_modifierLabel__l1");
+      lbl1.textContent = "护甲 [G1]";
+      row1.appendChild(lbl1);
+
+      const row2 = createEl("div", "TalismanModal_modifierRow__r2");
+      const lbl2 = createEl("span", "TalismanModal_modifierLabel__l2");
+      lbl2.textContent = "未知新词条格式无品阶";
+      row2.appendChild(lbl2);
+
+      const destroyBtn = createEl("button", "Button_button__w1 Button_warning__w2");
+      detailModal.append(row1, row2, destroyBtn);
+      mockDoc.body.appendChild(detailModal);
+
+      const topCloseBtn = createEl("button", "Modal_closeButton__top");
+      mockDoc.body.appendChild(topCloseBtn);
+
+      const parsed = roller.parseDetailModalModifiersDetailed(detailModal);
+      assert.equal(parsed.nonEmptyRowCount, 2);
+      assert.equal(parsed.parsedCount, 1);
+      assert.equal(parsed.hasUnparsedRows, true);
+
+      const state = roller.resolveTalismanRollerState(mockDoc, roller.DEFAULT_WISHLIST_CONFIG);
+      assert.equal(state.phase, "detail_unparsed");
+      assert.equal(state.closeBtn, topCloseBtn, "Should prefer the last visible Modal_closeButton");
+
+      mod.onDom(mockDoc);
+
+      // Space MUST be hard-braked (consumed, NEVER destroys)
+      const spaceEv = makeKeyEvent({ code: "Space", key: " " });
+      mockDoc.dispatchEvent(spaceEv);
+      assert.equal(spaceEv.defaultPrevented, true);
+      assert.equal(destroyBtn.clickCount, 0, "Space must NEVER destroy when any modifier row fails to parse");
+
+      // K closes via the topmost close button
+      const keepEv = makeKeyEvent({ code: "KeyK", key: "k" });
+      mockDoc.dispatchEvent(keepEv);
+      assert.equal(keepEv.defaultPrevented, true);
+      assert.equal(topCloseBtn.clickCount, 1);
+      assert.equal(bgCloseBtn.clickCount, 0);
+    } finally {
+      dispose();
+      globalThis.document = prevDoc;
+      globalThis.window = prevWin;
+    }
+  });
+
+  it("enforces per-modal double-craft guard in triggerConfirmCraft and cancels pending craft on triggerOpenTypePicker", async () => {
+    const { mockDoc, createEl } = createMockDom();
+    const prevDoc = globalThis.document;
+    const prevWin = globalThis.window;
+    globalThis.document = mockDoc;
+    globalThis.window = mockDoc;
+
+    const mod = roller.createTalismanRollerModule();
+    const dispose = mod.init({
+      gameData: { getClientData: () => null },
+      i18n: { t: (zh) => zh, isZh: () => true, getLang: () => "zh", getName: () => "" },
+      storage: { get: (_k, fb) => fb, set: () => {}, del: () => {} },
+      addStyle: () => () => {},
+    });
+
+    try {
+      const panel = createEl("div", "TalismansPanel_talismansPanel__p2");
+      const bagHeader = createEl("div", "TalismansPanel_bagHeader__h2");
+      const nativeOpenCraftBtn = createEl("button", "Button_button__o2");
+      bagHeader.appendChild(nativeOpenCraftBtn);
+      panel.appendChild(bagHeader);
+      mockDoc.body.appendChild(panel);
+
+      // Mount Craft Modal directly and test per-modal double-craft guard across >300ms RTT
+      const createModal = createEl("div", "TalismansPanel_createModal__c1");
+      const footer = createEl("div", "TalismansPanel_createFooter__f1");
+      const confirmBtn = createEl("button", "Button_button__s1 Button_success__s2");
+      footer.appendChild(confirmBtn);
+      createModal.appendChild(footer);
+      mockDoc.body.appendChild(createModal);
+      mod.onDom(mockDoc);
+
+      const ev1 = makeKeyEvent({ code: "Space", key: " " });
+      mockDoc.dispatchEvent(ev1);
+      assert.equal(confirmBtn.clickCount, 1);
+
+      // Wait > 300ms (simulating high RTT where modal hasn't closed yet) and press Space again
+      await new Promise((r) => setTimeout(r, 340));
+      const ev2 = makeKeyEvent({ code: "Space", key: " " });
+      mockDoc.dispatchEvent(ev2);
+      assert.equal(confirmBtn.clickCount, 1, "Same Craft Modal must never be double-crafted");
+
+      // Remove modal and syncDom -> guard resets for next Craft Modal
+      createModal.remove();
+      mod.onDom(mockDoc);
+
+      // Test triggerOpenTypePicker cancels pending craft from Space on panel
+      let delayedConfirmBtn = null;
+      nativeOpenCraftBtn.addEventListener("click", () => {
+        if (nativeOpenCraftBtn.clickCount === 2) {
+          // Second click came from Type Picker -> mount Craft Modal
+          const m2 = createEl("div", "TalismansPanel_createModal__c2");
+          const f2 = createEl("div", "TalismansPanel_createFooter__f2");
+          delayedConfirmBtn = createEl("button", "Button_button__s3 Button_success__s4");
+          f2.appendChild(delayedConfirmBtn);
+          m2.appendChild(f2);
+          mockDoc.body.appendChild(m2);
+        }
+      });
+
+      // Press Space on panel -> schedules pollConfirm (20ms)
+      const panelSpace = makeKeyEvent({ code: "Space", key: " " });
+      mockDoc.dispatchEvent(panelSpace);
+      assert.equal(nativeOpenCraftBtn.clickCount, 1);
+
+      // Immediately click "选类型" (Type Picker) button before pollConfirm fires
+      const barButtons = mockDoc.querySelectorAll(".mwi-lite-talisman-bar button");
+      const typeBtn = barButtons[1];
+      assert.ok(typeBtn, "Expected Type Picker button in panel bar");
+      typeBtn.click();
+      assert.equal(nativeOpenCraftBtn.clickCount, 2);
+
+      // Wait past pollConfirm interval -> pending craft must have been cancelled!
+      await new Promise((r) => setTimeout(r, 60));
+      assert.ok(delayedConfirmBtn, "Type picker should have opened Craft Modal");
+      assert.equal(delayedConfirmBtn.clickCount, 0, "triggerOpenTypePicker must cancel pending auto-confirm craft");
+    } finally {
+      dispose();
+      globalThis.document = prevDoc;
+      globalThis.window = prevWin;
+    }
+  });
+
+  it("enforces UTF-8 byte cap (< 2 KB) for multi-byte CJK wishlist rules", () => {
+    const cjkRules = Array.from({ length: 40 }, (_, i) => ({
+      keyword: `超级无敌长中文词条名称测试规则编号${i}一二三四五六七八九十`,
+      minGrade: 3,
+    }));
+    const normalized = roller.normalizeWishlistConfig({ globalMinGrade: 4, rules: cjkRules });
+    const byteLen = roller.getUtf8ByteLength(JSON.stringify(normalized));
+    assert.ok(byteLen <= roller.MAX_WISHLIST_STORAGE_BYTES, `Expected UTF-8 bytes (${byteLen}) <= ${roller.MAX_WISHLIST_STORAGE_BYTES}`);
+    assert.ok(normalized.rules.length < cjkRules.length, "Expected CJK rules to be trimmed by UTF-8 byte cap");
   });
 });
