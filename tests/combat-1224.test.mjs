@@ -15,6 +15,7 @@ import {
   evaluateSkillingBuffMetrics,
   extractEquipmentChallengeSuccess,
   extractEquipmentDoubleProgress,
+  normalizeSimulatorBridgeBaseUrl,
   resolveCombatSimUrls,
   resolveLoadoutSlottedTalismans,
 } from "../src/features/combat/labyrinth-engine.js";
@@ -495,6 +496,48 @@ describe("MWI 2026/12/24 Wave 3 — Combat Simulator Belt & dist/ Channel Routin
       assert.ok(res.workerUrl.startsWith(`${expectedBase}src_worker_js.bundle.js`));
       assert.equal(res.baseUrl.includes("/Test/"), false);
     }
+  });
+
+  it("auto-migrates retired shykai /Test/ and bare /MWICombatSimulatorTest/ bridge URLs to /dist/ while preserving valid & custom URLs", () => {
+    const expectedDist = "https://shykai.github.io/MWICombatSimulatorTest/dist/";
+    const retiredUrls = [
+      "https://shykai.github.io/MWICombatSimulatorTest/Test/",
+      "https://shykai.github.io/MWICombatSimulatorTest/Test",
+      "https://shykai.github.io/MWICombatSimulatorTest/test/index.html",
+      "https://shykai.github.io/MWICombatSimulatorTest/Test/index.html",
+      "http://shykai.github.io/MWICombatSimulatorTest/Test/",
+      "https://shykai.github.io/MWICombatSimulatorTest/",
+      "https://shykai.github.io/MWICombatSimulatorTest",
+      "https://shykai.github.io/MWICombatSimulatorTest/index.html",
+      "  https://SHYKAI.GITHUB.IO/MWICombatSimulatorTest/Test/  ",
+    ];
+    for (const url of retiredUrls) {
+      assert.equal(normalizeSimulatorBridgeBaseUrl(url), expectedDist, `expected migration for ${url}`);
+    }
+
+    // Empty / invalid / non-http(s) inputs fall back to dist/
+    assert.equal(normalizeSimulatorBridgeBaseUrl(""), expectedDist);
+    assert.equal(normalizeSimulatorBridgeBaseUrl("   "), expectedDist);
+    assert.equal(normalizeSimulatorBridgeBaseUrl(null), expectedDist);
+    assert.equal(normalizeSimulatorBridgeBaseUrl(undefined), expectedDist);
+    assert.equal(normalizeSimulatorBridgeBaseUrl("not a valid url"), expectedDist);
+    assert.equal(normalizeSimulatorBridgeBaseUrl("javascript:alert(1)"), expectedDist);
+    assert.equal(normalizeSimulatorBridgeBaseUrl("ftp://shykai.github.io/MWICombatSimulatorTest/dist/"), expectedDist);
+
+    // Valid /dist/ and custom third-party URLs are preserved intact
+    assert.equal(normalizeSimulatorBridgeBaseUrl(expectedDist), expectedDist);
+    assert.equal(
+      normalizeSimulatorBridgeBaseUrl("https://shykai.github.io/MWICombatSimulatorTest/dist/index.html"),
+      "https://shykai.github.io/MWICombatSimulatorTest/dist/index.html"
+    );
+    assert.equal(
+      normalizeSimulatorBridgeBaseUrl("https://example.com/sim/"),
+      "https://example.com/sim/"
+    );
+    assert.equal(
+      normalizeSimulatorBridgeBaseUrl("https://example.com/MWICombatSimulatorTest/Test/"),
+      "https://example.com/MWICombatSimulatorTest/Test/"
+    );
   });
 });
 

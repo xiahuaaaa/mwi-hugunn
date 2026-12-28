@@ -2,7 +2,7 @@
 // @name         MWI · Hugunn
 // @name:zh-CN   MWI · Hugunn
 // @namespace    https://milkywayidle.com/mwi-hugunn
-// @version      1.12.5
+// @version      1.12.6
 // @description  Tired of reinstalling a pile of laggy, mismatched scripts on every device? Fast! Lightweight! One script is all you need—come fight me if it's not! 15-in-1 MWI suite, zero deps & 100% read-only.
 // @description:zh-CN 受够了换设备就重装一堆卡顿又杂乱的脚本？快速！轻量！一个就够！不好用你来打我！15合1 MWI 聚合插件（市场/规划/迷宫/战斗），零依赖纯只读。
 // @author       adudu
@@ -2751,7 +2751,7 @@
   }
 
   // src/core/version.ts
-  var HUGUNN_VERSION = true ? "1.12.5" : "dev";
+  var HUGUNN_VERSION = true ? "1.12.6" : "dev";
 
   // src/core/settings-ui.ts
   var SETTINGS_BTN_ID = "mwi-lite-settings-btn";
@@ -5931,6 +5931,23 @@
   var COMBAT_SIM_CHUNK_CACHE_BUST = "20261224-1.8.3";
   var COMBAT_MODEL_SIGNATURE = "official-simulator-core-v3-1224";
   var SIMULATOR_BASE_URL_DIST = "https://shykai.github.io/MWICombatSimulatorTest/dist/";
+  var RETIRED_SIMULATOR_PATH_RE = /^\/mwicombatsimulatortest(?:\/(?:test(?:\/(?:index\.html)?)?|index\.html)?)?\/?$/i;
+  function normalizeSimulatorBridgeBaseUrl(rawUrl, fallbackBaseUrl = SIMULATOR_BASE_URL_DIST) {
+    const fallback = String(fallbackBaseUrl || SIMULATOR_BASE_URL_DIST).trim() || SIMULATOR_BASE_URL_DIST;
+    const trimmed = String(rawUrl ?? "").trim();
+    if (!trimmed) return fallback;
+    let parsed;
+    try {
+      parsed = new URL(trimmed);
+    } catch {
+      return fallback;
+    }
+    if (!/^https?:$/i.test(parsed.protocol)) return fallback;
+    if (parsed.hostname.toLowerCase() === "shykai.github.io" && RETIRED_SIMULATOR_PATH_RE.test(parsed.pathname)) {
+      return SIMULATOR_BASE_URL_DIST;
+    }
+    return parsed.toString();
+  }
   function resolveCombatSimUrls(_initClientData = null, _hostname = null) {
     const channel = "dist";
     const baseUrl = SIMULATOR_BASE_URL_DIST;
@@ -7209,16 +7226,22 @@
       }
       persistRoomLogStorage();
     }
-    function buildSimulatorBridgeLaunchUrl(payload) {
-      let baseUrl = resolveCombatSimUrls(getInitClientData()).baseUrl;
+    function migrateStoredSimulatorBridgeUrl(fallbackBaseUrl) {
+      const fallback = fallbackBaseUrl || resolveCombatSimUrls(getInitClientData()).baseUrl;
       try {
         const raw = String(localStorage.getItem(SIMULATOR_BRIDGE_URL_STORAGE_KEY) || "").trim();
-        if (raw) {
-          const parsed = new URL(raw, window.location.href);
-          if (/^https?:$/i.test(parsed.protocol)) baseUrl = parsed.toString();
+        if (!raw) return fallback;
+        const normalized = normalizeSimulatorBridgeBaseUrl(raw, fallback);
+        if (normalized !== raw && (normalized === SIMULATOR_BASE_URL_DIST || normalized === fallback)) {
+          localStorage.removeItem(SIMULATOR_BRIDGE_URL_STORAGE_KEY);
         }
+        return normalized;
       } catch (_e) {
+        return fallback;
       }
+    }
+    function buildSimulatorBridgeLaunchUrl(payload) {
+      const baseUrl = migrateStoredSimulatorBridgeUrl(resolveCombatSimUrls(getInitClientData()).baseUrl);
       const url = new URL(baseUrl, window.location.href);
       url.hash = `mwiLabBridge=${encodeURIComponent(JSON.stringify(payload || {}))}`;
       return url.toString();
@@ -10650,6 +10673,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
       start() {
         if (started) return;
         started = true;
+        migrateStoredSimulatorBridgeUrl();
         initializeRoomLogState();
         ensureStyle();
         refreshControlPanelPlacement();

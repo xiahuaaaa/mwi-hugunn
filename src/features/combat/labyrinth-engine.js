@@ -10,6 +10,27 @@ export const SIMULATOR_SUPPORTED_EQUIPMENT_TYPES = new Set([
 export const COMBAT_SIM_CHUNK_CACHE_BUST = "20261224-1.8.3";
 export const COMBAT_MODEL_SIGNATURE = "official-simulator-core-v3-1224";
 const SIMULATOR_BASE_URL_DIST = "https://shykai.github.io/MWICombatSimulatorTest/dist/";
+const RETIRED_SIMULATOR_PATH_RE = /^\/mwicombatsimulatortest(?:\/(?:test(?:\/(?:index\.html)?)?|index\.html)?)?\/?$/i;
+
+export function normalizeSimulatorBridgeBaseUrl(rawUrl, fallbackBaseUrl = SIMULATOR_BASE_URL_DIST) {
+  const fallback = String(fallbackBaseUrl || SIMULATOR_BASE_URL_DIST).trim() || SIMULATOR_BASE_URL_DIST;
+  const trimmed = String(rawUrl ?? "").trim();
+  if (!trimmed) return fallback;
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return fallback;
+  }
+  if (!/^https?:$/i.test(parsed.protocol)) return fallback;
+  if (
+    parsed.hostname.toLowerCase() === "shykai.github.io" &&
+    RETIRED_SIMULATOR_PATH_RE.test(parsed.pathname)
+  ) {
+    return SIMULATOR_BASE_URL_DIST;
+  }
+  return parsed.toString();
+}
 
 export function resolveCombatSimUrls(_initClientData = null, _hostname = null) {
   const channel = "dist";
@@ -1404,15 +1425,23 @@ export function createLabyrinthEngine(adapters) {
   }
 
   // Simulator bridge URL & numeric settings
-  function buildSimulatorBridgeLaunchUrl(payload) {
-    let baseUrl = resolveCombatSimUrls(getInitClientData()).baseUrl;
+  function migrateStoredSimulatorBridgeUrl(fallbackBaseUrl) {
+    const fallback = fallbackBaseUrl || resolveCombatSimUrls(getInitClientData()).baseUrl;
     try {
       const raw = String(localStorage.getItem(SIMULATOR_BRIDGE_URL_STORAGE_KEY) || "").trim();
-      if (raw) {
-        const parsed = new URL(raw, window.location.href);
-        if (/^https?:$/i.test(parsed.protocol)) baseUrl = parsed.toString();
+      if (!raw) return fallback;
+      const normalized = normalizeSimulatorBridgeBaseUrl(raw, fallback);
+      if (normalized !== raw && (normalized === SIMULATOR_BASE_URL_DIST || normalized === fallback)) {
+        localStorage.removeItem(SIMULATOR_BRIDGE_URL_STORAGE_KEY);
       }
-    } catch (_e) {}
+      return normalized;
+    } catch (_e) {
+      return fallback;
+    }
+  }
+
+  function buildSimulatorBridgeLaunchUrl(payload) {
+    const baseUrl = migrateStoredSimulatorBridgeUrl(resolveCombatSimUrls(getInitClientData()).baseUrl);
     const url = new URL(baseUrl, window.location.href);
     url.hash = `mwiLabBridge=${encodeURIComponent(JSON.stringify(payload || {}))}`;
     return url.toString();
@@ -5057,6 +5086,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
     start() {
       if (started) return;
       started = true;
+      migrateStoredSimulatorBridgeUrl();
       initializeRoomLogState();
       ensureStyle();
       refreshControlPanelPlacement();
