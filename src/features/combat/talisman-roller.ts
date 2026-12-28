@@ -32,8 +32,13 @@ export const SELECTORS = {
 
 const PANEL_BAR_CLASS = "mwi-lite-talisman-bar";
 const MODAL_BANNER_CLASS = "mwi-lite-talisman-banner";
+const FOCUS_TARGET_CLASS = "mwi-lite-tr-focus-target";
+const KEEP_BTN_CLASS = "mwi-lite-tr-keep-btn";
 const WISHLIST_MODAL_ID = "mwi-lite-talisman-wishlist-modal";
 const STYLE_ID = "combat-talisman-roller";
+
+const PICKER_OR_DROPDOWN_SELECTOR =
+  '[class*="TalismansPanel_createType"], [role="combobox"], [role="listbox"], [role="option"], [class*="Dropdown_"]';
 
 export interface ParsedTalismanModifier {
   rawLabel: string;
@@ -355,6 +360,62 @@ export function isEditableElement(el: Element | null | undefined): boolean {
   return false;
 }
 
+export function isPickerOrDropdownElement(el: Element | null | undefined): boolean {
+  if (!el || typeof el.closest !== "function") return false;
+  return Boolean(el.closest(PICKER_OR_DROPDOWN_SELECTOR));
+}
+
+function addClassCompat(el: Element | null | undefined, cls: string): void {
+  if (!el) return;
+  if (el.classList && typeof el.classList.add === "function") {
+    el.classList.add(cls);
+    return;
+  }
+  const h = el as HTMLElement;
+  const cur = typeof h.className === "string" ? h.className : "";
+  const parts = cur.split(/\s+/).filter(Boolean);
+  if (!parts.includes(cls)) {
+    parts.push(cls);
+    h.className = parts.join(" ");
+  }
+}
+
+function removeClassCompat(el: Element | null | undefined, cls: string): void {
+  if (!el) return;
+  if (el.classList && typeof el.classList.remove === "function") {
+    el.classList.remove(cls);
+    return;
+  }
+  const h = el as HTMLElement;
+  const cur = typeof h.className === "string" ? h.className : "";
+  const parts = cur.split(/\s+/).filter((p) => p && p !== cls);
+  h.className = parts.join(" ");
+}
+
+function safeFocus(el: HTMLElement | null | undefined): boolean {
+  if (!el || typeof el.focus !== "function") return false;
+  try {
+    el.focus({ preventScroll: true });
+    return true;
+  } catch {
+    try {
+      el.focus();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}
+
+function safeBlur(el: HTMLElement | null | undefined): void {
+  if (!el || typeof el.blur !== "function") return;
+  try {
+    el.blur();
+  } catch {
+    // ignore
+  }
+}
+
 export function isNativeButtonDisabled(btn: Element | null | undefined): boolean {
   if (!btn) return true;
   const b = btn as HTMLButtonElement;
@@ -574,22 +635,70 @@ export function createTalismanRollerModule(): FeatureModule {
   let unregStyle: (() => void) | null = null;
   let config: TalismanWishlistConfig = cloneWishlistConfig(DEFAULT_WISHLIST_CONFIG);
   let wishlistOpen = false;
-  let pendingCraftTimer: ReturnType<typeof setTimeout> | null = null;
+  let pendingFocusHandle: number | ReturnType<typeof setTimeout> | null = null;
+  let pendingFocusIsRaf = false;
   let actionLockUntil = 0;
   let craftedCreateEl: WeakRef<HTMLElement> | null = null;
   let lastCraftedEl: HTMLElement | null = null;
   let destroyedDetailEl: WeakRef<HTMLElement> | null = null;
   let lastDestroyedEl: HTMLElement | null = null;
+  let lastTrackedModalRef: WeakRef<HTMLElement> | null = null;
+  let lastTrackedModalEl: HTMLElement | null = null;
+  let highlightedBtnRef: WeakRef<HTMLButtonElement> | null = null;
+  let highlightedBtnEl: HTMLButtonElement | null = null;
   let mountedPanelBar = false;
   let mountedModalBanner = false;
   let activeKeydownTarget: EventTarget | null = null;
 
   const nowMs = () => (typeof performance !== "undefined" ? performance.now() : Date.now());
 
-  const clearPendingCraft = () => {
-    if (pendingCraftTimer !== null) {
-      clearTimeout(pendingCraftTimer);
-      pendingCraftTimer = null;
+  const cancelPendingFocusCheck = () => {
+    if (pendingFocusHandle === null) return;
+    if (pendingFocusIsRaf && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(pendingFocusHandle as number);
+    } else {
+      clearTimeout(pendingFocusHandle as ReturnType<typeof setTimeout>);
+    }
+    pendingFocusHandle = null;
+    pendingFocusIsRaf = false;
+  };
+
+  const getHighlightedBtn = (): HTMLButtonElement | null =>
+    highlightedBtnRef ? (highlightedBtnRef.deref() ?? null) : highlightedBtnEl;
+
+  const setFocusHighlight = (btn: HTMLButtonElement | null) => {
+    const prev = getHighlightedBtn();
+    if (prev && prev !== btn) {
+      removeClassCompat(prev, FOCUS_TARGET_CLASS);
+    }
+    if (btn) {
+      addClassCompat(btn, FOCUS_TARGET_CLASS);
+      if (typeof WeakRef === "function") {
+        highlightedBtnRef = new WeakRef(btn);
+        highlightedBtnEl = null;
+      } else {
+        highlightedBtnEl = btn;
+      }
+    } else {
+      highlightedBtnRef = null;
+      highlightedBtnEl = null;
+    }
+  };
+
+  const getLastTrackedModal = (): HTMLElement | null =>
+    lastTrackedModalRef ? (lastTrackedModalRef.deref() ?? null) : lastTrackedModalEl;
+
+  const setLastTrackedModal = (el: HTMLElement | null) => {
+    if (!el) {
+      lastTrackedModalRef = null;
+      lastTrackedModalEl = null;
+      return;
+    }
+    if (typeof WeakRef === "function") {
+      lastTrackedModalRef = new WeakRef(el);
+      lastTrackedModalEl = null;
+    } else {
+      lastTrackedModalEl = el;
     }
   };
 
@@ -606,10 +715,38 @@ export function createTalismanRollerModule(): FeatureModule {
     }
   };
 
-  const isActionLocked = () => pendingCraftTimer !== null || nowMs() < actionLockUntil;
+  const hasDestroyedModal = (el: HTMLElement): boolean => {
+    const prev = destroyedDetailEl ? destroyedDetailEl.deref() : lastDestroyedEl;
+    return Boolean(prev && prev === el);
+  };
+
+  const markDestroyedModal = (el: HTMLElement) => {
+    if (typeof WeakRef === "function") {
+      destroyedDetailEl = new WeakRef(el);
+    } else {
+      lastDestroyedEl = el;
+    }
+  };
+
+  const isActionLocked = () => nowMs() < actionLockUntil;
 
   const lockAction = (ms = 260) => {
     actionLockUntil = nowMs() + ms;
+  };
+
+  const isInWishlistOrHugunnModal = (el: Element | null | undefined): boolean => {
+    if (!el || typeof el.closest !== "function") return false;
+    return Boolean(el.closest(`#${WISHLIST_MODAL_ID}, ${SELECTORS.hugunnModalOpen}`));
+  };
+
+  const isInModalBanner = (el: Element | null | undefined): boolean => {
+    if (!el || typeof el.closest !== "function") return false;
+    return Boolean(el.closest(`.${MODAL_BANNER_CLASS}`));
+  };
+
+  const isInMwiLite = (el: Element | null | undefined): boolean => {
+    if (!el || typeof el.closest !== "function") return false;
+    return Boolean(el.closest("[data-mwi-lite]"));
   };
 
   const saveConfig = (next: TalismanWishlistConfig) => {
@@ -620,70 +757,137 @@ export function createTalismanRollerModule(): FeatureModule {
     }
   };
 
-  const triggerCraftFromPanel = (doc: Document, state: TalismanRollerState): boolean => {
-    if (isActionLocked()) return false;
-    if (!state.openCraftBtn || isNativeButtonDisabled(state.openCraftBtn)) return false;
-
-    // Pure client-side UI click (0 server actions) to open the Craft Modal
-    state.openCraftBtn.click();
-
-    // Wait briefly for Craft Modal to mount, then click Confirm Craft ONCE (1 server action total)
-    let attempts = 0;
-    const maxAttempts = 16;
-    const pollConfirm = () => {
-      pendingCraftTimer = null;
-      if (!ctx || wishlistOpen) return;
-      const modal = findVisibleElement(doc, SELECTORS.createModal);
-      if (modal) {
-        const confirmBtn = findVisibleElement(modal, SELECTORS.createConfirmBtn) as HTMLButtonElement | null;
-        if (confirmBtn) {
-          if (isNativeButtonDisabled(confirmBtn)) return;
-          if (hasCraftedModal(modal)) return;
-          lockAction(300);
-          markCraftedModal(modal);
-          confirmBtn.click();
-          return;
-        }
-      }
-      attempts += 1;
-      if (attempts < maxAttempts) {
-        pendingCraftTimer = setTimeout(pollConfirm, 20);
-      }
-    };
-    pendingCraftTimer = setTimeout(pollConfirm, 20);
-    return true;
-  };
-
-  const triggerConfirmCraft = (state: TalismanRollerState): boolean => {
-    if (isActionLocked()) return false;
-    if (!state.createModalEl || !state.confirmCraftBtn || isNativeButtonDisabled(state.confirmCraftBtn)) {
+  const focusNativeTarget = (btn: HTMLButtonElement | null): boolean => {
+    if (!btn || isNativeButtonDisabled(btn)) {
+      setFocusHighlight(null);
       return false;
     }
-    if (hasCraftedModal(state.createModalEl)) return false;
-    lockAction(300);
-    markCraftedModal(state.createModalEl);
-    state.confirmCraftBtn.click();
+    setFocusHighlight(btn);
+    safeFocus(btn);
     return true;
   };
 
-  const triggerDestroy = (state: TalismanRollerState): boolean => {
-    // Hard brake: NEVER destroy on wishlist match or while loading
-    if (state.phase !== "detail_junk") return false;
-    if (isActionLocked()) return false;
-    if (!state.detailModalEl || !state.destroyBtn || isNativeButtonDisabled(state.destroyBtn)) return false;
-
-    // Prevent double-clicking Destroy on the exact same modal element while server responds
-    const prevDestroyed = destroyedDetailEl ? destroyedDetailEl.deref() : lastDestroyedEl;
-    if (prevDestroyed && prevDestroyed === state.detailModalEl) return false;
-
-    lockAction(350);
-    if (typeof WeakRef === "function") {
-      destroyedDetailEl = new WeakRef(state.detailModalEl);
-    } else {
-      lastDestroyedEl = state.detailModalEl;
+  const syncFocusTarget = (doc: Document, state: TalismanRollerState) => {
+    if (!ctx) return;
+    if (wishlistOpen || findVisibleElement(doc, SELECTORS.hugunnModalOpen)) {
+      setFocusHighlight(null);
+      return;
     }
-    state.destroyBtn.click();
-    return true;
+
+    const activeEl = doc.activeElement as Element | null;
+
+    if (
+      state.phase === "detail_match" ||
+      state.phase === "detail_unparsed" ||
+      state.phase === "detail_loading"
+    ) {
+      // CRITICAL HARD BRAKE: never allow focus to remain on Destroy button
+      setFocusHighlight(null);
+      if (state.destroyBtn) {
+        removeClassCompat(state.destroyBtn, FOCUS_TARGET_CLASS);
+        if (activeEl === state.destroyBtn) {
+          safeBlur(state.destroyBtn);
+        }
+      }
+      if (!isEditableElement(activeEl) && !isInWishlistOrHugunnModal(activeEl)) {
+        const keepBtn = state.detailModalEl?.querySelector(`.${KEEP_BTN_CLASS}`) as HTMLButtonElement | null;
+        const safeTarget =
+          keepBtn && !isNativeButtonDisabled(keepBtn)
+            ? keepBtn
+            : state.closeBtn && !isNativeButtonDisabled(state.closeBtn)
+              ? state.closeBtn
+              : null;
+        if (safeTarget && doc.activeElement !== safeTarget) {
+          safeFocus(safeTarget);
+        }
+      }
+      return;
+    }
+
+    if (state.phase === "detail_junk") {
+      if (
+        !state.detailModalEl ||
+        !state.destroyBtn ||
+        isNativeButtonDisabled(state.destroyBtn) ||
+        hasDestroyedModal(state.detailModalEl)
+      ) {
+        setFocusHighlight(null);
+        return;
+      }
+      setFocusHighlight(state.destroyBtn);
+      if (
+        isEditableElement(activeEl) ||
+        isInWishlistOrHugunnModal(activeEl) ||
+        isInModalBanner(activeEl) ||
+        isPickerOrDropdownElement(activeEl)
+      ) {
+        return;
+      }
+      if (activeEl !== state.destroyBtn) {
+        safeFocus(state.destroyBtn);
+      }
+      return;
+    }
+
+    if (state.phase === "create_modal") {
+      if (
+        !state.createModalEl ||
+        !state.confirmCraftBtn ||
+        isNativeButtonDisabled(state.confirmCraftBtn) ||
+        hasCraftedModal(state.createModalEl)
+      ) {
+        setFocusHighlight(null);
+        return;
+      }
+      setFocusHighlight(state.confirmCraftBtn);
+      if (
+        isEditableElement(activeEl) ||
+        isInWishlistOrHugunnModal(activeEl) ||
+        isInModalBanner(activeEl) ||
+        isPickerOrDropdownElement(activeEl)
+      ) {
+        return;
+      }
+      if (activeEl !== state.confirmCraftBtn) {
+        safeFocus(state.confirmCraftBtn);
+      }
+      return;
+    }
+
+    if (state.phase === "panel") {
+      if (!state.openCraftBtn || isNativeButtonDisabled(state.openCraftBtn)) {
+        setFocusHighlight(null);
+        return;
+      }
+      setFocusHighlight(state.openCraftBtn);
+      if (isEditableElement(activeEl) || isInMwiLite(activeEl)) {
+        return;
+      }
+      if (activeEl !== state.openCraftBtn) {
+        safeFocus(state.openCraftBtn);
+      }
+      return;
+    }
+
+    setFocusHighlight(null);
+  };
+
+  const schedulePostMountFocusCheck = (doc: Document) => {
+    cancelPendingFocusCheck();
+    const run = () => {
+      pendingFocusHandle = null;
+      pendingFocusIsRaf = false;
+      if (!ctx || wishlistOpen) return;
+      const nextState = resolveTalismanRollerState(doc, config);
+      syncFocusTarget(doc, nextState);
+    };
+    if (typeof requestAnimationFrame === "function") {
+      pendingFocusIsRaf = true;
+      pendingFocusHandle = requestAnimationFrame(run);
+    } else {
+      pendingFocusIsRaf = false;
+      pendingFocusHandle = setTimeout(run, 0);
+    }
   };
 
   const triggerKeepClose = (state: TalismanRollerState): boolean => {
@@ -701,40 +905,110 @@ export function createTalismanRollerModule(): FeatureModule {
     return true;
   };
 
-  const triggerOpenTypePicker = (state: TalismanRollerState): boolean => {
-    clearPendingCraft();
+  const triggerOpenCraftModal = (state: TalismanRollerState): boolean => {
     if (!state.openCraftBtn || isNativeButtonDisabled(state.openCraftBtn)) return false;
-    // Pure client-side UI open (0 server actions) so user can pick talisman type in modal
+    // Pure client-side UI open (0 server actions); once Craft Modal mounts, syncDom focuses confirmCraftBtn
     state.openCraftBtn.click();
     return true;
   };
 
-  const handlePrimarySpace = (doc: Document): boolean => {
+  const handlePrimaryActivateKey = (doc: Document, ke: KeyboardEvent, isSpace: boolean): boolean => {
     if (!ctx || wishlistOpen) return false;
     if (findVisibleElement(doc, SELECTORS.hugunnModalOpen)) return false;
     const state = resolveTalismanRollerState(doc, config);
     if (state.phase === "idle") return false;
 
-    if (state.phase === "panel") {
-      triggerCraftFromPanel(doc, state);
-      return true;
-    }
-    if (state.phase === "create_modal") {
-      triggerConfirmCraft(state);
-      return true;
-    }
+    const activeEl = doc.activeElement as Element | null;
+    const targetEl = ke.target as Element | null;
+
     if (
       state.phase === "detail_match" ||
       state.phase === "detail_loading" ||
       state.phase === "detail_unparsed"
     ) {
-      // HARD BRAKE: consume Space so page doesn't scroll and NEVER destroy!
+      // HARD BRAKE: blur Destroy if focused and block BOTH Space & Enter (even on key repeat)
+      if (state.destroyBtn && (activeEl === state.destroyBtn || targetEl === state.destroyBtn)) {
+        safeBlur(state.destroyBtn);
+      }
       return true;
     }
+
+    // Never allow key-repeat to auto-loop native button activation
+    if (ke.repeat) {
+      return true;
+    }
+
+    if (state.phase === "panel") {
+      if (isInMwiLite(activeEl) || isInMwiLite(targetEl)) return false;
+      if (!state.openCraftBtn || isNativeButtonDisabled(state.openCraftBtn)) return false;
+      if (activeEl === state.openCraftBtn) {
+        // Native passthrough: browser dispatches genuine isTrusted: true click to open Craft Modal
+        return false;
+      }
+      // Focus drifted elsewhere (e.g. document.body): focus + open modal (pure client UI)
+      focusNativeTarget(state.openCraftBtn);
+      triggerOpenCraftModal(state);
+      return true;
+    }
+
+    if (state.phase === "create_modal") {
+      if (
+        isPickerOrDropdownElement(activeEl) ||
+        isPickerOrDropdownElement(targetEl) ||
+        isInModalBanner(activeEl) ||
+        isInModalBanner(targetEl)
+      ) {
+        return false;
+      }
+      if (
+        !state.createModalEl ||
+        !state.confirmCraftBtn ||
+        isNativeButtonDisabled(state.confirmCraftBtn) ||
+        isActionLocked() ||
+        hasCraftedModal(state.createModalEl)
+      ) {
+        return true;
+      }
+      if (activeEl === state.confirmCraftBtn) {
+        // Native passthrough: browser dispatches genuine isTrusted: true click to craft 1 talisman
+        lockAction(300);
+        markCraftedModal(state.createModalEl);
+        return false;
+      }
+      // Focus drifted away from confirmCraftBtn: restore focus cleanly so next press fires natively
+      focusNativeTarget(state.confirmCraftBtn);
+      return isSpace || Boolean(targetEl && targetEl !== doc.body && targetEl !== doc.documentElement);
+    }
+
     if (state.phase === "detail_junk") {
-      triggerDestroy(state);
+      if (
+        isPickerOrDropdownElement(activeEl) ||
+        isPickerOrDropdownElement(targetEl) ||
+        isInModalBanner(activeEl) ||
+        isInModalBanner(targetEl)
+      ) {
+        return false;
+      }
+      if (
+        !state.detailModalEl ||
+        !state.destroyBtn ||
+        isNativeButtonDisabled(state.destroyBtn) ||
+        isActionLocked() ||
+        hasDestroyedModal(state.detailModalEl)
+      ) {
+        return true;
+      }
+      if (activeEl === state.destroyBtn) {
+        // Native passthrough: browser dispatches genuine isTrusted: true click to destroy 1 junk talisman
+        lockAction(350);
+        markDestroyedModal(state.detailModalEl);
+        return false;
+      }
+      // Focus drifted away from destroyBtn: restore focus cleanly so next press fires natively
+      focusNativeTarget(state.destroyBtn);
       return true;
     }
+
     return false;
   };
 
@@ -757,7 +1031,6 @@ export function createTalismanRollerModule(): FeatureModule {
   const onKeyDown = (e: Event) => {
     const ke = e as KeyboardEvent;
     if (!ctx || wishlistOpen) return;
-    if (ke.repeat) return;
     if (ke.isComposing) return;
     if (ke.ctrlKey || ke.altKey || ke.metaKey) return;
 
@@ -766,11 +1039,13 @@ export function createTalismanRollerModule(): FeatureModule {
     if (isEditableElement(doc.activeElement) || isEditableElement(ke.target as Element | null)) return;
 
     const isSpace = ke.code === "Space" || ke.key === " ";
-    const isKeep = !isSpace && (ke.key === "k" || ke.key === "K" || ke.code === "KeyK");
-    if (!isSpace && !isKeep) return;
+    const isEnter = !isSpace && (ke.code === "Enter" || ke.key === "Enter");
+    const isKeep = !isSpace && !isEnter && (ke.key === "k" || ke.key === "K" || ke.code === "KeyK");
+    if (!isSpace && !isEnter && !isKeep) return;
+    if (isKeep && ke.repeat) return;
 
-    const handled = isSpace ? handlePrimarySpace(doc) : handleKeepKey(doc);
-    if (handled) {
+    const shouldBlock = isKeep ? handleKeepKey(doc) : handlePrimaryActivateKey(doc, ke, isSpace);
+    if (shouldBlock) {
       ke.preventDefault();
       ke.stopPropagation();
     }
@@ -779,11 +1054,13 @@ export function createTalismanRollerModule(): FeatureModule {
   const closeWishlistModal = (doc: Document) => {
     wishlistOpen = false;
     doc.getElementById(WISHLIST_MODAL_ID)?.remove();
+    syncDom(doc);
   };
 
   const openWishlistModal = (doc: Document) => {
     if (!ctx) return;
-    clearPendingCraft();
+    cancelPendingFocusCheck();
+    setFocusHighlight(null);
     wishlistOpen = true;
     renderWishlistModal(doc);
   };
@@ -1006,11 +1283,15 @@ export function createTalismanRollerModule(): FeatureModule {
       type: "button",
       className: "mwi-px-btn mwi-px-btn-green mwi-lite-tr-primary",
       disabled: craftDisabled,
-      textContent: t("🎲 制作符石 (Space)", "🎲 Craft (Space)"),
+      textContent: t("🎲 制作符石 (Space / Enter)", "🎲 Craft (Space / Enter)"),
       onClick: () => {
         const cur = resolveTalismanRollerState(doc, config);
-        if (cur.phase === "panel") triggerCraftFromPanel(doc, cur);
-        else if (cur.phase === "create_modal") triggerConfirmCraft(cur);
+        if (cur.phase === "panel") {
+          triggerOpenCraftModal(cur);
+          schedulePostMountFocusCheck(doc);
+        } else if (cur.phase === "create_modal") {
+          focusNativeTarget(cur.confirmCraftBtn);
+        }
       },
     });
 
@@ -1018,11 +1299,11 @@ export function createTalismanRollerModule(): FeatureModule {
       type: "button",
       className: "mwi-px-btn",
       disabled: craftDisabled,
-      title: t("仅打开制作弹窗以切换符石类型（不自动制作）", "Open Craft Modal only to pick talisman type"),
+      title: t("打开制作弹窗以切换符石类型", "Open Craft Modal to pick talisman type"),
       textContent: t("选类型", "Type"),
       onClick: () => {
         const cur = resolveTalismanRollerState(doc, config);
-        triggerOpenTypePicker(cur);
+        triggerOpenCraftModal(cur);
       },
     });
 
@@ -1083,10 +1364,10 @@ export function createTalismanRollerModule(): FeatureModule {
         type: "button",
         className: "mwi-px-btn mwi-px-btn-green mwi-lite-tr-primary",
         disabled: confirmDisabled,
-        textContent: t("🎲 确认制作 (Space)", "🎲 Craft Now (Space)"),
+        textContent: t("🎲 确认制作 (Space / Enter)", "🎲 Confirm Craft (Space / Enter)"),
         onClick: () => {
           const cur = resolveTalismanRollerState(doc, config);
-          triggerConfirmCraft(cur);
+          focusNativeTarget(cur.confirmCraftBtn);
         },
       });
       const wlBtn = createEl("button", {
@@ -1103,7 +1384,7 @@ export function createTalismanRollerModule(): FeatureModule {
       banner.className = `${MODAL_BANNER_CLASS} is-match`;
       const keepBtn = createEl("button", {
         type: "button",
-        className: "mwi-px-btn mwi-px-btn-green mwi-lite-tr-primary",
+        className: `mwi-px-btn mwi-px-btn-green mwi-lite-tr-primary ${KEEP_BTN_CLASS}`,
         disabled: closeDisabled,
         textContent: t("★ 命中愿望单！按 K 保留", "★ Wishlist Match! Press K to Keep"),
         onClick: () => {
@@ -1113,7 +1394,7 @@ export function createTalismanRollerModule(): FeatureModule {
       });
       const tag = createEl("span", {
         className: "mwi-lite-tr-match-tag",
-        textContent: matchSummary || t("已锁定 Space 防误删", "Space Locked"),
+        textContent: matchSummary || t("已锁定 Space / Enter 防误删", "Space / Enter Locked"),
       });
       banner.append(keepBtn, tag);
       return;
@@ -1126,14 +1407,14 @@ export function createTalismanRollerModule(): FeatureModule {
           className: "mwi-lite-tr-hint",
           textContent:
             state.phase === "detail_unparsed"
-              ? t("⚠ 部分词条无法识别 · Space 已锁定", "⚠ Unparsed modifier · Space Locked")
-              : t("⏳ 读取符石词条中… (Space 已保护)", "⏳ Reading modifiers… (Space guarded)"),
+              ? t("⚠ 部分词条无法识别 · Space / Enter 已锁定", "⚠ Unparsed modifier · Space / Enter Locked")
+              : t("⏳ 读取符石词条中… (Space / Enter 已保护)", "⏳ Reading modifiers… (Space / Enter guarded)"),
         })
       );
       if (state.phase === "detail_unparsed") {
         const keepBtn = createEl("button", {
           type: "button",
-          className: "mwi-px-btn",
+          className: `mwi-px-btn ${KEEP_BTN_CLASS}`,
           disabled: closeDisabled,
           textContent: t("保留 (K)", "Keep (K)"),
           onClick: () => {
@@ -1152,10 +1433,10 @@ export function createTalismanRollerModule(): FeatureModule {
       type: "button",
       className: "mwi-px-btn mwi-px-btn-red mwi-lite-tr-primary",
       disabled: destroyDisabled,
-      textContent: t("🗑 未命中 · 销毁 (Space)", "🗑 Junk · Destroy (Space)"),
+      textContent: t("🗑 未命中 · 销毁 (Space / Enter)", "🗑 Junk · Destroy (Space / Enter)"),
       onClick: () => {
         const cur = resolveTalismanRollerState(doc, config);
-        triggerDestroy(cur);
+        focusNativeTarget(cur.destroyBtn);
       },
     });
     const keepBtn = createEl("button", {
@@ -1184,6 +1465,17 @@ export function createTalismanRollerModule(): FeatureModule {
     }
     syncPanelBar(doc, state);
     syncModalBanner(doc, state);
+    syncFocusTarget(doc, state);
+
+    const activeModal = state.detailModalEl || state.createModalEl;
+    if (activeModal !== getLastTrackedModal()) {
+      setLastTrackedModal(activeModal);
+      if (activeModal) {
+        schedulePostMountFocusCheck(doc);
+      } else {
+        cancelPendingFocusCheck();
+      }
+    }
   };
 
   return {
@@ -1199,12 +1491,14 @@ export function createTalismanRollerModule(): FeatureModule {
       ctx = context;
       config = normalizeWishlistConfig(ctx.storage.get(TALISMAN_ROLLER_STORAGE_KEY, DEFAULT_WISHLIST_CONFIG));
       wishlistOpen = false;
-      clearPendingCraft();
+      cancelPendingFocusCheck();
       actionLockUntil = 0;
       craftedCreateEl = null;
       lastCraftedEl = null;
       destroyedDetailEl = null;
       lastDestroyedEl = null;
+      setLastTrackedModal(null);
+      setFocusHighlight(null);
       mountedPanelBar = false;
       mountedModalBanner = false;
 
@@ -1245,11 +1539,12 @@ export function createTalismanRollerModule(): FeatureModule {
           align-items: center;
           justify-content: space-between;
           flex: 0 0 auto;
-          width: 100%;
+          width: calc(100% - 30px);
           min-height: 32px;
           height: auto;
           gap: 6px;
           padding: 5px 8px;
+          margin-right: 30px;
           margin-bottom: 8px;
           box-sizing: border-box;
           border-radius: 0;
@@ -1258,6 +1553,13 @@ export function createTalismanRollerModule(): FeatureModule {
           box-shadow: 0 0 0 1px #070b16;
           font-family: var(--mwi-px-mono);
           font-variant-numeric: tabular-nums;
+        }
+        .${FOCUS_TARGET_CLASS},
+        .${FOCUS_TARGET_CLASS}:focus,
+        .${FOCUS_TARGET_CLASS}:focus-visible {
+          outline: 2px solid var(--mwi-px-gold, #fde047) !important;
+          outline-offset: 2px !important;
+          box-shadow: 0 0 0 4px rgba(253, 224, 71, 0.28) !important;
         }
         .${MODAL_BANNER_CLASS}.is-match {
           border-color: var(--mwi-px-green, #4ade80);
@@ -1377,7 +1679,9 @@ export function createTalismanRollerModule(): FeatureModule {
       }
 
       return () => {
-        clearPendingCraft();
+        cancelPendingFocusCheck();
+        setFocusHighlight(null);
+        setLastTrackedModal(null);
         if (activeKeydownTarget && typeof (activeKeydownTarget as any).removeEventListener === "function") {
           activeKeydownTarget.removeEventListener("keydown", onKeyDown, true);
         }
@@ -1392,6 +1696,9 @@ export function createTalismanRollerModule(): FeatureModule {
         mountedPanelBar = false;
         mountedModalBanner = false;
         if (typeof document !== "undefined") {
+          document
+            .querySelectorAll(`.${FOCUS_TARGET_CLASS}`)
+            .forEach((el) => removeClassCompat(el, FOCUS_TARGET_CLASS));
           document
             .querySelectorAll(`.${PANEL_BAR_CLASS}, .${MODAL_BANNER_CLASS}, #${WISHLIST_MODAL_ID}`)
             .forEach((el) => el.remove());

@@ -54,7 +54,7 @@ function createMockDom() {
           const eqMatch = inner.match(/^([a-zA-Z0-9_-]+)="([^"]*)"$/);
           if (eqMatch) {
             const [, attr, val] = eqMatch;
-            if (String(el.attributes[attr] ?? "") !== val) return false;
+            if (!(attr in el.attributes) || String(el.attributes[attr]) !== val) return false;
           } else {
             if (!(inner in el.attributes)) return false;
           }
@@ -141,6 +141,37 @@ function createMockDom() {
       children: [],
       offsetParent: {},
       clickCount: 0,
+      focusCount: 0,
+      blurCount: 0,
+      get classList() {
+        const self = this;
+        return {
+          add(...classes) {
+            const parts = (self.className || "").split(/\s+/).filter(Boolean);
+            for (const c of classes) {
+              if (c && !parts.includes(c)) parts.push(c);
+            }
+            self.className = parts.join(" ");
+          },
+          remove(...classes) {
+            const parts = (self.className || "").split(/\s+/).filter((p) => p && !classes.includes(p));
+            self.className = parts.join(" ");
+          },
+          contains(c) {
+            return (self.className || "").split(/\s+/).includes(c);
+          },
+        };
+      },
+      focus() {
+        this.focusCount += 1;
+        mockDoc.activeElement = this;
+      },
+      blur() {
+        this.blurCount += 1;
+        if (mockDoc.activeElement === this) {
+          mockDoc.activeElement = mockDoc.body;
+        }
+      },
       get firstChild() {
         return this.children[0] ?? null;
       },
@@ -378,7 +409,7 @@ describe("Talisman Roller (符石速刷助手)", () => {
     assert.equal(presets[1].keyword, "Combat Rare Find");
   });
 
-  it("enforces state machine, Space hard-brake on wishlist match, K to keep, Button_disabled guard, input guard, and <= 1 server click", async () => {
+  it("enforces native auto-focus routing, Space/Enter passthrough, hard-brake on match/unparsed/loading, K to keep, Button_disabled/input/repeat guards, and banner clearance", async () => {
     const { mockDoc, createEl } = createMockDom();
     const prevDoc = globalThis.document;
     const prevWin = globalThis.window;
@@ -407,11 +438,14 @@ describe("Talisman Roller (符石速刷助手)", () => {
     });
 
     try {
-      // Verify non-collapsing CSS
+      // Verify non-collapsing CSS and safe right clearance from Modal_closeButton (×)
       assert.match(registeredCss, /\.mwi-lite-talisman-bar\s*\{[^}]*flex:\s*0\s+0\s+auto/);
       assert.match(registeredCss, /\.mwi-lite-talisman-banner\s*\{[^}]*flex:\s*0\s+0\s+auto/);
+      assert.match(registeredCss, /\.mwi-lite-talisman-banner\s*\{[^}]*margin-right:\s*30px/);
+      assert.match(registeredCss, /\.mwi-lite-talisman-banner\s*\{[^}]*width:\s*calc\(100%\s*-\s*30px\)/);
+      assert.match(registeredCss, /\.mwi-lite-tr-focus-target/);
 
-      // 1. Panel state: mount bar and test Space -> Open Craft Modal -> Confirm Craft ONCE (<= 1 server action)
+      // 1. Panel state: auto-focuses openCraftBtn and passes Space/Enter through natively
       const panel = createEl("div", "TalismansPanel_talismansPanel__abc");
       const bagHeader = createEl("div", "TalismansPanel_bagHeader__def");
       const heading = createEl("div", "TalismansPanel_sectionHeading__ghi");
@@ -422,20 +456,11 @@ describe("Talisman Roller (符石速刷助手)", () => {
       panel.appendChild(bagHeader);
       mockDoc.body.appendChild(panel);
 
-      // When nativeOpenCraftBtn is clicked, simulate React mounting the Craft Modal
-      let nativeConfirmBtn = null;
-      nativeOpenCraftBtn.addEventListener("click", () => {
-        const createModal = createEl("div", "TalismansPanel_createModal__m1");
-        const footer = createEl("div", "TalismansPanel_createFooter__f1");
-        nativeConfirmBtn = createEl("button", "Button_button__222 Button_success__333");
-        footer.appendChild(nativeConfirmBtn);
-        createModal.appendChild(footer);
-        mockDoc.body.appendChild(createModal);
-      });
-
       mod.onDom(mockDoc);
       assert.equal(mockDoc.querySelectorAll(".mwi-lite-talisman-bar").length, 1);
       assert.equal(mockDoc.querySelector(".mwi-lite-talisman-bar").getAttribute("data-mwi-lite"), "1");
+      assert.equal(mockDoc.activeElement, nativeOpenCraftBtn, "Panel phase must auto-focus native openCraftBtn");
+      assert.equal(nativeOpenCraftBtn.classList.contains("mwi-lite-tr-focus-target"), true);
 
       // Input focus guard: Space must NOT fire when an <input> is focused
       const textInput = createEl("input");
@@ -444,33 +469,81 @@ describe("Talisman Roller (符石速刷助手)", () => {
       mockDoc.dispatchEvent(ignoredEv);
       assert.equal(ignoredEv.defaultPrevented, false);
       assert.equal(nativeOpenCraftBtn.clickCount, 0);
-      mockDoc.activeElement = null;
 
-      // Key repeat guard: holding Space must NOT fire
-      const repeatEv = makeKeyEvent({ code: "Space", key: " ", repeat: true });
+      // Key repeat guard: holding Space must be blocked so it never auto-loops
+      mockDoc.activeElement = nativeOpenCraftBtn;
+      const repeatEv = makeKeyEvent({ code: "Space", key: " ", repeat: true, target: nativeOpenCraftBtn });
       mockDoc.dispatchEvent(repeatEv);
+      assert.equal(repeatEv.defaultPrevented, true, "Key repeat must be blocked to prevent auto-looping");
       assert.equal(nativeOpenCraftBtn.clickCount, 0);
 
       // Modifier key guard: Ctrl+Space must NOT fire
-      const ctrlEv = makeKeyEvent({ code: "Space", key: " ", ctrlKey: true });
+      const ctrlEv = makeKeyEvent({ code: "Space", key: " ", ctrlKey: true, target: nativeOpenCraftBtn });
       mockDoc.dispatchEvent(ctrlEv);
       assert.equal(nativeOpenCraftBtn.clickCount, 0);
 
-      // Real Space press on Panel -> opens Craft Modal (0 server) and confirms ONCE (1 server)
-      const panelSpaceEv = makeKeyEvent({ code: "Space", key: " " });
+      // Native passthrough on Panel when openCraftBtn is focused: defaultPrevented === false!
+      const panelSpaceEv = makeKeyEvent({ code: "Space", key: " ", target: nativeOpenCraftBtn });
       mockDoc.dispatchEvent(panelSpaceEv);
-      assert.equal(panelSpaceEv.defaultPrevented, true);
+      assert.equal(panelSpaceEv.defaultPrevented, false, "Space on focused openCraftBtn must pass through natively");
+      const panelEnterEv = makeKeyEvent({ code: "Enter", key: "Enter", target: nativeOpenCraftBtn });
+      mockDoc.dispatchEvent(panelEnterEv);
+      assert.equal(panelEnterEv.defaultPrevented, false, "Enter on focused openCraftBtn must pass through natively");
+
+      // When focus drifted to body on Panel, Space focuses & opens Craft Modal (pure client UI)
+      mockDoc.activeElement = mockDoc.body;
+      const panelDriftEv = makeKeyEvent({ code: "Space", key: " ", target: mockDoc.body });
+      mockDoc.dispatchEvent(panelDriftEv);
+      assert.equal(panelDriftEv.defaultPrevented, true);
+      assert.equal(mockDoc.activeElement, nativeOpenCraftBtn);
       assert.equal(nativeOpenCraftBtn.clickCount, 1);
 
-      await new Promise((r) => setTimeout(r, 60));
-      assert.ok(nativeConfirmBtn, "Craft modal should have mounted");
-      assert.equal(nativeConfirmBtn.clickCount, 1, "Confirm Craft must be clicked exactly once");
+      // 2. Create Modal: auto-focuses confirmCraftBtn, skips when type dropdown has focus, native Space/Enter passthrough
+      const createModal = createEl("div", "TalismansPanel_createModal__m1");
+      const createType = createEl("div", "TalismansPanel_createType__t1");
+      const typeCombobox = createEl("div", "Dropdown_dropdown__d1");
+      typeCombobox.setAttribute("role", "combobox");
+      createType.appendChild(typeCombobox);
+      const footer = createEl("div", "TalismansPanel_createFooter__f1");
+      const nativeConfirmBtn = createEl("button", "Button_button__222 Button_success__333");
+      footer.appendChild(nativeConfirmBtn);
+      createModal.append(createType, footer);
+      mockDoc.body.appendChild(createModal);
+
+      mod.onDom(mockDoc);
+      assert.equal(mockDoc.activeElement, nativeConfirmBtn, "create_modal must auto-focus confirmCraftBtn");
+      assert.equal(nativeConfirmBtn.classList.contains("mwi-lite-tr-focus-target"), true);
+      assert.equal(nativeOpenCraftBtn.classList.contains("mwi-lite-tr-focus-target"), false);
+
+      // If user focuses the type combobox, syncDom must NOT steal focus away from it
+      typeCombobox.focus();
+      mod.onDom(mockDoc);
+      assert.equal(mockDoc.activeElement, typeCombobox, "Must NOT steal focus from type selector combobox");
+      const typeSpaceEv = makeKeyEvent({ code: "Space", key: " ", target: typeCombobox });
+      mockDoc.dispatchEvent(typeSpaceEv);
+      assert.equal(typeSpaceEv.defaultPrevented, false, "Space in type combobox must pass through to dropdown");
+
+      // Return focus to confirmCraftBtn -> Space passes through natively (defaultPrevented === false, 0 synthetic clicks)
+      nativeConfirmBtn.focus();
+      const craftSpaceEv = makeKeyEvent({ code: "Space", key: " ", target: nativeConfirmBtn });
+      mockDoc.dispatchEvent(craftSpaceEv);
+      assert.equal(craftSpaceEv.defaultPrevented, false, "First Space on focused confirmCraftBtn must pass through natively");
+      assert.equal(nativeConfirmBtn.clickCount, 0, "Must NEVER call synthetic confirmCraftBtn.click()");
+
+      // Second rapid Space / Enter on same Craft Modal MUST be blocked (per-modal double-craft guard)
+      const craftDoubleSpace = makeKeyEvent({ code: "Space", key: " ", target: nativeConfirmBtn });
+      mockDoc.dispatchEvent(craftDoubleSpace);
+      assert.equal(craftDoubleSpace.defaultPrevented, true, "Second Space on same Craft Modal must be blocked");
+      const craftDoubleEnter = makeKeyEvent({ code: "Enter", key: "Enter", target: nativeConfirmBtn });
+      mockDoc.dispatchEvent(craftDoubleEnter);
+      assert.equal(craftDoubleEnter.defaultPrevented, true, "Second Enter on same Craft Modal must be blocked");
 
       // Clean up createModal & wait for short action lock to expire
-      mockDoc.querySelector('[class*="TalismansPanel_createModal"]')?.remove();
+      createModal.remove();
+      mod.onDom(mockDoc);
       await new Promise((r) => setTimeout(r, 320));
 
-      // 2. Detail Modal — Wishlist MATCH (HARD BRAKE!)
+      // 3. Detail Modal — Wishlist MATCH (HARD BRAKE!)
       const matchModalWrap = createEl("div", "Modal_modalContainer__wrap");
       const matchCloseBtn = createEl("button", "Modal_closeButton__cls");
       const matchModal = createEl("div", "TalismanModal_talismanModal__det1");
@@ -485,16 +558,36 @@ describe("Talisman Roller (符石速刷助手)", () => {
       matchModalWrap.append(matchCloseBtn, matchModal);
       mockDoc.body.appendChild(matchModalWrap);
 
+      // Simulate focus accidentally landing on destroyBtn before onDom runs
+      matchDestroyBtn.focus();
       mod.onDom(mockDoc);
       const matchBanner = matchModal.querySelector(".mwi-lite-talisman-banner");
       assert.ok(matchBanner, "Expected banner in detail modal");
       assert.ok(matchBanner.className.includes("is-match"));
+      assert.ok(matchDestroyBtn.blurCount >= 1, "detail_match must immediately blur destroyBtn");
+      assert.notEqual(mockDoc.activeElement, matchDestroyBtn, "detail_match must move focus away from destroyBtn");
+      const matchKeepBtn = matchModal.querySelector(".mwi-lite-tr-keep-btn");
+      assert.equal(mockDoc.activeElement, matchKeepBtn, "detail_match should focus green Keep button");
+      assert.equal(matchDestroyBtn.classList.contains("mwi-lite-tr-focus-target"), false);
 
-      // Pressing Space on Wishlist Match MUST be blocked from destroying!
-      const blockedSpaceEv = makeKeyEvent({ code: "Space", key: " " });
+      // Pressing BOTH Space and Enter on Wishlist Match MUST be strictly blocked!
+      const blockedSpaceEv = makeKeyEvent({ code: "Space", key: " ", target: matchKeepBtn });
       mockDoc.dispatchEvent(blockedSpaceEv);
-      assert.equal(blockedSpaceEv.defaultPrevented, true);
-      assert.equal(matchDestroyBtn.clickCount, 0, "Space MUST NEVER destroy a wishlist match");
+      assert.equal(blockedSpaceEv.defaultPrevented, true, "Space MUST be blocked on wishlist match");
+      assert.equal(blockedSpaceEv.propagationStopped, true);
+
+      const blockedEnterEv = makeKeyEvent({ code: "Enter", key: "Enter", target: matchKeepBtn });
+      mockDoc.dispatchEvent(blockedEnterEv);
+      assert.equal(blockedEnterEv.defaultPrevented, true, "Enter MUST be blocked on wishlist match");
+      assert.equal(blockedEnterEv.propagationStopped, true);
+      assert.equal(matchDestroyBtn.clickCount, 0, "Space/Enter MUST NEVER destroy a wishlist match");
+
+      // Even if destroyBtn somehow got focused again right before Enter, onKeyDown blurs it and blocks Enter!
+      matchDestroyBtn.focus();
+      const emergencyEnter = makeKeyEvent({ code: "Enter", key: "Enter", target: matchDestroyBtn });
+      mockDoc.dispatchEvent(emergencyEnter);
+      assert.equal(emergencyEnter.defaultPrevented, true);
+      assert.notEqual(mockDoc.activeElement, matchDestroyBtn);
 
       // Pressing K on Wishlist Match closes the modal (0 server actions)
       const keepKeyEv = makeKeyEvent({ code: "KeyK", key: "k" });
@@ -506,7 +599,27 @@ describe("Talisman Roller (符石速刷助手)", () => {
       matchModalWrap.remove();
       mod.onDom(mockDoc);
 
-      // 3. Detail Modal — Junk with Button_disabled guard
+      // 4. Detail Modal — Loading (HARD BRAKE!)
+      const loadingModal = createEl("div", "TalismanModal_talismanModal__loading");
+      const loadingDestroyBtn = createEl("button", "Button_button__ld1 Button_warning__ld2");
+      const loadingCloseBtn = createEl("button", "Modal_closeButton__ldc");
+      loadingModal.append(loadingDestroyBtn, loadingCloseBtn);
+      mockDoc.body.appendChild(loadingModal);
+
+      loadingDestroyBtn.focus();
+      mod.onDom(mockDoc);
+      assert.notEqual(mockDoc.activeElement, loadingDestroyBtn, "detail_loading must blur destroyBtn");
+      assert.equal(mockDoc.activeElement, loadingCloseBtn, "detail_loading should focus closeBtn");
+      const loadingSpace = makeKeyEvent({ code: "Space", key: " " });
+      mockDoc.dispatchEvent(loadingSpace);
+      assert.equal(loadingSpace.defaultPrevented, true);
+      const loadingEnter = makeKeyEvent({ code: "Enter", key: "Enter" });
+      mockDoc.dispatchEvent(loadingEnter);
+      assert.equal(loadingEnter.defaultPrevented, true);
+      loadingModal.remove();
+      mod.onDom(mockDoc);
+
+      // 5. Detail Modal — Junk with Button_disabled guard
       const disabledModal = createEl("div", "TalismanModal_talismanModal__det2");
       const junkRow1 = createEl("div", "TalismanModal_modifierRow__r2");
       const junkLbl1 = createEl("span", "TalismanModal_modifierLabel__l2");
@@ -516,14 +629,17 @@ describe("Talisman Roller (符石速刷助手)", () => {
       disabledModal.append(junkRow1, disabledDestroyBtn);
       mockDoc.body.appendChild(disabledModal);
 
+      mockDoc.activeElement = mockDoc.body;
       mod.onDom(mockDoc);
+      assert.notEqual(mockDoc.activeElement, disabledDestroyBtn, "Must not focus Button_disabled destroy button");
       const disabledSpaceEv = makeKeyEvent({ code: "Space", key: " " });
       mockDoc.dispatchEvent(disabledSpaceEv);
-      assert.equal(disabledDestroyBtn.clickCount, 0, "Must never click Button_disabled destroy button");
+      assert.equal(disabledSpaceEv.defaultPrevented, true);
+      assert.equal(disabledDestroyBtn.clickCount, 0);
       disabledModal.remove();
       mod.onDom(mockDoc);
 
-      // 4. Detail Modal — Junk enabled -> Space clicks Destroy ONCE, second Space on same modal blocked
+      // 6. Detail Modal — Junk enabled -> auto-focuses destroyBtn, native Space/Enter passthrough ONCE, 2nd blocked
       const junkModal = createEl("div", "TalismanModal_talismanModal__det3");
       const junkRow2 = createEl("div", "TalismanModal_modifierRow__r3");
       const junkLbl2 = createEl("span", "TalismanModal_modifierLabel__l3");
@@ -535,23 +651,31 @@ describe("Talisman Roller (符石速刷助手)", () => {
 
       mod.onDom(mockDoc);
       assert.ok(junkModal.querySelector(".mwi-lite-talisman-banner.is-junk"));
+      assert.equal(mockDoc.activeElement, enabledDestroyBtn, "detail_junk must auto-focus destroyBtn");
+      assert.equal(enabledDestroyBtn.classList.contains("mwi-lite-tr-focus-target"), true);
 
-      const junkSpace1 = makeKeyEvent({ code: "Space", key: " " });
+      // First Space passes through natively (defaultPrevented === false, 0 synthetic clicks)
+      const junkSpace1 = makeKeyEvent({ code: "Space", key: " ", target: enabledDestroyBtn });
       mockDoc.dispatchEvent(junkSpace1);
-      assert.equal(enabledDestroyBtn.clickCount, 1);
+      assert.equal(junkSpace1.defaultPrevented, false, "First Space on focused destroyBtn must pass through natively");
+      assert.equal(enabledDestroyBtn.clickCount, 0, "Must NEVER call synthetic destroyBtn.click()");
 
-      // Second Space on same modal instance must NOT fire another Destroy
+      // Second Space/Enter on same modal instance must be blocked!
       await new Promise((r) => setTimeout(r, 380));
-      const junkSpace2 = makeKeyEvent({ code: "Space", key: " " });
+      const junkSpace2 = makeKeyEvent({ code: "Space", key: " ", target: enabledDestroyBtn });
       mockDoc.dispatchEvent(junkSpace2);
-      assert.equal(enabledDestroyBtn.clickCount, 1, "Same detail modal must only receive 1 destroy click");
+      assert.equal(junkSpace2.defaultPrevented, true, "Second Space on same junk modal must be blocked");
+      const junkEnter2 = makeKeyEvent({ code: "Enter", key: "Enter", target: enabledDestroyBtn });
+      mockDoc.dispatchEvent(junkEnter2);
+      assert.equal(junkEnter2.defaultPrevented, true, "Second Enter on same junk modal must be blocked");
 
-      // 5. Dispose must cleanly remove styles, keydown listener, bars, and banners
+      // 7. Dispose must cleanly remove styles, keydown listener, focus highlight, bars, and banners
       dispose();
       assert.equal(styleRemoved, true);
       assert.equal(mockDoc.listenerCount("keydown"), 0);
       assert.equal(mockDoc.querySelectorAll(".mwi-lite-talisman-bar").length, 0);
       assert.equal(mockDoc.querySelectorAll(".mwi-lite-talisman-banner").length, 0);
+      assert.equal(enabledDestroyBtn.classList.contains("mwi-lite-tr-focus-target"), false);
     } finally {
       dispose();
       globalThis.document = prevDoc;
@@ -675,13 +799,21 @@ describe("Talisman Roller (符石速刷助手)", () => {
       assert.equal(state.phase, "detail_unparsed");
       assert.equal(state.closeBtn, topCloseBtn, "Should prefer the last visible Modal_closeButton");
 
+      destroyBtn.focus();
       mod.onDom(mockDoc);
+      assert.ok(destroyBtn.blurCount >= 1, "detail_unparsed must blur destroyBtn");
+      assert.notEqual(mockDoc.activeElement, destroyBtn);
 
-      // Space MUST be hard-braked (consumed, NEVER destroys)
+      // BOTH Space and Enter MUST be hard-braked (consumed, NEVER destroys)
       const spaceEv = makeKeyEvent({ code: "Space", key: " " });
       mockDoc.dispatchEvent(spaceEv);
       assert.equal(spaceEv.defaultPrevented, true);
       assert.equal(destroyBtn.clickCount, 0, "Space must NEVER destroy when any modifier row fails to parse");
+
+      const enterEv = makeKeyEvent({ code: "Enter", key: "Enter" });
+      mockDoc.dispatchEvent(enterEv);
+      assert.equal(enterEv.defaultPrevented, true);
+      assert.equal(destroyBtn.clickCount, 0, "Enter must NEVER destroy when any modifier row fails to parse");
 
       // K closes via the topmost close button
       const keepEv = makeKeyEvent({ code: "KeyK", key: "k" });
@@ -696,7 +828,7 @@ describe("Talisman Roller (符石速刷助手)", () => {
     }
   });
 
-  it("enforces per-modal double-craft guard in triggerConfirmCraft and cancels pending craft on triggerOpenTypePicker", async () => {
+  it("supports Enter native passthrough on confirmCraftBtn/destroyBtn and recovers focus when drifted", async () => {
     const { mockDoc, createEl } = createMockDom();
     const prevDoc = globalThis.document;
     const prevWin = globalThis.window;
@@ -712,14 +844,7 @@ describe("Talisman Roller (符石速刷助手)", () => {
     });
 
     try {
-      const panel = createEl("div", "TalismansPanel_talismansPanel__p2");
-      const bagHeader = createEl("div", "TalismansPanel_bagHeader__h2");
-      const nativeOpenCraftBtn = createEl("button", "Button_button__o2");
-      bagHeader.appendChild(nativeOpenCraftBtn);
-      panel.appendChild(bagHeader);
-      mockDoc.body.appendChild(panel);
-
-      // Mount Craft Modal directly and test per-modal double-craft guard across >300ms RTT
+      // 1. Create Modal: Enter passes through natively when confirmCraftBtn is focused, and 2nd Enter is blocked
       const createModal = createEl("div", "TalismansPanel_createModal__c1");
       const footer = createEl("div", "TalismansPanel_createFooter__f1");
       const confirmBtn = createEl("button", "Button_button__s1 Button_success__s2");
@@ -727,51 +852,48 @@ describe("Talisman Roller (符石速刷助手)", () => {
       createModal.appendChild(footer);
       mockDoc.body.appendChild(createModal);
       mod.onDom(mockDoc);
+      assert.equal(mockDoc.activeElement, confirmBtn);
 
-      const ev1 = makeKeyEvent({ code: "Space", key: " " });
-      mockDoc.dispatchEvent(ev1);
-      assert.equal(confirmBtn.clickCount, 1);
+      // If focus drifted to body, Space focuses confirmBtn and prevents scroll
+      mockDoc.activeElement = mockDoc.body;
+      const driftSpace = makeKeyEvent({ code: "Space", key: " ", target: mockDoc.body });
+      mockDoc.dispatchEvent(driftSpace);
+      assert.equal(driftSpace.defaultPrevented, true);
+      assert.equal(mockDoc.activeElement, confirmBtn);
 
-      // Wait > 300ms (simulating high RTT where modal hasn't closed yet) and press Space again
+      // Now Enter passes through natively (defaultPrevented === false)
+      const enterEv1 = makeKeyEvent({ code: "Enter", key: "Enter", target: confirmBtn });
+      mockDoc.dispatchEvent(enterEv1);
+      assert.equal(enterEv1.defaultPrevented, false);
+
+      // Wait > 300ms (simulating high RTT where modal hasn't closed yet) and press Enter again -> blocked
       await new Promise((r) => setTimeout(r, 340));
-      const ev2 = makeKeyEvent({ code: "Space", key: " " });
-      mockDoc.dispatchEvent(ev2);
-      assert.equal(confirmBtn.clickCount, 1, "Same Craft Modal must never be double-crafted");
+      const enterEv2 = makeKeyEvent({ code: "Enter", key: "Enter", target: confirmBtn });
+      mockDoc.dispatchEvent(enterEv2);
+      assert.equal(enterEv2.defaultPrevented, true, "Same Craft Modal must never allow a second Enter craft");
 
-      // Remove modal and syncDom -> guard resets for next Craft Modal
       createModal.remove();
       mod.onDom(mockDoc);
 
-      // Test triggerOpenTypePicker cancels pending craft from Space on panel
-      let delayedConfirmBtn = null;
-      nativeOpenCraftBtn.addEventListener("click", () => {
-        if (nativeOpenCraftBtn.clickCount === 2) {
-          // Second click came from Type Picker -> mount Craft Modal
-          const m2 = createEl("div", "TalismansPanel_createModal__c2");
-          const f2 = createEl("div", "TalismansPanel_createFooter__f2");
-          delayedConfirmBtn = createEl("button", "Button_button__s3 Button_success__s4");
-          f2.appendChild(delayedConfirmBtn);
-          m2.appendChild(f2);
-          mockDoc.body.appendChild(m2);
-        }
-      });
+      // 2. Detail Junk: Enter passes through natively when destroyBtn is focused
+      const junkModal = createEl("div", "TalismanModal_talismanModal__j1");
+      const row = createEl("div", "TalismanModal_modifierRow__r1");
+      const lbl = createEl("span", "TalismanModal_modifierLabel__l1");
+      lbl.textContent = "护甲 [G1]";
+      row.appendChild(lbl);
+      const destroyBtn = createEl("button", "Button_button__w1 Button_warning__w2");
+      junkModal.append(row, destroyBtn);
+      mockDoc.body.appendChild(junkModal);
+      mod.onDom(mockDoc);
+      assert.equal(mockDoc.activeElement, destroyBtn);
 
-      // Press Space on panel -> schedules pollConfirm (20ms)
-      const panelSpace = makeKeyEvent({ code: "Space", key: " " });
-      mockDoc.dispatchEvent(panelSpace);
-      assert.equal(nativeOpenCraftBtn.clickCount, 1);
+      const destroyEnter1 = makeKeyEvent({ code: "Enter", key: "Enter", target: destroyBtn });
+      mockDoc.dispatchEvent(destroyEnter1);
+      assert.equal(destroyEnter1.defaultPrevented, false, "First Enter on focused destroyBtn must pass through natively");
 
-      // Immediately click "选类型" (Type Picker) button before pollConfirm fires
-      const barButtons = mockDoc.querySelectorAll(".mwi-lite-talisman-bar button");
-      const typeBtn = barButtons[1];
-      assert.ok(typeBtn, "Expected Type Picker button in panel bar");
-      typeBtn.click();
-      assert.equal(nativeOpenCraftBtn.clickCount, 2);
-
-      // Wait past pollConfirm interval -> pending craft must have been cancelled!
-      await new Promise((r) => setTimeout(r, 60));
-      assert.ok(delayedConfirmBtn, "Type picker should have opened Craft Modal");
-      assert.equal(delayedConfirmBtn.clickCount, 0, "triggerOpenTypePicker must cancel pending auto-confirm craft");
+      const destroyEnter2 = makeKeyEvent({ code: "Enter", key: "Enter", target: destroyBtn });
+      mockDoc.dispatchEvent(destroyEnter2);
+      assert.equal(destroyEnter2.defaultPrevented, true, "Second Enter on same junk modal must be blocked");
     } finally {
       dispose();
       globalThis.document = prevDoc;
