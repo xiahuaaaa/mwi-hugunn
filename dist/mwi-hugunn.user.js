@@ -2,7 +2,7 @@
 // @name         MWI · Hugunn
 // @name:zh-CN   MWI · Hugunn
 // @namespace    https://milkywayidle.com/mwi-hugunn
-// @version      1.12.6
+// @version      1.13.0
 // @description  Tired of reinstalling a pile of laggy, mismatched scripts on every device? Fast! Lightweight! One script is all you need—come fight me if it's not! 15-in-1 MWI suite, zero deps & 100% read-only.
 // @description:zh-CN 受够了换设备就重装一堆卡顿又杂乱的脚本？快速！轻量！一个就够！不好用你来打我！15合1 MWI 聚合插件（市场/规划/迷宫/战斗），零依赖纯只读。
 // @author       adudu
@@ -2751,7 +2751,7 @@
   }
 
   // src/core/version.ts
-  var HUGUNN_VERSION = true ? "1.12.6" : "dev";
+  var HUGUNN_VERSION = true ? "1.13.0" : "dev";
 
   // src/core/settings-ui.ts
   var SETTINGS_BTN_ID = "mwi-lite-settings-btn";
@@ -10780,6 +10780,277 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
     };
   }
 
+  // src/features/combat/sim-party.ts
+  var SIM_SLOT_KEYS = ["1", "2", "3", "4", "5"];
+  var MAX_SIM_IMPORT_BYTES = 29 * 1024;
+  var DEFAULT_TEAMMATE_CACHE_MAX = 12;
+  function isPlainObject(v) {
+    return Boolean(v) && typeof v === "object" && !Array.isArray(v);
+  }
+  function toEntries(container) {
+    if (!container) return [];
+    if (container instanceof Map) return Array.from(container.entries()).map(([k, v]) => [String(k), v]);
+    if (typeof container === "object") return Object.entries(container);
+    return [];
+  }
+  function estimatePayloadBytes(payload) {
+    const str = typeof payload === "string" ? payload : JSON.stringify(payload);
+    if (typeof TextEncoder !== "undefined") {
+      return new TextEncoder().encode(str).length;
+    }
+    return str.length * 2;
+  }
+  function validateSoloSetJson(raw) {
+    const trimmed = String(raw || "").trim();
+    if (!trimmed) return { ok: false, error: "empty" };
+    let parsed;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      return { ok: false, error: "invalid_json" };
+    }
+    if (!isPlainObject(parsed) || !isPlainObject(parsed.player)) {
+      return { ok: false, error: "invalid_solo_schema" };
+    }
+    return { ok: true, value: { normalized: JSON.stringify(parsed), parsed } };
+  }
+  function buildGroupAllJsonFromSlots(slots) {
+    const map = {};
+    const normalizedSlots = {};
+    let count = 0;
+    for (const key of SIM_SLOT_KEYS) {
+      const raw = slots[key];
+      if (!raw || !String(raw).trim()) continue;
+      const res = validateSoloSetJson(raw);
+      if (!res.ok) {
+        return { ok: false, error: `slot_${key}_${res.error}` };
+      }
+      map[key] = res.value.normalized;
+      normalizedSlots[key] = res.value.normalized;
+      count++;
+    }
+    if (count === 0) {
+      return { ok: false, error: "empty_group" };
+    }
+    return {
+      ok: true,
+      value: {
+        json: JSON.stringify(map),
+        count,
+        normalizedSlots
+      }
+    };
+  }
+  function parseGroupAllJson(raw) {
+    const trimmed = String(raw || "").trim();
+    if (!trimmed) return { ok: false, error: "empty" };
+    let parsed;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      return { ok: false, error: "invalid_json" };
+    }
+    if (!isPlainObject(parsed)) {
+      return { ok: false, error: "invalid_group_schema" };
+    }
+    const normalizedSlots = {};
+    const outMap = {};
+    let count = 0;
+    for (const key of SIM_SLOT_KEYS) {
+      const entry = parsed[key];
+      if (entry === void 0 || entry === null || entry === "") continue;
+      const rawSlot = typeof entry === "string" ? entry : isPlainObject(entry) ? JSON.stringify(entry) : "";
+      const res = validateSoloSetJson(rawSlot);
+      if (!res.ok) {
+        return { ok: false, error: `slot_${key}_${res.error}` };
+      }
+      normalizedSlots[key] = res.value.normalized;
+      outMap[key] = res.value.normalized;
+      count++;
+    }
+    if (count === 0) {
+      return { ok: false, error: "empty_group" };
+    }
+    return {
+      ok: true,
+      value: {
+        json: JSON.stringify(outMap),
+        map: normalizedSlots,
+        count
+      }
+    };
+  }
+  function sanitizeSoloJsonHouseRooms(rawJson, hasHouseRoom) {
+    try {
+      const parsed = JSON.parse(rawJson);
+      if (isPlainObject(parsed) && isPlainObject(parsed.houseRooms)) {
+        const filtered = {};
+        for (const [roomHrid, lv] of Object.entries(parsed.houseRooms)) {
+          if (/^\/house_rooms\/[a-z0-9_]+$/i.test(roomHrid) && hasHouseRoom(roomHrid)) {
+            filtered[roomHrid] = Number(lv) || 0;
+          }
+        }
+        parsed.houseRooms = filtered;
+        return JSON.stringify(parsed);
+      }
+    } catch {
+    }
+    return rawJson;
+  }
+  function sanitizeGroupAllJsonHouseRooms(rawGroupJson, hasHouseRoom) {
+    try {
+      const parsed = JSON.parse(rawGroupJson);
+      if (!isPlainObject(parsed)) return { json: rawGroupJson, count: 0 };
+      const out = {};
+      let count = 0;
+      for (const key of SIM_SLOT_KEYS) {
+        const entry = parsed[key];
+        if (entry === void 0 || entry === null || entry === "") continue;
+        const rawSolo = typeof entry === "string" ? entry : isPlainObject(entry) ? JSON.stringify(entry) : "";
+        if (!rawSolo.trim()) continue;
+        out[key] = sanitizeSoloJsonHouseRooms(rawSolo, hasHouseRoom);
+        count++;
+      }
+      if (count > 0) {
+        return { json: JSON.stringify(out), count };
+      }
+    } catch {
+    }
+    return { json: rawGroupJson, count: 0 };
+  }
+  function extractProfileSharedSimInput(payload, clientData, zone) {
+    const profile = payload?.profile || payload;
+    if (!isPlainObject(profile)) return null;
+    const rawName = profile.sharableCharacter?.name || profile.character?.name || payload?.character?.name || profile.name || payload?.name || "";
+    const name = String(rawName).trim();
+    if (!name) return null;
+    let characterItems = [];
+    if (profile.wearableItemMap) {
+      for (const [locKey, item] of toEntries(profile.wearableItemMap)) {
+        if (!isPlainObject(item) || !item.itemHrid) continue;
+        characterItems.push({
+          ...item,
+          itemLocationHrid: item.itemLocationHrid || locKey,
+          count: item.count ?? 1
+        });
+      }
+    } else if (Array.isArray(profile.characterItems)) {
+      characterItems = profile.characterItems;
+    }
+    const rawAbilities = Array.isArray(profile.equippedAbilities) ? profile.equippedAbilities : Array.isArray(profile.characterAbilities) ? profile.characterAbilities : [];
+    const characterAbilities = rawAbilities.map((ab, idx) => {
+      if (!isPlainObject(ab)) return ab;
+      const slotNum = Number(ab.slotNumber);
+      if (Number.isFinite(slotNum) && slotNum >= 1 && slotNum <= 5) return ab;
+      return { ...ab, slotNumber: idx + 1 };
+    });
+    const foodSlots = profile.actionTypeFoodSlotsMap?.["/action_types/combat"] ?? (profile.actionTypeFoodSlotsMap instanceof Map ? profile.actionTypeFoodSlotsMap.get("/action_types/combat") : void 0) ?? profile.foodSlots ?? [];
+    const drinkSlots = profile.actionTypeDrinkSlotsMap?.["/action_types/combat"] ?? (profile.actionTypeDrinkSlotsMap instanceof Map ? profile.actionTypeDrinkSlotsMap.get("/action_types/combat") : void 0) ?? profile.drinkSlots ?? [];
+    const talismans = Array.isArray(profile.characterTalismans) ? profile.characterTalismans : Array.isArray(profile.equippedTalismans) ? profile.equippedTalismans : Array.isArray(profile.slottedTalismans) ? profile.slottedTalismans : [];
+    const guildBuffs = profile.guild?.guildBuffMap ?? profile.guildBuffMap ?? profile.characterGuildBuffMap ?? null;
+    const achievements = profile.characterAchievements ?? profile.characterAchievementMap ?? profile.achievements ?? null;
+    const input = {
+      characterSkills: Array.isArray(profile.characterSkills) ? profile.characterSkills : [],
+      characterItems,
+      characterAbilities,
+      abilityCombatTriggers: profile.abilityCombatTriggersMap ?? profile.abilityCombatTriggers ?? null,
+      foodSlots: Array.isArray(foodSlots) ? foodSlots : [],
+      drinkSlots: Array.isArray(drinkSlots) ? drinkSlots : [],
+      consumableCombatTriggers: profile.consumableCombatTriggersMap ?? profile.consumableCombatTriggers ?? null,
+      houseRooms: profile.characterHouseRoomMap ?? profile.houseRooms ?? null,
+      achievements,
+      characterTalismans: talismans,
+      guildBuffs,
+      labyrinthInfo: profile.characterInfo ?? profile.labyrinthInfo ?? null,
+      clientData: clientData ?? null,
+      zone: zone || "/actions/combat/fly",
+      simulationTime: "24"
+    };
+    return { name, input };
+  }
+  function extractUniqueNames(entries, maxCount = 5) {
+    if (!Array.isArray(entries)) return [];
+    const out = [];
+    const seen = /* @__PURE__ */ new Set();
+    for (const item of entries) {
+      let raw = "";
+      if (typeof item === "string") {
+        raw = item;
+      } else if (isPlainObject(item)) {
+        raw = item.character?.name || item.sharableCharacter?.name || item.combatUnit?.name || item.characterName || item.name || "";
+      }
+      const name = String(raw).trim();
+      if (!name) continue;
+      const key = name.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(name);
+      if (out.length >= maxCount) break;
+    }
+    return out;
+  }
+  var SimPartyCache = class {
+    maxEntries;
+    profiles = /* @__PURE__ */ new Map();
+    partyMembers = [];
+    constructor(maxEntries = DEFAULT_TEAMMATE_CACHE_MAX) {
+      this.maxEntries = Math.max(1, Math.floor(maxEntries));
+    }
+    captureProfileShared(payload, clientData, buildSoloFn, zone, nowMs = Date.now()) {
+      const extracted = extractProfileSharedSimInput(payload, clientData, zone);
+      if (!extracted) return null;
+      const built = buildSoloFn(extracted.input);
+      const entry = {
+        name: extracted.name,
+        json: JSON.stringify(built),
+        updatedAt: nowMs
+      };
+      const key = extracted.name.toLowerCase();
+      if (this.profiles.has(key)) {
+        this.profiles.delete(key);
+      }
+      this.profiles.set(key, entry);
+      while (this.profiles.size > this.maxEntries) {
+        const oldestKey = this.profiles.keys().next().value;
+        if (oldestKey === void 0) break;
+        this.profiles.delete(oldestKey);
+      }
+      return entry;
+    }
+    capturePartyInfo(payload) {
+      const slots = payload?.partyInfo?.partySlots ?? payload?.partyInfo?.party?.partySlots ?? payload?.partySlots ?? payload?.party?.partySlots ?? payload?.partyInfo?.members ?? payload?.members ?? null;
+      if (!Array.isArray(slots)) return this.partyMembers;
+      this.partyMembers = extractUniqueNames(slots, 5);
+      return this.partyMembers;
+    }
+    captureNewBattle(payload) {
+      const players = payload?.players;
+      if (!Array.isArray(players) || players.length === 0) return this.partyMembers;
+      const names = extractUniqueNames(players, 5);
+      if (names.length > 0) {
+        this.partyMembers = names;
+      }
+      return this.partyMembers;
+    }
+    getProfile(name) {
+      if (!name) return null;
+      return this.profiles.get(name.trim().toLowerCase()) ?? null;
+    }
+    getCachedProfiles() {
+      return Array.from(this.profiles.values()).reverse();
+    }
+    getPartyMembers() {
+      return [...this.partyMembers];
+    }
+    size() {
+      return this.profiles.size;
+    }
+    clear() {
+      this.profiles.clear();
+      this.partyMembers = [];
+    }
+  };
+
   // src/features/combat/sim-export.ts
   var SIM_IMPORT_STORAGE_KEY = "mwi_hugunn_sim_import_v1";
   var SIM_IMPORT_MAX_AGE_MS = 6e4;
@@ -10788,6 +11059,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
   var SIM_EXPORT_BAR_CLASS = "mwi-lite-sim-export-bar";
   var SIM_EXPORT_SLOT_CLASS = "mwi-lite-sim-export-slot";
   var SIM_EXPORT_SETTINGS_ROW_ID = "mwi-lite-sim-export-settings-row";
+  var SIM_MODAL_ID = "mwi-lite-sim-modal";
   var SIM_TOAST_ID = "mwi-hugunn-sim-import-toast";
   var SUPPORTED_EQUIPMENT_LOCATIONS = /* @__PURE__ */ new Set([
     "/item_locations/head",
@@ -10830,7 +11102,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
     const n = Number(val);
     return Number.isFinite(n) && n >= 0 ? Math.floor(n) : fallback;
   }
-  function toEntries(container) {
+  function toEntries2(container) {
     if (!container) return [];
     if (container instanceof Map) return Array.from(container.entries()).map(([k, v]) => [String(k), v]);
     if (typeof container === "object") return Object.entries(container);
@@ -10938,7 +11210,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
     const equipByLoc = /* @__PURE__ */ new Map();
     if (loadout?.wearableMap && typeof loadout.wearableMap === "object") {
       const useExact = loadout.useExactEnhancement !== false;
-      for (const [rawLoc, rawRef] of toEntries(loadout.wearableMap)) {
+      for (const [rawLoc, rawRef] of toEntries2(loadout.wearableMap)) {
         const parsed = parseWearableRef(rawRef);
         if (!parsed) continue;
         const loc = resolveEquipmentLocation(rawLoc, parsed.itemHrid, clientData);
@@ -10976,7 +11248,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
           if (t && t.id != null) byId.set(String(t.id), t);
         }
         const seenSlots = /* @__PURE__ */ new Set();
-        for (const [slotKey, rawId] of toEntries(loadout.talismanIdMap)) {
+        for (const [slotKey, rawId] of toEntries2(loadout.talismanIdMap)) {
           const slotNum = toPosInt(slotKey, 0);
           if (slotNum <= 0 || slotNum > maxTalismanSlots || seenSlots.has(slotNum)) continue;
           const idNum = Number(rawId);
@@ -11045,14 +11317,14 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
       abilities.push({ abilityHrid: hrid, level: String(level) });
     }
     const triggerMap = {};
-    const abilityTrigSource = loadout?.abilityCombatTriggersMap && toEntries(loadout.abilityCombatTriggersMap).length > 0 ? loadout.abilityCombatTriggersMap : params.abilityCombatTriggers;
+    const abilityTrigSource = loadout?.abilityCombatTriggersMap && toEntries2(loadout.abilityCombatTriggersMap).length > 0 ? loadout.abilityCombatTriggersMap : params.abilityCombatTriggers;
     for (const ab of abilities) {
       if (!ab.abilityHrid) continue;
       const raw = getContainerVal(abilityTrigSource, ab.abilityHrid);
       const list = Array.isArray(raw) ? normalizeTriggers(raw) : normalizeTriggers(clientData?.abilityDetailMap?.[ab.abilityHrid]?.defaultCombatTriggers);
       triggerMap[ab.abilityHrid] = list;
     }
-    const consumableTrigSource = loadout?.consumableCombatTriggersMap && toEntries(loadout.consumableCombatTriggersMap).length > 0 ? loadout.consumableCombatTriggersMap : params.consumableCombatTriggers;
+    const consumableTrigSource = loadout?.consumableCombatTriggersMap && toEntries2(loadout.consumableCombatTriggersMap).length > 0 ? loadout.consumableCombatTriggersMap : params.consumableCombatTriggers;
     for (const slot of [...foodCombat, ...drinksCombat]) {
       if (!slot.itemHrid) continue;
       const raw = getContainerVal(consumableTrigSource, slot.itemHrid);
@@ -11062,7 +11334,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
       }
     }
     const houseRooms = {};
-    for (const [hrid, val] of toEntries(params.houseRooms)) {
+    for (const [hrid, val] of toEntries2(params.houseRooms)) {
       if (!hrid.startsWith("/house_rooms/")) continue;
       const lv = typeof val === "number" ? toNonNegInt(val, 0) : toNonNegInt(val?.level, 0);
       houseRooms[hrid] = lv;
@@ -11075,7 +11347,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
       }
     }
     const guildBuffs = {};
-    for (const [hrid, val] of toEntries(params.guildBuffs)) {
+    for (const [hrid, val] of toEntries2(params.guildBuffs)) {
       if (!hrid.startsWith("/guild_buffs/")) continue;
       const lv = typeof val === "number" ? toNonNegInt(val, 0) : toNonNegInt(val?.level, 0);
       if (lv > 0) guildBuffs[hrid] = lv;
@@ -11088,7 +11360,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         }
       }
     } else {
-      for (const [hrid, val] of toEntries(params.achievements)) {
+      for (const [hrid, val] of toEntries2(params.achievements)) {
         if (!hrid.startsWith("/achievements/")) continue;
         if (val === true || val?.isCompleted === true) {
           achievements[hrid] = true;
@@ -11159,7 +11431,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
       reactState?.characterGuildBuffMap
     ];
     for (const c of candidates) {
-      if (c && toEntries(c).length > 0) return c;
+      if (c && toEntries2(c).length > 0) return c;
     }
     return null;
   }
@@ -11231,11 +11503,14 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
   function createCombatSimExportModule() {
     let ctx = null;
     let unregStyle = null;
+    let wsUnsubs = [];
     let selectedLoadoutId = "";
     let menuRegistered = false;
+    let modalKeydownHandler = null;
+    const partyCache = new SimPartyCache(DEFAULT_TEAMMATE_CACHE_MAX);
     const getCombatLoadouts = () => {
       if (!ctx) return [];
-      const map = ctx.gameData.getCharacterLoadouts() || {};
+      const map = ctx.gameData.getCharacterLoadouts?.() || {};
       const out = [];
       for (const [id, l] of Object.entries(map)) {
         if (!l || typeof l !== "object") continue;
@@ -11246,17 +11521,21 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
     };
     const buildCurrentJson = (loadoutId) => {
       if (!ctx) return null;
-      const input = collectSimExportInputFromGameData(ctx.gameData, loadoutId || selectedLoadoutId || null);
+      const effectiveLoadoutId = loadoutId === void 0 ? selectedLoadoutId || null : loadoutId || null;
+      const input = collectSimExportInputFromGameData(ctx.gameData, effectiveLoadoutId);
       const payload = buildShykaiSimulatorImportJson(input);
-      const characterName = ctx.gameData.getCharacterName() || "Player";
+      const characterName = ctx.gameData.getCharacterName?.() || "Player";
       return { json: JSON.stringify(payload), characterName };
     };
     const handleOpenSimulator = async (btn) => {
       const built = buildCurrentJson();
       if (!built || !ctx) return;
       const pending = {
+        mode: "solo",
         json: built.json,
+        soloJson: built.json,
         characterName: built.characterName,
+        summaryLabel: built.characterName,
         ts: Date.now()
       };
       ctx.storage.set(SIM_IMPORT_STORAGE_KEY, pending);
@@ -11280,6 +11559,439 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         setTimeout(() => {
           if (btn.isConnected) btn.textContent = orig;
         }, 1800);
+      }
+    };
+    const closeModal = () => {
+      if (modalKeydownHandler && typeof document !== "undefined" && typeof document.removeEventListener === "function") {
+        document.removeEventListener("keydown", modalKeydownHandler);
+      }
+      modalKeydownHandler = null;
+      if (typeof document !== "undefined") {
+        document.getElementById(SIM_MODAL_ID)?.remove();
+      }
+    };
+    const openModal = (initialTab = "group") => {
+      if (!ctx || typeof document === "undefined" || !document.body) return;
+      closeModal();
+      const t = ctx.i18n.t;
+      const selfName = ctx.gameData.getCharacterName?.() || "Player";
+      const loadouts = getCombatLoadouts();
+      const cachedProfiles = partyCache.getCachedProfiles();
+      const partyMembers = partyCache.getPartyMembers();
+      let activeTab = initialTab;
+      const overlay = createEl("div", {
+        id: SIM_MODAL_ID,
+        className: "mwi-px-modal-bg open mwi-lite-sim-modal-bg",
+        "data-mwi-lite": "1"
+      });
+      overlay.addEventListener("click", (ev) => {
+        if (ev.target === overlay) closeModal();
+      });
+      const panel = createEl("div", {
+        className: "mwi-px-panel mwi-lite-sim-modal",
+        role: "dialog",
+        "aria-modal": "true"
+      });
+      const head = createEl("div", { className: "mwi-px-head mwi-lite-sim-modal-head" });
+      head.appendChild(
+        createEl("span", {
+          className: "mwi-lite-sim-modal-title",
+          textContent: t("⚔ 战斗模拟器 · 单人 / 组队导入导出", "⚔ Combat Sim · Solo / Group Import & Export")
+        })
+      );
+      const closeX = createEl("button", {
+        type: "button",
+        className: "mwi-px-btn mwi-lite-sim-modal-x",
+        "data-action": "close",
+        textContent: "✕",
+        onClick: () => closeModal()
+      });
+      head.appendChild(closeX);
+      const tabBar = createEl("div", { className: "mwi-lite-sim-tabs" });
+      const groupTabBtn = createEl("button", {
+        type: "button",
+        className: `mwi-px-btn mwi-lite-sim-tab${activeTab === "group" ? " active" : ""}`,
+        "data-tab": "group",
+        textContent: t("👥 组队多人 (1-5人)", "👥 Group / Party (1-5)")
+      });
+      const soloTabBtn = createEl("button", {
+        type: "button",
+        className: `mwi-px-btn mwi-lite-sim-tab${activeTab === "solo" ? " active" : ""}`,
+        "data-tab": "solo",
+        textContent: t("⚔ 单人", "⚔ Solo")
+      });
+      tabBar.appendChild(groupTabBtn);
+      tabBar.appendChild(soloTabBtn);
+      const body = createEl("div", { className: "mwi-lite-sim-modal-body" });
+      const groupPane = createEl("div", {
+        className: "mwi-lite-sim-pane",
+        "data-pane": "group"
+      });
+      const cacheHint = createEl("div", {
+        className: "mwi-lite-sim-hint",
+        textContent: t(
+          `已缓存队友: ${cachedProfiles.length}（在游戏内查看队友资料自动缓存，最多 ${DEFAULT_TEAMMATE_CACHE_MAX} 人，不写入持久存储）`,
+          `Cached teammates: ${cachedProfiles.length} (inspect profiles in-game to auto-cache, max ${DEFAULT_TEAMMATE_CACHE_MAX}, memory-only)`
+        )
+      });
+      groupPane.appendChild(cacheHint);
+      const allRow = createEl("div", { className: "mwi-lite-sim-all-row" });
+      const allLabelRow = createEl("div", { className: "mwi-lite-sim-label-row" });
+      allLabelRow.appendChild(
+        createEl("label", {
+          className: "mwi-lite-sim-label",
+          textContent: t("All players import（全队合并 JSON，优先于下方分槽位）", "All players import (combined JSON, takes precedence over slots below)")
+        })
+      );
+      const clearAllBtn = createEl("button", {
+        type: "button",
+        className: "mwi-px-btn mwi-lite-sim-mini-btn",
+        "data-action": "clear-all",
+        textContent: t("清空", "Clear")
+      });
+      allLabelRow.appendChild(clearAllBtn);
+      const allInput = createEl("input", {
+        type: "text",
+        className: "mwi-px-input mwi-lite-sim-text-input",
+        "data-field": "group-all",
+        placeholder: t('粘贴 {"1":"{...}","2":"{...}"}，留空则按下方 P1-P5 导出/导入', 'Paste {"1":"{...}","2":"{...}"} or leave empty to use P1-P5 below')
+      });
+      clearAllBtn.addEventListener("click", () => {
+        allInput.value = "";
+        setStatus("");
+      });
+      allRow.appendChild(allLabelRow);
+      allRow.appendChild(allInput);
+      groupPane.appendChild(allRow);
+      groupPane.appendChild(
+        createEl("div", {
+          className: "mwi-lite-sim-divider",
+          textContent: t("── 或 / OR（按槽位配置 1–5 号玩家）──", "── OR (Configure Player 1–5 Slots) ──")
+        })
+      );
+      const slotInputs = /* @__PURE__ */ new Map();
+      const slotSelects = /* @__PURE__ */ new Map();
+      const slotBadges = /* @__PURE__ */ new Map();
+      const resolvePickerJson = (val) => {
+        if (!val) return { json: "", label: "" };
+        if (val === "self:") {
+          const built = buildCurrentJson("");
+          return built ? { json: built.json, label: selfName } : { json: "", label: "" };
+        }
+        if (val.startsWith("loadout:")) {
+          const lid = val.slice("loadout:".length);
+          const found = loadouts.find((l) => l.id === lid);
+          const built = buildCurrentJson(lid);
+          return built ? { json: built.json, label: found ? `${selfName}·${found.name}` : selfName } : { json: "", label: "" };
+        }
+        if (val.startsWith("cached:")) {
+          const name = val.slice("cached:".length);
+          const prof = partyCache.getProfile(name);
+          return prof ? { json: prof.json, label: prof.name } : { json: "", label: "" };
+        }
+        return { json: "", label: "" };
+      };
+      const setBadge = (slot, label) => {
+        const badge = slotBadges.get(slot);
+        if (!badge) return;
+        badge.textContent = label;
+        badge.style.display = label ? "inline-block" : "none";
+      };
+      const autoFillTeammates = [];
+      const selfLower = selfName.trim().toLowerCase();
+      for (const memberName of partyMembers) {
+        if (memberName.trim().toLowerCase() === selfLower) continue;
+        const prof = partyCache.getProfile(memberName);
+        if (prof) autoFillTeammates.push(prof);
+        if (autoFillTeammates.length >= 4) break;
+      }
+      const slotsWrap = createEl("div", { className: "mwi-lite-sim-slots" });
+      for (let i = 0; i < SIM_SLOT_KEYS.length; i++) {
+        const slot = SIM_SLOT_KEYS[i];
+        const row = createEl("div", { className: "mwi-lite-sim-slot-row", "data-slot": slot });
+        const meta = createEl("div", { className: "mwi-lite-sim-slot-meta" });
+        meta.appendChild(createEl("span", { className: "mwi-lite-sim-slot-num", textContent: `P${slot}` }));
+        const badge = createEl("span", { className: "mwi-lite-sim-badge" });
+        badge.style.display = "none";
+        slotBadges.set(slot, badge);
+        meta.appendChild(badge);
+        const picker = createEl("select", {
+          className: "mwi-px-input mwi-lite-sim-slot-picker",
+          "data-slot-picker": slot
+        });
+        picker.appendChild(createEl("option", { value: "", textContent: t("空白", "Empty") }));
+        picker.appendChild(createEl("option", { value: "self:", textContent: t(`当前角色 (${selfName})`, `Current (${selfName})`) }));
+        for (const l of loadouts) {
+          picker.appendChild(createEl("option", { value: `loadout:${l.id}`, textContent: t(`配装: ${l.name}`, `Loadout: ${l.name}`) }));
+        }
+        for (const prof of cachedProfiles) {
+          picker.appendChild(createEl("option", { value: `cached:${prof.name}`, textContent: t(`队友: ${prof.name}`, `Teammate: ${prof.name}`) }));
+        }
+        slotSelects.set(slot, picker);
+        meta.appendChild(picker);
+        const input = createEl("input", {
+          type: "text",
+          className: "mwi-px-input mwi-lite-sim-slot-input",
+          "data-slot-input": slot,
+          placeholder: t(`Player ${slot} 单人 JSON（可选）`, `Player ${slot} solo JSON (optional)`)
+        });
+        slotInputs.set(slot, input);
+        picker.addEventListener("change", () => {
+          const picked = resolvePickerJson(picker.value);
+          input.value = picked.json;
+          setBadge(slot, picked.label);
+          setStatus("");
+        });
+        input.addEventListener("input", () => {
+          if (!input.value.trim()) {
+            picker.value = "";
+            setBadge(slot, "");
+          } else {
+            setBadge(slot, t("自定义 JSON", "Custom JSON"));
+          }
+        });
+        if (slot === "1") {
+          const initPick = selectedLoadoutId ? `loadout:${selectedLoadoutId}` : "self:";
+          picker.value = initPick;
+          const picked = resolvePickerJson(initPick);
+          input.value = picked.json;
+          setBadge(slot, picked.label);
+        } else if (autoFillTeammates[i - 1]) {
+          const tm = autoFillTeammates[i - 1];
+          picker.value = `cached:${tm.name}`;
+          input.value = tm.json;
+          setBadge(slot, tm.name);
+        }
+        row.appendChild(meta);
+        row.appendChild(input);
+        slotsWrap.appendChild(row);
+      }
+      groupPane.appendChild(slotsWrap);
+      const soloPane = createEl("div", {
+        className: "mwi-lite-sim-pane",
+        "data-pane": "solo"
+      });
+      const soloTop = createEl("div", { className: "mwi-lite-sim-label-row" });
+      soloTop.appendChild(
+        createEl("label", {
+          className: "mwi-lite-sim-label",
+          textContent: t("选择配装 / 单人 JSON", "Select Loadout / Solo JSON")
+        })
+      );
+      const soloLoadoutSel = createEl("select", {
+        className: "mwi-px-input mwi-lite-sim-slot-picker",
+        "data-field": "solo-loadout"
+      });
+      soloLoadoutSel.appendChild(createEl("option", { value: "", textContent: t(`当前装备 (${selfName})`, `Equipped (${selfName})`) }));
+      for (const l of loadouts) {
+        soloLoadoutSel.appendChild(createEl("option", { value: l.id, textContent: l.name }));
+      }
+      soloLoadoutSel.value = selectedLoadoutId;
+      soloTop.appendChild(soloLoadoutSel);
+      const soloTextarea = createEl("textarea", {
+        className: "mwi-px-input mwi-lite-sim-textarea",
+        "data-field": "solo-json",
+        rows: "7",
+        placeholder: t("粘贴或编辑单人模拟器 JSON...", "Paste or edit Solo simulator JSON...")
+      });
+      const refreshSoloJson = () => {
+        const built = buildCurrentJson(soloLoadoutSel.value || "");
+        soloTextarea.value = built?.json || "";
+      };
+      refreshSoloJson();
+      soloLoadoutSel.addEventListener("change", () => {
+        selectedLoadoutId = soloLoadoutSel.value;
+        refreshSoloJson();
+        setStatus("");
+      });
+      soloPane.appendChild(soloTop);
+      soloPane.appendChild(soloTextarea);
+      body.appendChild(groupPane);
+      body.appendChild(soloPane);
+      const statusEl = createEl("div", { className: "mwi-lite-sim-status", "data-field": "status" });
+      const setStatus = (msg, isError = false) => {
+        statusEl.textContent = msg;
+        statusEl.className = `mwi-lite-sim-status${isError ? " error" : msg ? " ok" : ""}`;
+      };
+      const footer = createEl("div", { className: "mwi-lite-sim-footer" });
+      const importBtn = createEl("button", {
+        type: "button",
+        className: "mwi-px-btn mwi-px-btn-green",
+        "data-action": "import",
+        textContent: t("⚔ 导入模拟器", "⚔ Import to Sim")
+      });
+      const exportBtn = createEl("button", {
+        type: "button",
+        className: "mwi-px-btn",
+        "data-action": "export",
+        textContent: t("导出 / 复制", "Export / Copy")
+      });
+      const closeBtn = createEl("button", {
+        type: "button",
+        className: "mwi-px-btn",
+        "data-action": "close-footer",
+        textContent: t("关闭", "Close"),
+        onClick: () => closeModal()
+      });
+      footer.appendChild(importBtn);
+      footer.appendChild(exportBtn);
+      footer.appendChild(closeBtn);
+      const setTab = (tab) => {
+        activeTab = tab;
+        groupPane.style.display = tab === "group" ? "flex" : "none";
+        soloPane.style.display = tab === "solo" ? "flex" : "none";
+        groupTabBtn.className = `mwi-px-btn mwi-lite-sim-tab${tab === "group" ? " active" : ""}`;
+        soloTabBtn.className = `mwi-px-btn mwi-lite-sim-tab${tab === "solo" ? " active" : ""}`;
+        setStatus("");
+      };
+      groupTabBtn.addEventListener("click", () => setTab("group"));
+      soloTabBtn.addEventListener("click", () => setTab("solo"));
+      setTab(activeTab);
+      const collectCurrentSlots = () => {
+        const slots = {};
+        for (const k of SIM_SLOT_KEYS) {
+          const val = slotInputs.get(k)?.value?.trim() || "";
+          if (val) slots[k] = val;
+        }
+        return slots;
+      };
+      const formatValidationError = (err) => {
+        if (err === "empty" || err === "empty_group") {
+          return t("请至少填写 1 名玩家的有效 JSON", "Please provide valid JSON for at least 1 player");
+        }
+        const slotMatch = err.match(/^slot_(\d)_/);
+        if (slotMatch) {
+          return t(`Player ${slotMatch[1]} JSON 格式无效`, `Player ${slotMatch[1]} JSON is invalid`);
+        }
+        return t("JSON 格式无效，请检查内容", "Invalid JSON format, please check input");
+      };
+      importBtn.addEventListener("click", () => {
+        if (!ctx) return;
+        if (activeTab === "group") {
+          const rawAll = allInput.value.trim();
+          let pending2;
+          let clipboardText = "";
+          if (rawAll) {
+            const parsed = parseGroupAllJson(rawAll);
+            if (!parsed.ok) {
+              setStatus(formatValidationError(parsed.error), true);
+              return;
+            }
+            clipboardText = parsed.value.json;
+            pending2 = {
+              mode: "group",
+              groupAllJson: parsed.value.json,
+              playerCount: parsed.value.count,
+              summaryLabel: `${parsed.value.count} 人`,
+              ts: Date.now()
+            };
+          } else {
+            const built = buildGroupAllJsonFromSlots(collectCurrentSlots());
+            if (!built.ok) {
+              setStatus(formatValidationError(built.error), true);
+              return;
+            }
+            clipboardText = built.value.json;
+            pending2 = {
+              mode: "group",
+              groupPlayers: built.value.normalizedSlots,
+              playerCount: built.value.count,
+              summaryLabel: `${built.value.count} 人`,
+              ts: Date.now()
+            };
+          }
+          const bytes2 = estimatePayloadBytes(pending2);
+          if (bytes2 > MAX_SIM_IMPORT_BYTES) {
+            setStatus(
+              t(
+                `导入数据过大 (${(bytes2 / 1024).toFixed(1)} KB > 29 KB)，请先使用“导出 / 复制”手动粘贴`,
+                `Payload too large (${(bytes2 / 1024).toFixed(1)} KB > 29 KB); use Export / Copy instead`
+              ),
+              true
+            );
+            return;
+          }
+          ctx.storage.set(SIM_IMPORT_STORAGE_KEY, pending2);
+          void copyTextToClipboard(clipboardText);
+          if (typeof window !== "undefined" && typeof window.open === "function") {
+            window.open(`${SIM_DIST_URL}${SIM_IMPORT_HASH}`, "_blank", "noopener");
+          }
+          setStatus(t(`已发送组队方案 (${pending2.playerCount} 人) ✓`, `Sent group setup (${pending2.playerCount} players) ✓`));
+          return;
+        }
+        const soloRes = validateSoloSetJson(soloTextarea.value);
+        if (!soloRes.ok) {
+          setStatus(formatValidationError(soloRes.error), true);
+          return;
+        }
+        const pending = {
+          mode: "solo",
+          json: soloRes.value.normalized,
+          soloJson: soloRes.value.normalized,
+          characterName: selfName,
+          summaryLabel: selfName,
+          ts: Date.now()
+        };
+        const bytes = estimatePayloadBytes(pending);
+        if (bytes > MAX_SIM_IMPORT_BYTES) {
+          setStatus(t("单人数据超过 29 KB 限制", "Solo payload exceeds 29 KB limit"), true);
+          return;
+        }
+        ctx.storage.set(SIM_IMPORT_STORAGE_KEY, pending);
+        void copyTextToClipboard(soloRes.value.normalized);
+        if (typeof window !== "undefined" && typeof window.open === "function") {
+          window.open(`${SIM_DIST_URL}${SIM_IMPORT_HASH}`, "_blank", "noopener");
+        }
+        setStatus(t(`已发送单人方案 (${selfName}) ✓`, `Sent solo setup (${selfName}) ✓`));
+      });
+      exportBtn.addEventListener("click", async () => {
+        if (activeTab === "group") {
+          const rawAll = allInput.value.trim();
+          if (rawAll) {
+            const parsed = parseGroupAllJson(rawAll);
+            if (!parsed.ok) {
+              setStatus(formatValidationError(parsed.error), true);
+              return;
+            }
+            const ok3 = await copyTextToClipboard(parsed.value.json);
+            setStatus(
+              ok3 ? t(`已复制组队 JSON (${parsed.value.count} 人) ✓`, `Copied group JSON (${parsed.value.count} players) ✓`) : t("复制失败", "Copy failed"),
+              !ok3
+            );
+            return;
+          }
+          const built = buildGroupAllJsonFromSlots(collectCurrentSlots());
+          if (!built.ok) {
+            setStatus(formatValidationError(built.error), true);
+            return;
+          }
+          const ok2 = await copyTextToClipboard(built.value.json);
+          setStatus(
+            ok2 ? t(`已复制组队 JSON (${built.value.count} 人) ✓`, `Copied group JSON (${built.value.count} players) ✓`) : t("复制失败", "Copy failed"),
+            !ok2
+          );
+          return;
+        }
+        const soloRes = validateSoloSetJson(soloTextarea.value);
+        if (!soloRes.ok) {
+          setStatus(formatValidationError(soloRes.error), true);
+          return;
+        }
+        const ok = await copyTextToClipboard(soloRes.value.normalized);
+        setStatus(ok ? t("已复制单人 JSON ✓", "Copied solo JSON ✓") : t("复制失败", "Copy failed"), !ok);
+      });
+      panel.appendChild(head);
+      panel.appendChild(tabBar);
+      panel.appendChild(body);
+      panel.appendChild(statusEl);
+      panel.appendChild(footer);
+      overlay.appendChild(panel);
+      document.body.appendChild(overlay);
+      modalKeydownHandler = (e) => {
+        if (e.key === "Escape") closeModal();
+      };
+      if (typeof document.addEventListener === "function") {
+        document.addEventListener("keydown", modalKeydownHandler);
       }
     };
     const createActionBar = (compact) => {
@@ -11324,8 +12036,22 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
           void handleCopyJson(copyBtn);
         }
       });
+      const partyBtn = createEl("button", {
+        type: "button",
+        className: "mwi-px-btn mwi-px-btn-gold",
+        "data-action": "open-party-modal",
+        title: ctx.i18n.t(
+          "打开单人 / 组队多人 (1–5人) 模拟器导入导出弹窗",
+          "Open Solo / Group (1–5 players) Combat Simulator Import/Export modal"
+        ),
+        textContent: ctx.i18n.t("👥 组队/方案", "👥 Party / Sets"),
+        onClick: () => {
+          openModal("group");
+        }
+      });
       bar.appendChild(importBtn);
       bar.appendChild(copyBtn);
+      bar.appendChild(partyBtn);
       return bar;
     };
     const isLoadoutsPanel = (el) => Boolean(el && typeof el.className === "string" && el.className.includes("LoadoutsPanel_"));
@@ -11472,8 +12198,8 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
       id: "combat-sim-export",
       nameZh: "一键导入战斗模拟器",
       nameEn: "1-Click Combat Sim Export",
-      descriptionZh: "一键导出当前角色或战斗配装（含腰带、护符、技能触发、房屋、迷宫升级、公会增益与成就）并自动导入 shykai 新版战斗模拟器",
-      descriptionEn: "1-click export character or combat loadout (with Belt, Talismans, triggers, house, labyrinth, guild buffs & achievements) and auto-import to shykai Combat Simulator",
+      descriptionZh: "一键导出当前角色、战斗配装或 1–5 人组队方案（含腰带、护符、技能触发、房屋、迷宫升级、公会增益与成就）并自动导入 shykai 新版战斗模拟器",
+      descriptionEn: "1-click export character, combat loadout, or 1–5 player party setup (with Belt, Talismans, triggers, house, labyrinth, guild buffs & achievements) and auto-import to shykai Combat Simulator",
       category: "combat",
       defaultEnabled: false,
       routes: ["combat", "labyrinth", "production", "tasks", "other"],
@@ -11491,8 +12217,68 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         .${SIM_EXPORT_BAR_CLASS} .mwi-lite-sim-select { max-width: 120px; font-size: 11px; padding: 2px 4px; min-height: 22px; height: auto; line-height: 1.2; box-sizing: border-box; flex: 0 0 auto; }
         .mwi-lite-sim-settings-box { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px; background: #0e1736; border: 1px solid var(--mwi-px-border-inner, #4f6fc4); }
         .mwi-lite-sim-settings-label { font-size: 12px; font-weight: 700; color: var(--mwi-px-gold, #fde047); }
+        .mwi-lite-sim-modal-bg { padding: 12px; }
+        .mwi-lite-sim-modal { width: min(640px, 95vw); max-height: 88vh; display: flex; flex-direction: column; overflow: hidden; }
+        .mwi-lite-sim-modal-title { font-size: 13px; font-weight: 700; color: var(--mwi-px-gold, #fde047); }
+        .mwi-lite-sim-modal-x { padding: 2px 7px; font-size: 11px; }
+        .mwi-lite-sim-tabs { display: flex; gap: 6px; padding: 8px 12px; background: #0e1736; border-bottom: 1px solid var(--mwi-px-border-inner, #4f6fc4); }
+        .mwi-lite-sim-tab { flex: 1 1 0; padding: 5px 10px; font-size: 12px; opacity: 0.72; }
+        .mwi-lite-sim-tab.active { opacity: 1; border-color: var(--mwi-px-gold, #fde047); color: #fef08a; background: linear-gradient(180deg, #324a8f 0%, #1d2c5e 100%); }
+        .mwi-lite-sim-modal-body { padding: 10px 12px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
+        .mwi-lite-sim-pane { display: flex; flex-direction: column; gap: 8px; }
+        .mwi-lite-sim-hint { font-size: 11px; color: var(--mwi-px-sub, #9dbbff); padding: 4px 8px; background: rgba(18, 28, 59, 0.75); border: 1px solid var(--mwi-px-border-inner, #4f6fc4); }
+        .mwi-lite-sim-all-row { display: flex; flex-direction: column; gap: 4px; }
+        .mwi-lite-sim-label-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+        .mwi-lite-sim-label { font-size: 11.5px; font-weight: 700; color: var(--mwi-px-text, #e2e8f0); }
+        .mwi-lite-sim-mini-btn { padding: 1px 6px; font-size: 10.5px; }
+        .mwi-lite-sim-text-input { width: 100%; font-size: 11px; }
+        .mwi-lite-sim-divider { text-align: center; font-size: 11px; color: var(--mwi-px-muted, #7f95cc); padding: 2px 0; }
+        .mwi-lite-sim-slots { display: flex; flex-direction: column; gap: 6px; }
+        .mwi-lite-sim-slot-row { display: flex; flex-direction: column; gap: 4px; padding: 6px 8px; background: rgba(14, 22, 52, 0.78); border: 1px solid var(--mwi-px-border-inner, #4f6fc4); }
+        .mwi-lite-sim-slot-meta { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+        .mwi-lite-sim-slot-num { font-size: 11.5px; font-weight: 700; color: var(--mwi-px-gold, #fde047); min-width: 24px; }
+        .mwi-lite-sim-badge { font-size: 10.5px; padding: 1px 5px; background: #1d2c5e; border: 1px solid var(--mwi-px-accent, #93c5fd); color: var(--mwi-px-accent, #93c5fd); max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .mwi-lite-sim-slot-picker { margin-left: auto; max-width: 210px; font-size: 11px; padding: 2px 4px; }
+        .mwi-lite-sim-slot-input { width: 100%; font-size: 11px; }
+        .mwi-lite-sim-textarea { width: 100%; min-height: 120px; resize: vertical; font-size: 11px; line-height: 1.35; }
+        .mwi-lite-sim-status { min-height: 16px; padding: 0 12px 4px; font-size: 11.5px; color: var(--mwi-px-muted, #7f95cc); }
+        .mwi-lite-sim-status.ok { color: var(--mwi-px-green, #4ade80); }
+        .mwi-lite-sim-status.error { color: #f87171; }
+        .mwi-lite-sim-footer { display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding: 8px 12px; background: var(--mwi-px-head-bg, #141f46); border-top: 2px solid var(--mwi-px-border-inner, #4f6fc4); }
         `
         );
+        const initCharData = ctx.gameData.getCharacterData?.();
+        if (initCharData?.partyInfo) {
+          partyCache.capturePartyInfo({ partyInfo: initCharData.partyInfo });
+        }
+        const initBattle = ctx.gameData.getBattleData?.();
+        if (initBattle?.players) {
+          partyCache.captureNewBattle(initBattle);
+        }
+        wsUnsubs = [];
+        if (ctx.wsBus && typeof ctx.wsBus.on === "function") {
+          wsUnsubs.push(
+            ctx.wsBus.on("profile_shared", (data) => {
+              if (!ctx) return;
+              const zone = typeof ctx.gameData.getCharacterActions === "function" ? readActiveCombatZone(ctx.gameData) : "/actions/combat/fly";
+              partyCache.captureProfileShared(
+                data,
+                ctx.gameData.getClientData?.() ?? null,
+                buildShykaiSimulatorImportJson,
+                zone
+              );
+            }),
+            ctx.wsBus.on("party_info", (data) => {
+              partyCache.capturePartyInfo(data);
+            }),
+            ctx.wsBus.on("party_updated", (data) => {
+              partyCache.capturePartyInfo(data);
+            }),
+            ctx.wsBus.on("new_battle", (data) => {
+              partyCache.captureNewBattle(data);
+            })
+          );
+        }
         if (!menuRegistered && typeof GM_registerMenuCommand === "function") {
           menuRegistered = true;
           try {
@@ -11503,10 +12289,14 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
           }
         }
         return () => {
+          wsUnsubs.forEach((u) => u());
+          wsUnsubs = [];
+          closeModal();
+          partyCache.clear();
           unregStyle?.();
           unregStyle = null;
           if (typeof document !== "undefined") {
-            document.querySelectorAll(`.${SIM_EXPORT_SLOT_CLASS}, .${SIM_EXPORT_BAR_CLASS}, #${SIM_EXPORT_SETTINGS_ROW_ID}`).forEach((el) => el.remove());
+            document.querySelectorAll(`.${SIM_EXPORT_SLOT_CLASS}, .${SIM_EXPORT_BAR_CLASS}, #${SIM_EXPORT_SETTINGS_ROW_ID}, #${SIM_MODAL_ID}`).forEach((el) => el.remove());
           }
           ctx = null;
         };
@@ -11555,7 +12345,19 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
     const nowFn = opts?.nowFn ?? (() => Date.now());
     const hashRequested = (win.location?.hash || "").includes("mwiHugunnImport=1");
     const pending = store.get(SIM_IMPORT_STORAGE_KEY, null);
-    if (!pending || typeof pending.json !== "string" || !pending.json.trim()) {
+    if (!pending || typeof pending !== "object") {
+      return () => {
+      };
+    }
+    const mode = pending.mode === "group" ? "group" : "solo";
+    const rawSoloJson = typeof pending.soloJson === "string" && pending.soloJson.trim() ? pending.soloJson : typeof pending.json === "string" && pending.json.trim() ? pending.json : "";
+    const rawGroupAllJson = typeof pending.groupAllJson === "string" && pending.groupAllJson.trim() ? pending.groupAllJson : "";
+    const hasGroupPlayers = Boolean(pending.groupPlayers && typeof pending.groupPlayers === "object") && SIM_SLOT_KEYS.some((k) => typeof pending.groupPlayers?.[k] === "string" && pending.groupPlayers[k].trim().length > 0);
+    if (mode === "solo" && !rawSoloJson) {
+      return () => {
+      };
+    }
+    if (mode === "group" && !rawGroupAllJson && !hasGroupPlayers) {
       return () => {
       };
     }
@@ -11569,42 +12371,82 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
       return () => {
       };
     }
+    const dispatchInputEvent = (el) => {
+      try {
+        if (typeof el.dispatchEvent === "function") {
+          el.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+      } catch {
+      }
+    };
     let finished = false;
     const startedAt = nowFn();
     const tryApply = () => {
       if (finished) return true;
-      const inputEl = doc.getElementById("inputSetSolo");
       const importBtn = doc.getElementById("buttonImportSet");
       const soloTab = doc.getElementById("solo-tab");
+      const groupTab = doc.getElementById("group-combat-tab");
       const weaponSelect = doc.getElementById("selectEquipment_weapon");
-      if (!inputEl || !importBtn || !soloTab) return false;
+      if (!importBtn) return false;
       if (weaponSelect && weaponSelect.options && weaponSelect.options.length <= 1) return false;
-      let finalJson = pending.json;
-      try {
-        const parsed = JSON.parse(pending.json);
-        if (parsed?.houseRooms && typeof parsed.houseRooms === "object") {
-          const filtered = {};
-          for (const [roomHrid, lv] of Object.entries(parsed.houseRooms)) {
-            if (doc.querySelector(`[data-house-hrid="${roomHrid}"]`)) {
-              filtered[roomHrid] = Number(lv) || 0;
+      const hasHouseRoom = (roomHrid) => Boolean(doc.querySelector(`[data-house-hrid="${roomHrid}"]`));
+      let toastMsg = "";
+      if (mode === "group") {
+        const groupAllInput = doc.getElementById("inputSetGroupCombatAll");
+        const slotEls = SIM_SLOT_KEYS.map(
+          (k) => doc.getElementById(`inputSetGroupCombatplayer${k}`)
+        );
+        if (!groupTab || !groupAllInput || slotEls.some((el) => !el)) return false;
+        if (!groupTab.classList.contains("active")) {
+          groupTab.click();
+          if (!groupTab.classList.contains("active")) {
+            soloTab?.classList.remove("active");
+            groupTab.classList.add("active");
+          }
+        }
+        let importedCount = 0;
+        if (rawGroupAllJson) {
+          const sanitized = sanitizeGroupAllJsonHouseRooms(rawGroupAllJson, hasHouseRoom);
+          groupAllInput.value = sanitized.json;
+          dispatchInputEvent(groupAllInput);
+          for (const el of slotEls) {
+            el.value = "";
+          }
+          importedCount = sanitized.count || Number(pending.playerCount) || 1;
+        } else {
+          groupAllInput.value = "";
+          for (let i = 0; i < SIM_SLOT_KEYS.length; i++) {
+            const slotKey = SIM_SLOT_KEYS[i];
+            const el = slotEls[i];
+            const rawSlot = pending.groupPlayers?.[slotKey];
+            if (typeof rawSlot === "string" && rawSlot.trim()) {
+              el.value = sanitizeSoloJsonHouseRooms(rawSlot, hasHouseRoom);
+              dispatchInputEvent(el);
+              importedCount++;
+            } else {
+              el.value = "";
             }
           }
-          parsed.houseRooms = filtered;
-          finalJson = JSON.stringify(parsed);
         }
-      } catch {
-      }
-      const groupTab = doc.getElementById("group-combat-tab");
-      if (!soloTab.classList.contains("active")) {
-        soloTab.click();
+        importBtn.click();
+        toastMsg = `MWI · Hugunn: 已自动导入组队方案 (${importedCount} 人)`;
+      } else {
+        const inputEl = doc.getElementById("inputSetSolo");
+        if (!inputEl || !soloTab) return false;
+        const finalJson = sanitizeSoloJsonHouseRooms(rawSoloJson, hasHouseRoom);
         if (!soloTab.classList.contains("active")) {
-          groupTab?.classList.remove("active");
-          soloTab.classList.add("active");
+          soloTab.click();
+          if (!soloTab.classList.contains("active")) {
+            groupTab?.classList.remove("active");
+            soloTab.classList.add("active");
+          }
         }
+        inputEl.value = finalJson;
+        dispatchInputEvent(inputEl);
+        importBtn.click();
+        const name = pending.characterName || pending.summaryLabel || "Player";
+        toastMsg = `MWI · Hugunn: 已自动导入角色 ${name}`;
       }
-      inputEl.value = finalJson;
-      inputEl.dispatchEvent(new Event("input", { bubbles: true }));
-      importBtn.click();
       finished = true;
       store.del(SIM_IMPORT_STORAGE_KEY);
       if (hashRequested && win.history?.replaceState) {
@@ -11614,8 +12456,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         } catch {
         }
       }
-      const name = pending.characterName || "Player";
-      showShykaiImportToast(doc, `MWI · Hugunn: 已自动导入角色 ${name}`, 3e3);
+      showShykaiImportToast(doc, toastMsg, 3e3);
       return true;
     };
     if (tryApply()) return () => {
