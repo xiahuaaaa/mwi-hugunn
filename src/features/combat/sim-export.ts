@@ -15,6 +15,7 @@ import {
   SimPartyCache,
   buildGroupAllJsonFromSlots,
   estimatePayloadBytes,
+  extractConsumablesFromBattlePlayer,
   parseGroupAllJson,
   sanitizeGroupAllJsonHouseRooms,
   sanitizeSoloJsonHouseRooms,
@@ -24,6 +25,7 @@ import {
   type PendingSimImportPayload,
   type SimImportMode,
   type SimSlotKey,
+  type TeammateConsumablesCache,
 } from "./sim-party";
 
 export {
@@ -33,6 +35,7 @@ export {
   SimPartyCache,
   buildGroupAllJsonFromSlots,
   estimatePayloadBytes,
+  extractConsumablesFromBattlePlayer,
   parseGroupAllJson,
   sanitizeGroupAllJsonHouseRooms,
   sanitizeSoloJsonHouseRooms,
@@ -42,6 +45,7 @@ export {
   type PendingSimImportPayload,
   type SimImportMode,
   type SimSlotKey,
+  type TeammateConsumablesCache,
 };
 
 export const SIM_IMPORT_STORAGE_KEY = "mwi_hugunn_sim_import_v1";
@@ -1514,7 +1518,7 @@ export function createCombatSimExportModule(): FeatureModule {
       }
       const initBattle = ctx.gameData.getBattleData?.();
       if (initBattle?.players) {
-        partyCache.captureNewBattle(initBattle);
+        partyCache.capturePartyMessage(initBattle, ctx.gameData.getClientData?.() ?? null);
       }
 
       // Passive WS listeners (0 ws.send, strictly in-memory LRU)
@@ -1535,13 +1539,13 @@ export function createCombatSimExportModule(): FeatureModule {
             );
           }),
           ctx.wsBus.on("party_info", (data) => {
-            partyCache.capturePartyInfo(data);
+            partyCache.capturePartyMessage(data);
           }),
           ctx.wsBus.on("party_updated", (data) => {
-            partyCache.capturePartyInfo(data);
+            partyCache.capturePartyMessage(data);
           }),
           ctx.wsBus.on("new_battle", (data) => {
-            partyCache.captureNewBattle(data);
+            partyCache.capturePartyMessage(data, ctx?.gameData.getClientData?.() ?? null);
           })
         );
       }

@@ -679,4 +679,422 @@ describe("Combat Simulator Solo + Group/Party (1–5 Players) Import/Export", ()
       globalThis.window = prevWin;
     }
   });
+
+  it("extractConsumablesFromBattlePlayer classifies drink vs food with itemDetailMap, itemDetailDict, and regex fallback, padded to 3 slots", () => {
+    const clientDataMap = {
+      itemDetailMap: {
+        "/items/mystery_elixir": { categoryHrid: "/item_categories/drink" },
+        "/items/tea_cake": { categoryHrid: "/item_categories/food" },
+        "/items/apple_gummy": { categoryHrid: "/item_categories/food" },
+        "/items/ultra_magic_coffee": { categoryHrid: "/item_categories/drink" },
+      },
+    };
+
+    // With clientData.itemDetailMap: mystery_elixir -> drink, tea_cake -> food (overrides name regex)
+    const withMap = simExport.extractConsumablesFromBattlePlayer(
+      {
+        combatConsumables: [
+          {
+            itemHrid: "/items/apple_gummy",
+            triggers: [
+              {
+                dependencyHrid: "/combat_trigger_dependencies/self",
+                conditionHrid: "/combat_trigger_conditions/current_hp",
+                comparatorHrid: "/combat_trigger_comparators/less_than",
+                value: 60,
+              },
+            ],
+          },
+          { itemHrid: "/items/tea_cake" },
+          { itemHrid: "/items/mystery_elixir" },
+          { itemHrid: "/items/ultra_magic_coffee" },
+        ],
+      },
+      clientDataMap
+    );
+
+    assert.deepEqual(withMap.food, [
+      { itemHrid: "/items/apple_gummy" },
+      { itemHrid: "/items/tea_cake" },
+      { itemHrid: "" },
+    ]);
+    assert.deepEqual(withMap.drinks, [
+      { itemHrid: "/items/mystery_elixir" },
+      { itemHrid: "/items/ultra_magic_coffee" },
+      { itemHrid: "" },
+    ]);
+    assert.deepEqual(withMap.consumableTriggers, {
+      "/items/apple_gummy": [
+        {
+          dependencyHrid: "/combat_trigger_dependencies/self",
+          conditionHrid: "/combat_trigger_conditions/current_hp",
+          comparatorHrid: "/combat_trigger_comparators/less_than",
+          value: 60,
+        },
+      ],
+    });
+
+    // With clientData.itemDetailDict
+    const withDict = simExport.extractConsumablesFromBattlePlayer(
+      {
+        combatConsumables: [
+          { itemHrid: "/items/custom_potion" },
+          { itemHrid: "/items/dragon_steak" },
+        ],
+      },
+      {
+        itemDetailDict: {
+          "/items/custom_potion": { categoryHrid: "/item_categories/drink" },
+          "/items/dragon_steak": { categoryHrid: "/item_categories/food" },
+        },
+      }
+    );
+    assert.deepEqual(withDict.food, [
+      { itemHrid: "/items/dragon_steak" },
+      { itemHrid: "" },
+      { itemHrid: "" },
+    ]);
+    assert.deepEqual(withDict.drinks, [
+      { itemHrid: "/items/custom_potion" },
+      { itemHrid: "" },
+      { itemHrid: "" },
+    ]);
+
+    // Without clientData: fallback regex /(coffee|tea|drink)/i + cap at 3 slots each
+    const withoutClientData = simExport.extractConsumablesFromBattlePlayer({
+      combatConsumables: [
+        { itemHrid: "/items/apple_gummy" },
+        { itemHrid: "/items/yogurt" },
+        { itemHrid: "/items/spaceberry_cake" },
+        { itemHrid: "/items/extra_food_ignored" },
+        { itemHrid: "/items/ultra_magic_coffee" },
+        { itemHrid: "/items/wisdom_tea" },
+        { itemHrid: "/items/energy_drink" },
+        { itemHrid: "/items/extra_coffee_ignored" },
+      ],
+    });
+    assert.deepEqual(withoutClientData.food, [
+      { itemHrid: "/items/apple_gummy" },
+      { itemHrid: "/items/yogurt" },
+      { itemHrid: "/items/spaceberry_cake" },
+    ]);
+    assert.deepEqual(withoutClientData.drinks, [
+      { itemHrid: "/items/ultra_magic_coffee" },
+      { itemHrid: "/items/wisdom_tea" },
+      { itemHrid: "/items/energy_drink" },
+    ]);
+  });
+
+  it("merges teammate consumables bidirectionally when new_battle arrives BEFORE profile_shared", () => {
+    const cache = new simExport.SimPartyCache(12);
+    const clientData = {
+      itemDetailMap: {
+        "/items/apple_gummy": { categoryHrid: "/item_categories/food" },
+        "/items/spaceberry_cake": { categoryHrid: "/item_categories/food" },
+        "/items/ultra_magic_coffee": { categoryHrid: "/item_categories/drink" },
+        "/items/channeling_coffee": { categoryHrid: "/item_categories/drink" },
+      },
+    };
+    const trigger = {
+      dependencyHrid: "/combat_trigger_dependencies/self",
+      conditionHrid: "/combat_trigger_conditions/current_hp",
+      comparatorHrid: "/combat_trigger_comparators/less_than",
+      value: 70,
+    };
+
+    // 1. new_battle arrives first
+    cache.capturePartyMessage(
+      {
+        type: "new_battle",
+        players: [
+          {
+            name: "MageMate",
+            combatConsumables: [
+              { itemHrid: "/items/apple_gummy", triggers: [trigger] },
+              { itemHrid: "/items/spaceberry_cake" },
+              { itemHrid: "/items/ultra_magic_coffee" },
+              { itemHrid: "/items/channeling_coffee" },
+            ],
+          },
+        ],
+      },
+      clientData,
+      1000
+    );
+
+    // 2. profile_shared arrives later (without actionTypeFoodSlotsMap / actionTypeDrinkSlotsMap)
+    const entry = cache.captureProfileShared(
+      {
+        type: "profile_shared",
+        profile: {
+          sharableCharacter: { name: "MageMate" },
+          characterSkills: [{ skillHrid: "/skills/magic", level: 140 }],
+          wearableItemMap: {},
+          equippedAbilities: [{ abilityHrid: "/abilities/fireball", level: 80 }],
+        },
+      },
+      clientData,
+      simExport.buildShykaiSimulatorImportJson,
+      "/actions/combat/infernal_abyss",
+      2000
+    );
+
+    assert.ok(entry);
+    const parsed = JSON.parse(entry.json);
+    assert.deepEqual(parsed.food["/action_types/combat"], [
+      { itemHrid: "/items/apple_gummy" },
+      { itemHrid: "/items/spaceberry_cake" },
+      { itemHrid: "" },
+    ]);
+    assert.deepEqual(parsed.drinks["/action_types/combat"], [
+      { itemHrid: "/items/ultra_magic_coffee" },
+      { itemHrid: "/items/channeling_coffee" },
+      { itemHrid: "" },
+    ]);
+    assert.deepEqual(parsed.triggerMap["/items/apple_gummy"], [trigger]);
+  });
+
+  it("retroactively hydrates cached teammate profile when profile_shared arrives BEFORE new_battle", () => {
+    const cache = new simExport.SimPartyCache(12);
+    const defaultDrinkTrigger = {
+      dependencyHrid: "/combat_trigger_dependencies/self",
+      conditionHrid: "/combat_trigger_conditions/current_mp",
+      comparatorHrid: "/combat_trigger_comparators/less_than",
+      value: 50,
+    };
+    const customFoodTrigger = {
+      dependencyHrid: "/combat_trigger_dependencies/self",
+      conditionHrid: "/combat_trigger_conditions/current_hp",
+      comparatorHrid: "/combat_trigger_comparators/less_than",
+      value: 65,
+    };
+    const clientData = {
+      itemDetailMap: {
+        "/items/apple_gummy": { categoryHrid: "/item_categories/food" },
+        "/items/ultra_magic_coffee": {
+          categoryHrid: "/item_categories/drink",
+          consumableDetail: { defaultCombatTriggers: [defaultDrinkTrigger] },
+        },
+      },
+    };
+
+    // 1. profile_shared arrives first -> initially empty food/drinks
+    const initial = cache.captureProfileShared(
+      {
+        type: "profile_shared",
+        profile: {
+          sharableCharacter: { name: "TankMate" },
+          characterSkills: [{ skillHrid: "/skills/defense", level: 132 }],
+          wearableItemMap: {},
+          equippedAbilities: [],
+        },
+      },
+      clientData,
+      simExport.buildShykaiSimulatorImportJson,
+      "/actions/combat/infernal_abyss",
+      1000
+    );
+    assert.ok(initial);
+    const beforeBattle = JSON.parse(initial.json);
+    assert.deepEqual(beforeBattle.food["/action_types/combat"], [
+      { itemHrid: "" },
+      { itemHrid: "" },
+      { itemHrid: "" },
+    ]);
+    assert.deepEqual(beforeBattle.drinks["/action_types/combat"], [
+      { itemHrid: "" },
+      { itemHrid: "" },
+      { itemHrid: "" },
+    ]);
+
+    // 2. new_battle arrives later -> retroactively patches cached JSON in place
+    cache.capturePartyMessage(
+      {
+        type: "new_battle",
+        players: [
+          {
+            name: "TankMate",
+            combatConsumables: [
+              { itemHrid: "/items/apple_gummy", triggers: [customFoodTrigger] },
+              { itemHrid: "/items/ultra_magic_coffee" },
+            ],
+          },
+        ],
+      },
+      clientData,
+      2000
+    );
+
+    const hydrated = cache.getProfile("TankMate");
+    assert.ok(hydrated);
+    const afterBattle = JSON.parse(hydrated.json);
+    assert.deepEqual(afterBattle.food["/action_types/combat"], [
+      { itemHrid: "/items/apple_gummy" },
+      { itemHrid: "" },
+      { itemHrid: "" },
+    ]);
+    assert.deepEqual(afterBattle.drinks["/action_types/combat"], [
+      { itemHrid: "/items/ultra_magic_coffee" },
+      { itemHrid: "" },
+      { itemHrid: "" },
+    ]);
+    assert.deepEqual(afterBattle.triggerMap["/items/apple_gummy"], [customFoodTrigger]);
+    assert.deepEqual(afterBattle.triggerMap["/items/ultra_magic_coffee"], [defaultDrinkTrigger]);
+  });
+
+  it("bounds consumablesByName strictly to maxEntries with LRU eviction", () => {
+    const cache = new simExport.SimPartyCache(4);
+
+    for (let i = 1; i <= 6; i++) {
+      cache.capturePartyMessage({
+        type: "new_battle",
+        players: [
+          {
+            name: `Runner${i}`,
+            combatConsumables: [
+              { itemHrid: `/items/food_${i}` },
+              { itemHrid: `/items/coffee_${i}` },
+            ],
+          },
+        ],
+      });
+    }
+
+    assert.equal(cache.consumablesSize(), 4);
+    assert.equal(cache.getConsumables("Runner1"), null);
+    assert.equal(cache.getConsumables("Runner2"), null);
+    assert.ok(cache.getConsumables("Runner3"));
+    assert.ok(cache.getConsumables("Runner6"));
+
+    // Refreshing Runner3 moves it to MRU so Runner4 becomes oldest and is evicted next
+    cache.capturePartyMessage({
+      type: "new_battle",
+      players: [
+        {
+          name: "Runner3",
+          combatConsumables: [{ itemHrid: "/items/apple_gummy" }],
+        },
+        {
+          name: "Runner7",
+          combatConsumables: [{ itemHrid: "/items/ultra_magic_coffee" }],
+        },
+      ],
+    });
+
+    assert.equal(cache.consumablesSize(), 4);
+    assert.equal(cache.getConsumables("Runner4"), null);
+    assert.ok(cache.getConsumables("Runner3"));
+    assert.ok(cache.getConsumables("Runner7"));
+
+    cache.clear();
+    assert.equal(cache.consumablesSize(), 0);
+  });
+
+  it("wsBus new_battle listener passes clientData and populates teammate food/drinks in Group modal with zero GM writes", () => {
+    const { mockDoc, createMockEl } = createInteractiveMockDom();
+    const battlePanel = createMockEl("div", "BattlePanel_battlePanel__abc");
+    battlePanel.appendChild(createMockEl("div", "TabsComponent_tabsContainer__top"));
+    mockDoc.body.appendChild(battlePanel);
+
+    const wsHandlers = new Map();
+    const storageWrites = [];
+    const clientData = {
+      itemDetailMap: {
+        "/items/apple_gummy": { categoryHrid: "/item_categories/food" },
+        "/items/mystery_brew": { categoryHrid: "/item_categories/drink" },
+      },
+    };
+
+    const prevDoc = globalThis.document;
+    globalThis.document = mockDoc;
+    try {
+      const mod = simExport.createCombatSimExportModule();
+      const dispose = mod.init({
+        wsBus: {
+          on(type, fn) {
+            if (!wsHandlers.has(type)) wsHandlers.set(type, new Set());
+            wsHandlers.get(type).add(fn);
+            return () => wsHandlers.get(type)?.delete(fn);
+          },
+        },
+        gameData: {
+          getCharacterData: () => ({}),
+          getReactGameCore: () => null,
+          getCharacterLoadouts: () => ({}),
+          getCharacterName: () => "adudu",
+          getCharacterSkills: () => [{ skillHrid: "/skills/attack", level: 120 }],
+          getCharacterItems: () => [],
+          getCharacterAbilities: () => [],
+          getAbilityCombatTriggers: () => ({}),
+          getActionTypeDrinkSlots: () => new Map(),
+          getHouseRooms: () => new Map(),
+          getCharacterTalismans: () => [],
+          getClientData: () => clientData,
+          getCharacterActions: () => [],
+          getBattleData: () => null,
+        },
+        i18n: { t: (zh) => zh },
+        storage: {
+          set: (k, v) => storageWrites.push({ k, v }),
+          get: () => null,
+          del() {},
+        },
+        addStyle: () => () => {},
+      });
+
+      // profile_shared arrives before new_battle
+      for (const fn of wsHandlers.get("profile_shared") || []) {
+        fn({
+          type: "profile_shared",
+          profile: {
+            sharableCharacter: { name: "TeammateB" },
+            characterSkills: [{ skillHrid: "/skills/ranged", level: 130 }],
+            wearableItemMap: {},
+            equippedAbilities: [],
+          },
+        });
+      }
+      for (const fn of wsHandlers.get("new_battle") || []) {
+        fn({
+          type: "new_battle",
+          players: [
+            { name: "adudu", combatConsumables: [] },
+            {
+              name: "TeammateB",
+              combatConsumables: [
+                { itemHrid: "/items/apple_gummy" },
+                { itemHrid: "/items/mystery_brew" },
+              ],
+            },
+          ],
+        });
+      }
+      assert.equal(storageWrites.length, 0);
+
+      mod.onDom(mockDoc);
+      const partyBtn = mockDoc.querySelector('[data-action="open-party-modal"]');
+      assert.ok(partyBtn);
+      partyBtn.click();
+
+      const modal = mockDoc.getElementById("mwi-lite-sim-modal");
+      assert.ok(modal);
+      const p2Input = modal.querySelector('[data-slot-input="2"]');
+      const p2 = JSON.parse(p2Input.value);
+      assert.equal(p2.player.rangedLevel, 130);
+      assert.deepEqual(p2.food["/action_types/combat"], [
+        { itemHrid: "/items/apple_gummy" },
+        { itemHrid: "" },
+        { itemHrid: "" },
+      ]);
+      assert.deepEqual(p2.drinks["/action_types/combat"], [
+        { itemHrid: "/items/mystery_brew" },
+        { itemHrid: "" },
+        { itemHrid: "" },
+      ]);
+
+      dispose();
+    } finally {
+      globalThis.document = prevDoc;
+    }
+  });
 });
