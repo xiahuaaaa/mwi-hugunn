@@ -2,7 +2,7 @@
 // @name         MWI · Hugunn
 // @name:zh-CN   MWI · Hugunn
 // @namespace    https://milkywayidle.com/mwi-hugunn
-// @version      1.13.0
+// @version      1.13.1
 // @description  Tired of reinstalling a pile of laggy, mismatched scripts on every device? Fast! Lightweight! One script is all you need—come fight me if it's not! 15-in-1 MWI suite, zero deps & 100% read-only.
 // @description:zh-CN 受够了换设备就重装一堆卡顿又杂乱的脚本？快速！轻量！一个就够！不好用你来打我！15合1 MWI 聚合插件（市场/规划/迷宫/战斗），零依赖纯只读。
 // @author       adudu
@@ -2751,7 +2751,7 @@
   }
 
   // src/core/version.ts
-  var HUGUNN_VERSION = true ? "1.13.0" : "dev";
+  var HUGUNN_VERSION = true ? "1.13.1" : "dev";
 
   // src/core/settings-ui.ts
   var SETTINGS_BTN_ID = "mwi-lite-settings-btn";
@@ -10968,18 +10968,83 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
     };
     return { name, input };
   }
+  function extractPlayerName(item) {
+    if (typeof item === "string") return item.trim();
+    if (!isPlainObject(item)) return "";
+    const raw = item.character?.name || item.sharableCharacter?.name || item.combatUnit?.name || item.characterName || item.name || "";
+    return String(raw).trim();
+  }
+  function normalizeConsumableTriggers(raw) {
+    if (!Array.isArray(raw)) return [];
+    const out = [];
+    for (const t of raw) {
+      if (!isPlainObject(t)) continue;
+      const dep = String(t.dependencyHrid || "");
+      const cond = String(t.conditionHrid || "");
+      const comp = String(t.comparatorHrid || "");
+      if (!dep || !cond || !comp) continue;
+      const val = Number(t.value);
+      out.push({
+        dependencyHrid: dep,
+        conditionHrid: cond,
+        comparatorHrid: comp,
+        value: Number.isFinite(val) ? val : 0
+      });
+    }
+    return out;
+  }
+  function padConsumableSlots(items) {
+    const out = [];
+    for (let i = 0; i < 3; i++) {
+      out.push({ itemHrid: items[i]?.itemHrid ? String(items[i].itemHrid) : "" });
+    }
+    return out;
+  }
+  function hasNonEmptyConsumables(slots) {
+    if (!Array.isArray(slots)) return false;
+    for (const slot of slots) {
+      const hrid = typeof slot === "string" ? slot.trim() : isPlainObject(slot) ? String(slot.itemHrid || "").trim() : "";
+      if (hrid) return true;
+    }
+    return false;
+  }
+  function getClientItemDetail(clientData, itemHrid) {
+    if (!clientData || !itemHrid) return null;
+    return clientData.itemDetailMap?.[itemHrid] ?? clientData.itemDetailDict?.[itemHrid] ?? null;
+  }
+  function extractConsumablesFromBattlePlayer(battlePlayer, clientData) {
+    const rawList = Array.isArray(battlePlayer?.combatConsumables) ? battlePlayer.combatConsumables : [];
+    const foodList = [];
+    const drinkList = [];
+    const consumableTriggers = {};
+    for (const entry of rawList) {
+      if (!isPlainObject(entry)) continue;
+      const itemHrid = String(entry.itemHrid || "").trim();
+      if (!itemHrid) continue;
+      const itemDetail = getClientItemDetail(clientData, itemHrid);
+      const categoryHrid = typeof itemDetail?.categoryHrid === "string" ? itemDetail.categoryHrid : "";
+      const isDrink = categoryHrid ? categoryHrid === "/item_categories/drink" : /(coffee|tea|drink)/i.test(itemHrid);
+      if (isDrink) {
+        if (drinkList.length < 3) drinkList.push({ itemHrid });
+      } else {
+        if (foodList.length < 3) foodList.push({ itemHrid });
+      }
+      if (Array.isArray(entry.triggers)) {
+        consumableTriggers[itemHrid] = normalizeConsumableTriggers(entry.triggers);
+      }
+    }
+    return {
+      food: padConsumableSlots(foodList),
+      drinks: padConsumableSlots(drinkList),
+      consumableTriggers
+    };
+  }
   function extractUniqueNames(entries, maxCount = 5) {
     if (!Array.isArray(entries)) return [];
     const out = [];
     const seen = /* @__PURE__ */ new Set();
     for (const item of entries) {
-      let raw = "";
-      if (typeof item === "string") {
-        raw = item;
-      } else if (isPlainObject(item)) {
-        raw = item.character?.name || item.sharableCharacter?.name || item.combatUnit?.name || item.characterName || item.name || "";
-      }
-      const name = String(raw).trim();
+      const name = extractPlayerName(item);
       if (!name) continue;
       const key = name.toLowerCase();
       if (seen.has(key)) continue;
@@ -10992,20 +11057,90 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
   var SimPartyCache = class {
     maxEntries;
     profiles = /* @__PURE__ */ new Map();
+    consumablesByName = /* @__PURE__ */ new Map();
     partyMembers = [];
     constructor(maxEntries = DEFAULT_TEAMMATE_CACHE_MAX) {
       this.maxEntries = Math.max(1, Math.floor(maxEntries));
     }
+    setConsumablesLru(key, consumables) {
+      if (this.consumablesByName.has(key)) {
+        this.consumablesByName.delete(key);
+      }
+      this.consumablesByName.set(key, consumables);
+      while (this.consumablesByName.size > this.maxEntries) {
+        const oldestKey = this.consumablesByName.keys().next().value;
+        if (oldestKey === void 0) break;
+        this.consumablesByName.delete(oldestKey);
+      }
+    }
+    patchCachedProfileConsumables(key, consumables, clientData, nowMs = Date.now()) {
+      const existing = this.profiles.get(key);
+      if (!existing) return;
+      const hasFood = hasNonEmptyConsumables(consumables.food);
+      const hasDrinks = hasNonEmptyConsumables(consumables.drinks);
+      const triggerEntries = Object.entries(consumables.consumableTriggers);
+      if (!hasFood && !hasDrinks && triggerEntries.length === 0) return;
+      try {
+        const parsed = JSON.parse(existing.json);
+        if (!isPlainObject(parsed)) return;
+        if (hasFood) {
+          if (!isPlainObject(parsed.food)) parsed.food = {};
+          parsed.food["/action_types/combat"] = padConsumableSlots(consumables.food);
+        }
+        if (hasDrinks) {
+          if (!isPlainObject(parsed.drinks)) parsed.drinks = {};
+          parsed.drinks["/action_types/combat"] = padConsumableSlots(consumables.drinks);
+        }
+        if (!isPlainObject(parsed.triggerMap)) parsed.triggerMap = {};
+        for (const [itemHrid, triggers] of triggerEntries) {
+          parsed.triggerMap[itemHrid] = triggers;
+        }
+        for (const slot of [...consumables.food, ...consumables.drinks]) {
+          if (!slot.itemHrid || parsed.triggerMap[slot.itemHrid] !== void 0) continue;
+          const defaultTriggers = normalizeConsumableTriggers(
+            getClientItemDetail(clientData, slot.itemHrid)?.consumableDetail?.defaultCombatTriggers
+          );
+          if (defaultTriggers.length > 0) {
+            parsed.triggerMap[slot.itemHrid] = defaultTriggers;
+          }
+        }
+        existing.json = JSON.stringify(parsed);
+        existing.updatedAt = nowMs;
+      } catch {
+      }
+    }
     captureProfileShared(payload, clientData, buildSoloFn, zone, nowMs = Date.now()) {
       const extracted = extractProfileSharedSimInput(payload, clientData, zone);
       if (!extracted) return null;
+      const key = extracted.name.toLowerCase();
+      const cachedConsumables = this.consumablesByName.get(key);
+      if (cachedConsumables) {
+        if (!hasNonEmptyConsumables(extracted.input.foodSlots) && hasNonEmptyConsumables(cachedConsumables.food)) {
+          extracted.input.foodSlots = padConsumableSlots(cachedConsumables.food);
+        }
+        if (!hasNonEmptyConsumables(extracted.input.drinkSlots) && hasNonEmptyConsumables(cachedConsumables.drinks)) {
+          extracted.input.drinkSlots = padConsumableSlots(cachedConsumables.drinks);
+        }
+        const triggerEntries = Object.entries(cachedConsumables.consumableTriggers);
+        if (triggerEntries.length > 0) {
+          const mergedTriggers = {};
+          for (const [k, v] of toEntries(extracted.input.consumableCombatTriggers)) {
+            mergedTriggers[k] = v;
+          }
+          for (const [itemHrid, triggers] of triggerEntries) {
+            if (mergedTriggers[itemHrid] === void 0) {
+              mergedTriggers[itemHrid] = triggers;
+            }
+          }
+          extracted.input.consumableCombatTriggers = mergedTriggers;
+        }
+      }
       const built = buildSoloFn(extracted.input);
       const entry = {
         name: extracted.name,
         json: JSON.stringify(built),
         updatedAt: nowMs
       };
-      const key = extracted.name.toLowerCase();
       if (this.profiles.has(key)) {
         this.profiles.delete(key);
       }
@@ -11023,18 +11158,39 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
       this.partyMembers = extractUniqueNames(slots, 5);
       return this.partyMembers;
     }
-    captureNewBattle(payload) {
+    captureNewBattle(payload, clientData, nowMs = Date.now()) {
       const players = payload?.players;
       if (!Array.isArray(players) || players.length === 0) return this.partyMembers;
       const names = extractUniqueNames(players, 5);
       if (names.length > 0) {
         this.partyMembers = names;
       }
+      for (const player of players) {
+        if (!isPlainObject(player) || !Array.isArray(player.combatConsumables)) continue;
+        const name = extractPlayerName(player);
+        if (!name) continue;
+        const consumables = extractConsumablesFromBattlePlayer(player, clientData);
+        const hasAny = hasNonEmptyConsumables(consumables.food) || hasNonEmptyConsumables(consumables.drinks) || Object.keys(consumables.consumableTriggers).length > 0;
+        if (!hasAny) continue;
+        const key = name.toLowerCase();
+        this.setConsumablesLru(key, { ...consumables, updatedAt: nowMs });
+        this.patchCachedProfileConsumables(key, consumables, clientData, nowMs);
+      }
       return this.partyMembers;
+    }
+    capturePartyMessage(payload, clientData, nowMs = Date.now()) {
+      if (Array.isArray(payload?.players)) {
+        return this.captureNewBattle(payload, clientData, nowMs);
+      }
+      return this.capturePartyInfo(payload);
     }
     getProfile(name) {
       if (!name) return null;
       return this.profiles.get(name.trim().toLowerCase()) ?? null;
+    }
+    getConsumables(name) {
+      if (!name) return null;
+      return this.consumablesByName.get(name.trim().toLowerCase()) ?? null;
     }
     getCachedProfiles() {
       return Array.from(this.profiles.values()).reverse();
@@ -11045,8 +11201,12 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
     size() {
       return this.profiles.size;
     }
+    consumablesSize() {
+      return this.consumablesByName.size;
+    }
     clear() {
       this.profiles.clear();
+      this.consumablesByName.clear();
       this.partyMembers = [];
     }
   };
@@ -12253,7 +12413,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         }
         const initBattle = ctx.gameData.getBattleData?.();
         if (initBattle?.players) {
-          partyCache.captureNewBattle(initBattle);
+          partyCache.capturePartyMessage(initBattle, ctx.gameData.getClientData?.() ?? null);
         }
         wsUnsubs = [];
         if (ctx.wsBus && typeof ctx.wsBus.on === "function") {
@@ -12269,13 +12429,13 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
               );
             }),
             ctx.wsBus.on("party_info", (data) => {
-              partyCache.capturePartyInfo(data);
+              partyCache.capturePartyMessage(data);
             }),
             ctx.wsBus.on("party_updated", (data) => {
-              partyCache.capturePartyInfo(data);
+              partyCache.capturePartyMessage(data);
             }),
             ctx.wsBus.on("new_battle", (data) => {
-              partyCache.captureNewBattle(data);
+              partyCache.capturePartyMessage(data, ctx?.gameData.getClientData?.() ?? null);
             })
           );
         }
