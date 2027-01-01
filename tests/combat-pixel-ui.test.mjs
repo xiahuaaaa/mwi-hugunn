@@ -177,4 +177,13 @@ describe("Combat Detail Modal — Native Item Icons", () => {
     assert.ok(fallbackHtml.includes("远古巨龙之眼"));
     assert.ok(fallbackHtml.includes("苹果软糖"));
   });
+
+  it("applies tabular-nums to the combat loot bar for steady numeric width across wave updates", () => {
+    const css = uiMod.getCombatPixelStyles({
+      counterId: "mwi-lite-combat-counter",
+      lootBarId: "mwi-lite-combat-loot-bar",
+      modalId: "mwi-lite-combat-modal",
+    });
+    assert.match(css, /#mwi-lite-combat-loot-bar\s*\{[^}]*font-variant-numeric:\s*tabular-nums;/);
+  });
 });
