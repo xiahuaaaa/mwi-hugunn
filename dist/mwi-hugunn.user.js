@@ -2,7 +2,7 @@
 // @name         MWI · Hugunn
 // @name:zh-CN   MWI · Hugunn
 // @namespace    https://milkywayidle.com/mwi-hugunn
-// @version      1.13.1
+// @version      1.13.2
 // @description  Tired of reinstalling a pile of laggy, mismatched scripts on every device? Fast! Lightweight! One script is all you need—come fight me if it's not! 15-in-1 MWI suite, zero deps & 100% read-only.
 // @description:zh-CN 受够了换设备就重装一堆卡顿又杂乱的脚本？快速！轻量！一个就够！不好用你来打我！15合1 MWI 聚合插件（市场/规划/迷宫/战斗），零依赖纯只读。
 // @author       adudu
@@ -2751,7 +2751,7 @@
   }
 
   // src/core/version.ts
-  var HUGUNN_VERSION = true ? "1.13.1" : "dev";
+  var HUGUNN_VERSION = true ? "1.13.2" : "dev";
 
   // src/core/settings-ui.ts
   var SETTINGS_BTN_ID = "mwi-lite-settings-btn";
@@ -4137,7 +4137,7 @@
     const m = `#${modalId}`;
     return `
     #${counterId} { color: #dbeafe; margin-left: 6px; font: 12px var(--mwi-px-mono); white-space: nowrap; }
-    #${lootBarId} { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px; padding: 6px 10px; margin: 5px 2px 7px; font-size: 12px; line-height: 1.4; }
+    #${lootBarId} { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px; padding: 6px 10px; margin: 5px 2px 7px; font-size: 12px; line-height: 1.4; font-variant-numeric: tabular-nums; }
     #${lootBarId} .mwi-combat-bar-metrics { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 5px; }
     #${lootBarId} .mwi-combat-dot { color: #5b72b4; font-weight: 700; }
     #${lootBarId} .mwi-combat-bar-actions { display: inline-flex; align-items: center; gap: 6px; }
@@ -4496,7 +4496,8 @@
       if (!session || !engine || !session.players.length) {
         return { analyses: [], primary: null, mapHrid, mapName, difficultyTier, isDungeon };
       }
-      const durationSec = session.startTimeSec > 0 ? Math.max(1, Date.now() / 1e3 - session.startTimeSec) : 1;
+      const refSec = session.lastUpdatedTs > 0 ? session.lastUpdatedTs / 1e3 : Date.now() / 1e3;
+      const durationSec = session.startTimeSec > 0 ? Math.max(1, refSec - session.startTimeSec) : 1;
       const analyses = session.players.map(
         (player) => engine.analyzePlayer({
           clientData,
@@ -4772,10 +4773,10 @@
         }
         return;
       }
-      priceBtnEl.style.display = "";
       const bar = renderLootBarState({ primary, priceMode, i18n: ctx.i18n });
       if (bar.signature !== lastBarSignature) {
         lastBarSignature = bar.signature;
+        priceBtnEl.style.display = "";
         metricsEl.innerHTML = bar.metricsHtml;
         priceBtnEl.textContent = bar.priceLabel;
         detailsBtnEl.innerHTML = `${PIXEL_BAR_ICON_SVG}<span>${escapeHtml(bar.detailsLabel)}</span>`;
@@ -4833,7 +4834,7 @@
           }),
           ctx.wsBus.on("action_completed", (data) => {
             if (isCombatAction(data?.endCharacterAction)) trackAction(data.endCharacterAction);
-            if (session) renderAll();
+            if (session && !session.fromNewBattle) renderAll();
           }),
           ctx.wsBus.on("actions_updated", (data) => {
             const actions = ctx?.gameData.getCharacterActions() || [];

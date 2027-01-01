@@ -112,7 +112,7 @@ export function getCombatPixelStyles(ids: { counterId: string; lootBarId: string
   const m = `#${modalId}`;
   return `
     #${counterId} { color: #dbeafe; margin-left: 6px; font: 12px var(--mwi-px-mono); white-space: nowrap; }
-    #${lootBarId} { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px; padding: 6px 10px; margin: 5px 2px 7px; font-size: 12px; line-height: 1.4; }
+    #${lootBarId} { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px; padding: 6px 10px; margin: 5px 2px 7px; font-size: 12px; line-height: 1.4; font-variant-numeric: tabular-nums; }
     #${lootBarId} .mwi-combat-bar-metrics { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 5px; }
     #${lootBarId} .mwi-combat-dot { color: #5b72b4; font-weight: 700; }
     #${lootBarId} .mwi-combat-bar-actions { display: inline-flex; align-items: center; gap: 6px; }

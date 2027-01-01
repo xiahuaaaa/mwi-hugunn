@@ -117,7 +117,8 @@ export function createCombatLightTrackerModule(): FeatureModule {
     if (!session || !engine || !session.players.length) {
       return { analyses: [] as PlayerBattleAnalysis[], primary: null as PlayerBattleAnalysis | null, mapHrid, mapName, difficultyTier, isDungeon };
     }
-    const durationSec = session.startTimeSec > 0 ? Math.max(1, Date.now() / 1000 - session.startTimeSec) : 1;
+    const refSec = session.lastUpdatedTs > 0 ? session.lastUpdatedTs / 1000 : Date.now() / 1000;
+    const durationSec = session.startTimeSec > 0 ? Math.max(1, refSec - session.startTimeSec) : 1;
     const analyses = session.players.map((player) =>
       engine!.analyzePlayer({
         clientData, mapHrid, difficultyTier, durationSec, runCount: session!.runCount,
@@ -359,10 +360,10 @@ export function createCombatLightTrackerModule(): FeatureModule {
       return;
     }
 
-    priceBtnEl.style.display = "";
     const bar = renderLootBarState({ primary, priceMode, i18n: ctx.i18n });
     if (bar.signature !== lastBarSignature) {
       lastBarSignature = bar.signature;
+      priceBtnEl.style.display = "";
       metricsEl.innerHTML = bar.metricsHtml;
       priceBtnEl.textContent = bar.priceLabel;
       detailsBtnEl.innerHTML = `${PIXEL_BAR_ICON_SVG}<span>${escapeHtml(bar.detailsLabel)}</span>`;
@@ -411,7 +412,7 @@ export function createCombatLightTrackerModule(): FeatureModule {
         }),
         ctx.wsBus.on("action_completed", (data) => {
           if (isCombatAction(data?.endCharacterAction)) trackAction(data.endCharacterAction);
-          if (session) renderAll();
+          if (session && !session.fromNewBattle) renderAll();
         }),
         ctx.wsBus.on("actions_updated", (data) => {
           const actions = ctx?.gameData.getCharacterActions() || [];
