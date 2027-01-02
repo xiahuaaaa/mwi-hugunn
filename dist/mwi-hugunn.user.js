@@ -2,7 +2,7 @@
 // @name         MWI · Hugunn
 // @name:zh-CN   MWI · Hugunn
 // @namespace    https://milkywayidle.com/mwi-hugunn
-// @version      1.13.2
+// @version      1.13.3
 // @description  Tired of reinstalling a pile of laggy, mismatched scripts on every device? Fast! Lightweight! One script is all you need—come fight me if it's not! 15-in-1 MWI suite, zero deps & 100% read-only.
 // @description:zh-CN 受够了换设备就重装一堆卡顿又杂乱的脚本？快速！轻量！一个就够！不好用你来打我！15合1 MWI 聚合插件（市场/规划/迷宫/战斗），零依赖纯只读。
 // @author       adudu
@@ -2751,7 +2751,7 @@
   }
 
   // src/core/version.ts
-  var HUGUNN_VERSION = true ? "1.13.2" : "dev";
+  var HUGUNN_VERSION = true ? "1.13.3" : "dev";
 
   // src/core/settings-ui.ts
   var SETTINGS_BTN_ID = "mwi-lite-settings-btn";
@@ -10783,7 +10783,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
 
   // src/features/combat/sim-party.ts
   var SIM_SLOT_KEYS = ["1", "2", "3", "4", "5"];
-  var MAX_SIM_IMPORT_BYTES = 29 * 1024;
+  var MAX_SIM_IMPORT_BYTES = 128 * 1024;
   var DEFAULT_TEAMMATE_CACHE_MAX = 12;
   function isPlainObject(v) {
     return Boolean(v) && typeof v === "object" && !Array.isArray(v);
@@ -12063,10 +12063,11 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
           }
           const bytes2 = estimatePayloadBytes(pending2);
           if (bytes2 > MAX_SIM_IMPORT_BYTES) {
+            const maxKb = Math.round(MAX_SIM_IMPORT_BYTES / 1024);
             setStatus(
               t(
-                `导入数据过大 (${(bytes2 / 1024).toFixed(1)} KB > 29 KB)，请先使用“导出 / 复制”手动粘贴`,
-                `Payload too large (${(bytes2 / 1024).toFixed(1)} KB > 29 KB); use Export / Copy instead`
+                `导入数据过大 (${(bytes2 / 1024).toFixed(1)} KB > ${maxKb} KB)，请先使用“导出 / 复制”手动粘贴`,
+                `Payload too large (${(bytes2 / 1024).toFixed(1)} KB > ${maxKb} KB); use Export / Copy instead`
               ),
               true
             );
@@ -12095,7 +12096,11 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         };
         const bytes = estimatePayloadBytes(pending);
         if (bytes > MAX_SIM_IMPORT_BYTES) {
-          setStatus(t("单人数据超过 29 KB 限制", "Solo payload exceeds 29 KB limit"), true);
+          const maxKb = Math.round(MAX_SIM_IMPORT_BYTES / 1024);
+          setStatus(
+            t(`单人数据超过 ${maxKb} KB 限制`, `Solo payload exceeds ${maxKb} KB limit`),
+            true
+          );
           return;
         }
         ctx.storage.set(SIM_IMPORT_STORAGE_KEY, pending);

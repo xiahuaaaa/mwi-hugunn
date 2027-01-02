@@ -638,14 +638,14 @@ describe("Combat Simulator Solo + Group/Party (1–5 Players) Import/Export", ()
       assert.equal(typeof copiedGroup["1"], "string");
       assert.equal(JSON.parse(copiedGroup["2"]).player.magicLevel, 135);
 
-      // Import to Sim in Group tab -> writes compact < 30 KB payload and opens shykai URL
+      // Import to Sim in Group tab -> writes transient payload within MAX_SIM_IMPORT_BYTES and opens shykai URL
       const importBtn = modal.querySelector('[data-action="import"]');
       importBtn.click();
       assert.equal(storageWrites.length, 1);
       assert.equal(storageWrites[0].k, simExport.SIM_IMPORT_STORAGE_KEY);
       assert.equal(storageWrites[0].v.mode, "group");
       assert.equal(storageWrites[0].v.playerCount, 2);
-      assert.ok(simExport.estimatePayloadBytes(storageWrites[0].v) < 30 * 1024);
+      assert.ok(simExport.estimatePayloadBytes(storageWrites[0].v) <= simExport.MAX_SIM_IMPORT_BYTES);
       assert.equal(openedUrl, `${simExport.SIM_DIST_URL}${simExport.SIM_IMPORT_HASH}`);
 
       // Switch to Solo tab & copy
@@ -1095,6 +1095,206 @@ describe("Combat Simulator Solo + Group/Party (1–5 Players) Import/Export", ()
       dispose();
     } finally {
       globalThis.document = prevDoc;
+    }
+  });
+
+  it("enforces MAX_SIM_IMPORT_BYTES = 128 KB: accepts ~40 KB 5-player group payload and cleanly rejects > 128 KB payloads with 128 KB message", () => {
+    assert.equal(simExport.MAX_SIM_IMPORT_BYTES, 128 * 1024);
+
+    const { mockDoc, createMockEl } = createInteractiveMockDom();
+    const battlePanel = createMockEl("div", "BattlePanel_battlePanel__limit");
+    battlePanel.appendChild(createMockEl("div", "TabsComponent_tabsContainer__top"));
+    mockDoc.body.appendChild(battlePanel);
+
+    const storageWrites = [];
+    const openedUrls = [];
+    const prevDoc = globalThis.document;
+    const prevNav = globalThis.navigator;
+    const prevWin = globalThis.window;
+
+    globalThis.document = mockDoc;
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      value: {
+        clipboard: {
+          async writeText() {},
+        },
+      },
+    });
+    globalThis.window = {
+      open(url) {
+        openedUrls.push(url);
+        return {};
+      },
+    };
+
+    const makeRealisticSoloJson = (idx, achievementCount) => {
+      const achievements = {};
+      for (let i = 0; i < achievementCount; i++) {
+        achievements[`/achievements/combat_milestone_${idx}_${String(i).padStart(3, "0")}`] = true;
+      }
+      const houseRooms = {};
+      for (let i = 0; i < 16; i++) {
+        houseRooms[`/house_rooms/room_${i}`] = 8;
+      }
+      return JSON.stringify({
+        player: {
+          attackLevel: 120 + idx,
+          magicLevel: 120 + idx,
+          meleeLevel: 120 + idx,
+          rangedLevel: 120 + idx,
+          defenseLevel: 120 + idx,
+          staminaLevel: 120 + idx,
+          intelligenceLevel: 120 + idx,
+          equipment: [
+            { itemLocationHrid: "/item_locations/head", itemHrid: "/items/celestial_hood", enhancementLevel: 12 },
+            { itemLocationHrid: "/item_locations/body", itemHrid: "/items/celestial_robe_top", enhancementLevel: 12 },
+            { itemLocationHrid: "/item_locations/legs", itemHrid: "/items/celestial_robe_bottoms", enhancementLevel: 12 },
+            { itemLocationHrid: "/item_locations/main_hand", itemHrid: "/items/celestial_staff", enhancementLevel: 14 },
+            { itemLocationHrid: "/item_locations/belt", itemHrid: "/items/astral_belt", enhancementLevel: 10 },
+          ],
+        },
+        food: {
+          "/action_types/combat": [
+            { itemHrid: "/items/apple_gummy" },
+            { itemHrid: "/items/spaceberry_cake" },
+            { itemHrid: "/items/dragon_fruit_yogurt" },
+          ],
+        },
+        drinks: {
+          "/action_types/combat": [
+            { itemHrid: "/items/ultra_magic_coffee" },
+            { itemHrid: "/items/channeling_coffee" },
+            { itemHrid: "/items/critical_coffee" },
+          ],
+        },
+        abilities: [
+          { abilityHrid: "/abilities/firestorm", level: "90" },
+          { abilityHrid: "/abilities/heal", level: "85" },
+          { abilityHrid: "/abilities/ice_spear", level: "80" },
+          { abilityHrid: "/abilities/flame_blast", level: "80" },
+          { abilityHrid: "/abilities/mana_spring", level: "75" },
+        ],
+        triggerMap: {
+          "/items/apple_gummy": [
+            {
+              dependencyHrid: "/combat_trigger_dependencies/self",
+              conditionHrid: "/combat_trigger_conditions/current_hp",
+              comparatorHrid: "/combat_trigger_comparators/less_than",
+              value: 60,
+            },
+          ],
+          "/abilities/firestorm": [
+            {
+              dependencyHrid: "/combat_trigger_dependencies/all_enemies",
+              conditionHrid: "/combat_trigger_conditions/number_of_active_units",
+              comparatorHrid: "/combat_trigger_comparators/greater_than_or_equal",
+              value: 1,
+            },
+          ],
+        },
+        zone: "/actions/combat/infernal_abyss",
+        simulationTime: "24",
+        houseRooms,
+        labyrinth: { labyrinthCombatDamageLevel: 20, labyrinthCriticalRateLevel: 20 },
+        guildBuffs: { "/guild_buffs/combat_damage": 10 },
+        achievements,
+        slottedTalismans: [
+          {
+            talismanTypeHrid: "/talisman_types/combat",
+            modifiers: [
+              { hrid: "/talisman_modifiers/magic_damage", grade: 5 },
+              { hrid: "/talisman_modifiers/cast_speed", grade: 5 },
+            ],
+            slotIndex: 1,
+          },
+        ],
+      });
+    };
+
+    try {
+      const mod = simExport.createCombatSimExportModule();
+      const dispose = mod.init({
+        wsBus: { on: () => () => {} },
+        gameData: {
+          getCharacterData: () => ({}),
+          getReactGameCore: () => null,
+          getCharacterLoadouts: () => ({}),
+          getCharacterName: () => "adudu",
+          getCharacterSkills: () => [{ skillHrid: "/skills/magic", level: 125 }],
+          getCharacterItems: () => [],
+          getCharacterAbilities: () => [],
+          getAbilityCombatTriggers: () => ({}),
+          getActionTypeDrinkSlots: () => new Map(),
+          getHouseRooms: () => new Map(),
+          getCharacterTalismans: () => [],
+          getClientData: () => null,
+          getCharacterActions: () => [],
+          getBattleData: () => null,
+        },
+        i18n: { t: (zh) => zh },
+        storage: {
+          set: (k, v) => storageWrites.push({ k, v }),
+          get: () => null,
+          del() {},
+        },
+        addStyle: () => () => {},
+      });
+
+      mod.onDom(mockDoc);
+      const partyBtn = mockDoc.querySelector('[data-action="open-party-modal"]');
+      assert.ok(partyBtn);
+      partyBtn.click();
+
+      const modal = mockDoc.getElementById("mwi-lite-sim-modal");
+      assert.ok(modal);
+      const importBtn = modal.querySelector('[data-action="import"]');
+      const statusEl = modal.querySelector('[data-field="status"]');
+
+      // 1. Realistic ~40 KB 5-player party payload (well above old 29 KB limit, well below 128 KB)
+      for (let slot = 1; slot <= 5; slot++) {
+        const input = modal.querySelector(`[data-slot-input="${slot}"]`);
+        input.value = makeRealisticSoloJson(slot, 120);
+      }
+      importBtn.click();
+      assert.equal(storageWrites.length, 1);
+      const acceptedBytes = simExport.estimatePayloadBytes(storageWrites[0].v);
+      assert.ok(
+        acceptedBytes >= 35 * 1024 && acceptedBytes <= 55 * 1024,
+        `Expected realistic 5-player payload ~40 KB (35-55 KB), got ${(acceptedBytes / 1024).toFixed(1)} KB`
+      );
+      assert.equal(storageWrites[0].v.mode, "group");
+      assert.equal(storageWrites[0].v.playerCount, 5);
+      assert.equal(openedUrls.length, 1);
+      assert.equal(statusEl.className, "mwi-lite-sim-status ok");
+
+      // 2. Oversized (> 128 KB) group payload is cleanly rejected with dynamic "128 KB" message
+      for (let slot = 1; slot <= 5; slot++) {
+        const input = modal.querySelector(`[data-slot-input="${slot}"]`);
+        input.value = makeRealisticSoloJson(slot, 600);
+      }
+      importBtn.click();
+      assert.equal(storageWrites.length, 1, "Oversized group payload must not be written to storage");
+      assert.equal(openedUrls.length, 1, "Oversized group payload must not open simulator");
+      assert.equal(statusEl.className, "mwi-lite-sim-status error");
+      assert.match(statusEl.textContent, /> 128 KB\)/);
+
+      // 3. Oversized (> 128 KB) solo payload is cleanly rejected with dynamic "128 KB" message
+      const soloTabBtn = modal.querySelector('[data-tab="solo"]');
+      soloTabBtn.click();
+      const soloTextarea = modal.querySelector('[data-field="solo-json"]');
+      soloTextarea.value = makeRealisticSoloJson(1, 2800);
+      importBtn.click();
+      assert.equal(storageWrites.length, 1, "Oversized solo payload must not be written to storage");
+      assert.equal(openedUrls.length, 1, "Oversized solo payload must not open simulator");
+      assert.equal(statusEl.className, "mwi-lite-sim-status error");
+      assert.match(statusEl.textContent, /128 KB/);
+
+      dispose();
+    } finally {
+      globalThis.document = prevDoc;
+      Object.defineProperty(globalThis, "navigator", { configurable: true, value: prevNav });
+      globalThis.window = prevWin;
     }
   });
 });

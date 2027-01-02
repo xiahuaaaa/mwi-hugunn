@@ -5,8 +5,11 @@ export type SimSlotKey = (typeof SIM_SLOT_KEYS)[number];
 export type SimImportMode = "solo" | "group";
 export type GroupPlayerMap = Partial<Record<SimSlotKey, string>>;
 
-/** Strict upper bound (< 30 KB) for transient GM_setValue handoff payload. */
-export const MAX_SIM_IMPORT_BYTES = 29 * 1024;
+/**
+ * Upper bound (128 KB) for the transient cross-tab GM_setValue handoff buffer
+ * (deleted immediately on simulator consumption or swept after 10 minutes if stale).
+ */
+export const MAX_SIM_IMPORT_BYTES = 128 * 1024;
 export const DEFAULT_TEAMMATE_CACHE_MAX = 12;
 
 export interface PendingSimImportPayload {

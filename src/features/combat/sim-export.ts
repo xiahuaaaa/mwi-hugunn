@@ -1099,10 +1099,11 @@ export function createCombatSimExportModule(): FeatureModule {
 
         const bytes = estimatePayloadBytes(pending);
         if (bytes > MAX_SIM_IMPORT_BYTES) {
+          const maxKb = Math.round(MAX_SIM_IMPORT_BYTES / 1024);
           setStatus(
             t(
-              `导入数据过大 (${(bytes / 1024).toFixed(1)} KB > 29 KB)，请先使用“导出 / 复制”手动粘贴`,
-              `Payload too large (${(bytes / 1024).toFixed(1)} KB > 29 KB); use Export / Copy instead`
+              `导入数据过大 (${(bytes / 1024).toFixed(1)} KB > ${maxKb} KB)，请先使用“导出 / 复制”手动粘贴`,
+              `Payload too large (${(bytes / 1024).toFixed(1)} KB > ${maxKb} KB); use Export / Copy instead`
             ),
             true
           );
@@ -1134,7 +1135,11 @@ export function createCombatSimExportModule(): FeatureModule {
       };
       const bytes = estimatePayloadBytes(pending);
       if (bytes > MAX_SIM_IMPORT_BYTES) {
-        setStatus(t("单人数据超过 29 KB 限制", "Solo payload exceeds 29 KB limit"), true);
+        const maxKb = Math.round(MAX_SIM_IMPORT_BYTES / 1024);
+        setStatus(
+          t(`单人数据超过 ${maxKb} KB 限制`, `Solo payload exceeds ${maxKb} KB limit`),
+          true
+        );
         return;
       }
       ctx.storage.set(SIM_IMPORT_STORAGE_KEY, pending);
